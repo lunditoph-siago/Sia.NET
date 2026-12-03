@@ -4,6 +4,9 @@ using static Sia.EntityExtensionsCommon;
 
 namespace Sia;
 
+/// <remarks>Record and RecordSlices wait for callbacks that have borrowed the destination before returning.
+/// Recorders write directly to it, including writes made before a failure. The call reports the error.
+/// A supplied barrier tracks completion alongside the caller's other work.</remarks>
 public static partial class EntityHostExtensions
 {
     #region Record
@@ -16,7 +19,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.Handle(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (IEntityHost host, in RecordData<EntityRecorder<TResult>, TResult> data, int from, int to) => {
@@ -38,7 +41,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.Handle(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (IEntityHost host, in EntityRecordData<TData, TResult> data, int from, int to) => {
@@ -53,9 +56,6 @@ public static partial class EntityHostExtensions
         }
     }
 
-    private static void IdEntityRecorder(Entity entity, out Entity result)
-        => result = entity;
-
     public static void Record<TRunner>(
         this IEntityHost host, Span<Entity> span, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
@@ -64,7 +64,7 @@ public static partial class EntityHostExtensions
             host.Record(span);
             return;
         }
-        host.Record(span, IdEntityRecorder, runner, barrier);
+        host.Record(span, RecordIdentity, runner, barrier);
     }
 
     #region CurrentThreadRunner
@@ -107,7 +107,7 @@ public static partial class EntityHostExtensions
 
     public static void RecordOnParallel(
         this IEntityHost host, Span<Entity> span)
-        => host.Record(span, IdEntityRecorder, ParallelRunner.Default, barrier: null);
+        => host.Record(span, RecordIdentity, ParallelRunner.Default, barrier: null);
 
     #endregion // ParallelRunner
 
@@ -123,7 +123,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, TResult>, TResult> data, ref C1 c1) => {
@@ -141,7 +141,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, TResult>, TResult> data, ref C1 c1, ref C2 c2) => {
@@ -159,7 +159,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, C3, TResult>, TResult> data,
@@ -178,7 +178,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, C3, C4, TResult>, TResult> data,
@@ -197,7 +197,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, C3, C4, C5, TResult>, TResult> data,
@@ -216,7 +216,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, C3, C4, C5, C6, TResult>, TResult> data,
@@ -235,7 +235,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, TResult>, TResult> data, ref C1 c1) => {
@@ -254,7 +254,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, TResult>, TResult> data,
@@ -274,7 +274,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, TResult>, TResult> data,
@@ -294,7 +294,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, TResult>, TResult> data,
@@ -314,7 +314,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, C5, TResult>, TResult> data,
@@ -334,7 +334,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, C5, C6, TResult>, TResult> data,
@@ -462,7 +462,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity, in RecordData<ComponentRecorderWithEntity<C1, TResult>, TResult> data, ref C1 c1) => {
@@ -481,7 +481,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -502,7 +502,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -523,7 +523,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -544,7 +544,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -565,7 +565,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -586,7 +586,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -607,7 +607,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -628,7 +628,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -649,7 +649,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -670,7 +670,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -691,7 +691,7 @@ public static partial class EntityHostExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             host.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,

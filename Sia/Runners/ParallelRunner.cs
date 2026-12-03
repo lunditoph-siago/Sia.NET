@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using Microsoft.Extensions.ObjectPool;
 
 namespace Sia;
@@ -28,13 +27,15 @@ public class ParallelRunner : IRunner
 
     private class ActionJob : JobBase
     {
+        public static readonly ObjectPool<ActionJob> Pool = ObjectPool.Create<ActionJob>();
+
         public Action Action = default!;
 
         public override void Invoke()
         {
             Action();
             Barrier?.Signal();
-            s_actionJobPool.Return(this);
+            Pool.Return(this);
         }
 
         public override bool TryReset()
@@ -46,6 +47,8 @@ public class ParallelRunner : IRunner
 
     private class ActionJob<TData> : JobBase
     {
+        public static readonly ObjectPool<ActionJob<TData>> Pool = ObjectPool.Create<ActionJob<TData>>();
+
         public InAction<TData> Action = default!;
         public TData Data = default!;
 
@@ -53,11 +56,7 @@ public class ParallelRunner : IRunner
         {
             Action(Data);
             Barrier?.Signal();
-
-            if (s_genericActionJobPools.TryGetValue(typeof(TData), out var raw)) {
-                var pool = Unsafe.As<ObjectPool<ActionJob<TData>>>(raw);
-                pool.Return(this);
-            }
+            Pool.Return(this);
         }
 
         public override bool TryReset()
@@ -128,12 +127,12 @@ public class ParallelRunner : IRunner
     private sealed class JobArrayPool<TJob> where TJob : JobBase, new()
     {
         private readonly DefaultObjectPool<TJob[]> _pool;
-        public readonly Action<object?> Return;
+        public readonly Action<object?> ReturnCallback;
 
         public JobArrayPool(ParallelRunner runner)
         {
             _pool = new(new JobArrayPolicy<TJob>(runner));
-            Return = jobs => _pool.Return((TJob[])jobs!);
+            ReturnCallback = jobs => _pool.Return((TJob[])jobs!);
         }
 
         public TJob[] Get() => _pool.Get();
@@ -152,9 +151,6 @@ public class ParallelRunner : IRunner
 
     private readonly JobArrayPool<GroupActionJob> _groupActionJobArrPool;
     private readonly ConcurrentDictionary<Type, object> _genericGroupActionJobArrPools = [];
-
-    private static readonly ObjectPool<ActionJob> s_actionJobPool = ObjectPool.Create<ActionJob>();
-    private static readonly ConcurrentDictionary<Type, object> s_genericActionJobPools = [];
 
     public ParallelRunner(int degreeOfParallelism)
     {
@@ -219,7 +215,7 @@ public class ParallelRunner : IRunner
     {
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
-        var job = s_actionJobPool.Get();
+        var job = ActionJob.Pool.Get();
         job.Action = action;
 
         if (barrier != null) {
@@ -237,14 +233,7 @@ public class ParallelRunner : IRunner
     {
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
-        if (!s_genericActionJobPools.TryGetValue(typeof(TData), out var poolRaw)) {
-            poolRaw = s_genericActionJobPools.GetOrAdd(typeof(TData),
-                static _ => ObjectPool.Create<ActionJob<TData>>());
-        }
-
-        var pool = Unsafe.As<ObjectPool<ActionJob<TData>>>(poolRaw);
-
-        var job = pool.Get();
+        var job = ActionJob<TData>.Pool.Get();
         job.Data = data;
         job.Action = action;
 
@@ -284,28 +273,7 @@ public class ParallelRunner : IRunner
                 job.Action = action;
             }
 
-            try {
-                barrier.AddCallback(pool.Return, jobs);
-            }
-            catch {
-                pool.Return(jobs);
-                throw;
-            }
-            barrier.AddParticipants(degreeOfParallelism);
-
-            var published = 0;
-            try {
-                for (; published < degreeOfParallelism; published++) {
-                    _jobs.Enqueue(jobs[published]);
-                }
-            }
-            catch {
-                barrier.RemoveParticipants(degreeOfParallelism - published);
-#if BROWSER
-                SpawnDrainers(published);
-#endif
-                throw;
-            }
+            EnqueueGroup(pool, jobs, degreeOfParallelism, barrier);
         }
         else {
             for (var i = 0; i != degreeOfParallelism; ++i) {
@@ -327,6 +295,10 @@ public class ParallelRunner : IRunner
     public void Run<TData>(
         int taskCount, in TData data, GroupAction<TData> action, RunnerBarrier? barrier = null)
     {
+        if (IsCurrentWorker && barrier is { IsRecording: true }) {
+            CurrentThreadRunner.Instance.Run(taskCount, data, action, barrier);
+            return;
+        }
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
         if (taskCount <= 0) return;
@@ -337,21 +309,9 @@ public class ParallelRunner : IRunner
         var acc = 0;
 
         if (barrier != null) {
-            static object CreateJobArrayPool(ParallelRunner runner)
-                => new DefaultObjectPool<GroupActionJob<TData>[]>(
-                    new JobArrayPolicy<GroupActionJob<TData>>(runner));
-
-            if (!_genericGroupActionJobArrPools.TryGetValue(typeof(TData), out var poolRaw)) {
-                poolRaw = _genericGroupActionJobArrPools.GetOrAdd(typeof(TData),
-                    _ => CreateJobArrayPool(this));
-            }
-
-            var pool = Unsafe.As<DefaultObjectPool<GroupActionJob<TData>[]>>(poolRaw);
+            var pool = (JobArrayPool<GroupActionJob<TData>>)_genericGroupActionJobArrPools.GetOrAdd(
+                typeof(TData), static (_, runner) => new JobArrayPool<GroupActionJob<TData>>(runner), this);
             var jobs = pool.Get();
-
-            var callback = pool.Return;
-            barrier.AddCallback(Unsafe.As<Action<object?>>(callback), jobs);
-            barrier.AddParticipants(degreeOfParallelism);
 
             for (var i = 0; i != degreeOfParallelism; ++i) {
                 var start = acc;
@@ -362,8 +322,8 @@ public class ParallelRunner : IRunner
                 job.Barrier = barrier;
                 job.Data = data;
                 job.Action = action;
-                _jobs.Enqueue(job);
             }
+            EnqueueGroup(pool, jobs, degreeOfParallelism, barrier);
         }
         else {
             for (var i = 0; i != degreeOfParallelism; ++i) {
@@ -381,6 +341,32 @@ public class ParallelRunner : IRunner
 #if BROWSER
         SpawnDrainers(degreeOfParallelism);
 #endif
+    }
+
+    private void EnqueueGroup<TJob>(JobArrayPool<TJob> pool, TJob[] jobs, int count, RunnerBarrier barrier)
+        where TJob : GroupJobBase, new()
+    {
+        try {
+            barrier.AddCallback(pool.ReturnCallback, jobs, participantCount: count);
+        }
+        catch {
+            pool.ReturnCallback(jobs);
+            throw;
+        }
+
+        var published = 0;
+        try {
+            for (; published < count; published++) {
+                _jobs.Enqueue(jobs[published]);
+            }
+        }
+        catch {
+            barrier.RemoveParticipants(count - published);
+#if BROWSER
+            SpawnDrainers(published);
+#endif
+            throw;
+        }
     }
 
     public void Dispose()

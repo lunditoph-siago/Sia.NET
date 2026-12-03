@@ -4,6 +4,9 @@ using static Sia.EntityExtensionsCommon;
 
 namespace Sia;
 
+/// <remarks>Record and RecordSlices wait for callbacks that have borrowed the destination before returning.
+/// Recorders write directly to it, including writes made before a failure. The call reports the error.
+/// A supplied barrier tracks completion alongside the caller's other work.</remarks>
 public static partial class EntityQueryExtensions
 {
     #region Record
@@ -16,7 +19,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.Handle(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (IEntityHost host, in RecordData<EntityRecorder<TResult>, TResult> data, int from, int to) => {
@@ -38,7 +41,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.Handle(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (IEntityHost host, in EntityRecordData<TData, TResult> data, int from, int to) => {
@@ -53,13 +56,10 @@ public static partial class EntityQueryExtensions
         }
     }
 
-    private static void IdEntityRecorder(Entity entity, out Entity result)
-        => result = entity;
-
     public static void Record<TRunner>(
         this IEntityQuery query, Span<Entity> span, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => query.Record(span, IdEntityRecorder, runner, barrier);
+        => query.Record(span, RecordIdentity, runner, barrier);
 
     #region CurrentThreadRunner
 
@@ -73,7 +73,7 @@ public static partial class EntityQueryExtensions
 
     public static void Record(
         this IEntityQuery query, Span<Entity> span)
-        => query.Record(span, IdEntityRecorder, CurrentThreadRunner.Instance, barrier: null);
+        => query.Record(span, RecordIdentity, CurrentThreadRunner.Instance, barrier: null);
 
     #endregion // CurrentThreadRunner
 
@@ -89,7 +89,7 @@ public static partial class EntityQueryExtensions
 
     public static void RecordOnParallel(
         this IEntityQuery query, Span<Entity> span)
-        => query.Record(span, IdEntityRecorder, ParallelRunner.Default, barrier: null);
+        => query.Record(span, RecordIdentity, ParallelRunner.Default, barrier: null);
 
     #endregion // ParallelRunner
 
@@ -105,7 +105,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, TResult>, TResult> data, ref C1 c1) => {
@@ -123,7 +123,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, TResult>, TResult> data, ref C1 c1, ref C2 c2) => {
@@ -141,7 +141,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, C3, TResult>, TResult> data,
@@ -160,7 +160,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, C3, C4, TResult>, TResult> data,
@@ -179,7 +179,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, C3, C4, C5, TResult>, TResult> data,
@@ -198,7 +198,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<ComponentRecorder<C1, C2, C3, C4, C5, C6, TResult>, TResult> data,
@@ -217,7 +217,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, TResult>, TResult> data, ref C1 c1) => {
@@ -236,7 +236,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, TResult>, TResult> data,
@@ -256,7 +256,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, TResult>, TResult> data,
@@ -276,7 +276,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, TResult>, TResult> data,
@@ -296,7 +296,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, C5, TResult>, TResult> data,
@@ -316,7 +316,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, C5, C6, TResult>, TResult> data,
@@ -444,7 +444,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity, in RecordData<ComponentRecorderWithEntity<C1, TResult>, TResult> data, ref C1 c1) => {
@@ -463,7 +463,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -484,7 +484,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -505,7 +505,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -526,7 +526,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -547,7 +547,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -568,7 +568,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -589,7 +589,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -610,7 +610,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -631,7 +631,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -652,7 +652,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
@@ -673,7 +673,7 @@ public static partial class EntityQueryExtensions
         if (recording.IsEmpty) return;
 
         var index = -1;
-        fixed (TResult* pointer = recording.DirectDestination) {
+        fixed (TResult* pointer = recording.Destination) {
             query.ForSlice(
                 new(in userData, recorder, recording.GetOutput(pointer, &index)),
                 static (Entity entity,
