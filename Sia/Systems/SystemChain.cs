@@ -7,7 +7,25 @@ public sealed record SystemChain
     public readonly record struct Entry(
         SystemId Id,
         Func<ISystem> Creator,
-        SystemDescriptor Descriptor);
+        SystemDescriptor Descriptor)
+    {
+        private readonly SystemDescriptor? _descriptor = WithId(Descriptor, Id);
+
+        public SystemId Id {
+            get => _descriptor?.Id ?? default;
+            init => _descriptor = _descriptor is null
+                ? SystemDescriptor.ForId(value)
+                : WithId(_descriptor, value);
+        }
+
+        public SystemDescriptor Descriptor {
+            get => _descriptor!;
+            init => _descriptor = WithId(value, Id);
+        }
+
+        private static SystemDescriptor WithId(SystemDescriptor descriptor, SystemId id)
+            => descriptor.Id == id ? descriptor : descriptor with { Id = id };
+    }
 
     public static readonly SystemChain Empty = new([]);
 
@@ -20,21 +38,15 @@ public sealed record SystemChain
 
     public SystemChain Add<TSystem>()
         where TSystem : ISystem, new()
-        => Add(
-            SystemId.For<TSystem>(),
-            static () => new TSystem(),
-            SystemDescriptorProvider.GetOrDefault(typeof(TSystem)));
+        => Add(SystemId.For<TSystem>(), static () => new TSystem());
 
     public SystemChain Add<TSystem>(Func<TSystem> creator)
         where TSystem : ISystem
-        => Add(
-            SystemId.For<TSystem>(),
-            () => creator(),
-            SystemDescriptorProvider.GetOrDefault(typeof(TSystem)));
+        => Add(SystemId.For<TSystem>(), creator);
 
     public SystemChain Add<TSystem>(SystemId id, Func<TSystem> creator)
         where TSystem : ISystem
-        => Add(id, () => creator(), SystemDescriptor.ForId(id));
+        => Add(id, () => creator(), SystemDescriptorProvider.GetOrDefault(typeof(TSystem)));
 
     public SystemChain Add(SystemId id, Func<ISystem> creator)
         => Add(id, creator, SystemDescriptor.ForId(id));
@@ -84,23 +96,26 @@ public sealed record SystemChain
         Func<SystemDescriptor, SystemDescriptor> configure)
     {
         var entries = Entries;
+        ImmutableList<Entry>.Builder? updates = null;
         for (var index = 0; index < entries.Count; index++) {
             var entry = entries[index];
-            if (entry.Id == id) {
-                if (!ReferenceEquals(entries, Entries)) {
-                    var updated = entries.ToBuilder();
-                    for (var remainingIndex = index; remainingIndex < entries.Count; remainingIndex++) {
-                        var remaining = entries[remainingIndex];
-                        if (remaining.Id == id) {
-                            updated[remainingIndex] = remaining with { Descriptor = configure(remaining.Descriptor) };
-                        }
-                    }
-                    return new(updated.ToImmutable());
-                }
-                entries = entries.SetItem(index, entry with { Descriptor = configure(entry.Descriptor) });
+            if (entry.Id != id) {
+                continue;
+            }
+
+            var descriptor = configure(entry.Descriptor);
+            if (ReferenceEquals(descriptor, entry.Descriptor)) {
+                continue;
+            }
+            var updated = entry with { Descriptor = descriptor };
+            if (ReferenceEquals(entries, Entries)) {
+                entries = entries.SetItem(index, updated);
+            }
+            else {
+                (updates ??= entries.ToBuilder())[index] = updated;
             }
         }
-        return ReferenceEquals(entries, Entries) ? this : new(entries);
+        return ReferenceEquals(entries, Entries) ? this : new(updates?.ToImmutable() ?? entries);
     }
 
     public ExecutionPlan Plan()

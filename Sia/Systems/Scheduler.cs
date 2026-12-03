@@ -115,9 +115,17 @@ public sealed class Scheduler : IAddon, IDisposable
     private SchedulerPhase _phase;
     private World _world = null!;
 
-    void IAddon.OnInitialize(World world) => _world = world;
+    void IAddon.OnInitialize(World world)
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (Interlocked.CompareExchange(ref _world, world, null!) is not null) {
+            throw new InvalidOperationException("The scheduler is already attached to a world.");
+        }
+    }
+
     void IAddon.OnUninitialize(World world) => Dispose();
 
+    /// <summary>Sets the definition for a label. Replacing a definition invalidates the built stages.</summary>
     public Scheduler AddSchedule(Schedule schedule)
     {
         ArgumentNullException.ThrowIfNull(schedule);
@@ -127,10 +135,7 @@ public sealed class Scheduler : IAddon, IDisposable
             throw new InvalidOperationException(
                 "Schedules can only be changed while idle or from OnBeginTick.");
         }
-        var slot = GetOrCreateSlot(schedule.Label);
-        slot.Schedule = schedule;
-        InvalidateStages();
-        return this;
+        return SetSchedule(schedule);
     }
 
     public Scheduler ConfigureSchedule(
@@ -154,9 +159,16 @@ public sealed class Scheduler : IAddon, IDisposable
                 "A schedule configuration cannot change its label.",
                 nameof(configure));
         }
-        var slot = GetOrCreateSlot(label);
-        slot.Schedule = schedule;
-        InvalidateStages();
+        return SetSchedule(schedule);
+    }
+
+    private Scheduler SetSchedule(Schedule schedule)
+    {
+        var slot = GetOrCreateSlot(schedule.Label);
+        if (!ReferenceEquals(slot.Schedule, schedule)) {
+            slot.Schedule = schedule;
+            InvalidateStages().ThrowIfFailed();
+        }
         return this;
     }
 
@@ -236,19 +248,19 @@ public sealed class Scheduler : IAddon, IDisposable
     private void Build()
     {
         var sorted = TopologicalSort(_registrationOrder);
+        // Initializers may register new labels for the next automatic tick.
+        _planValid = true;
         try {
             foreach (var slot in sorted) {
                 if (NeedsRuntimePlan(slot)) BuildSlotPlan(slot);
             }
         }
         catch (Exception error) {
-            InvalidateStages(Outcome<Exception>.Failure(error));
-            throw;
+            InvalidateStages(Outcome<Exception>.Failure(error)).ThrowFailure();
         }
 
         _executionOrder.Clear();
         _executionOrder.AddRange(sorted);
-        _planValid = true;
     }
 
     public void Tick(CancellationToken cancellation = default)
@@ -393,12 +405,7 @@ public sealed class Scheduler : IAddon, IDisposable
         }
         _sourcesNeedCompaction = true;
         _sourcesChanged = true;
-        try {
-            NotifySourceDetached(source);
-        }
-        finally {
-            if (_phase == SchedulerPhase.Idle && _lifecycleCallbackDepth == 0) CompactRegistrations();
-        }
+        NotifySourceDetached(source);
     }
 
     private void DetachEntry(EntryRegistration registration)
@@ -408,12 +415,7 @@ public sealed class Scheduler : IAddon, IDisposable
         }
         slot.RuntimePlanDirty = true;
         MarkEntriesForCompaction(slot);
-        try {
-            NotifyEntryDetached(entry, slot.Label);
-        }
-        finally {
-            if (_phase == SchedulerPhase.Idle && _lifecycleCallbackDepth == 0) CompactRegistrations();
-        }
+        NotifyEntryDetached(entry, slot.Label);
     }
 
     private void BeginTick()
@@ -549,10 +551,11 @@ public sealed class Scheduler : IAddon, IDisposable
         return slot;
     }
 
-    private void InvalidateStages(Outcome<Exception> outcome = default)
+    private Outcome<Exception> InvalidateStages(Outcome<Exception> outcome = default)
     {
         List<SystemStage>? stagesToDispose = null;
 
+        // Uninitialize callbacks can register new slots while releasing a stage.
         foreach (var slot in _registrationOrder) {
             if (slot.Stage is { } stage) {
                 (stagesToDispose ??= []).Add(stage);
@@ -569,7 +572,7 @@ public sealed class Scheduler : IAddon, IDisposable
                 outcome = outcome.Attempt(() => InvokeLifecycle(stage.Dispose));
             }
         }
-        outcome.ThrowIfFailed();
+        return outcome;
     }
 
     private void MarkEntriesForCompaction(ScheduleSlot slot)
@@ -633,12 +636,7 @@ public sealed class Scheduler : IAddon, IDisposable
             callback();
         }
         finally {
-            _lifecycleCallbackDepth--;
-            if (_lifecycleCallbackDepth == 0
-                && _phase == SchedulerPhase.Idle
-                && !IsDisposed) {
-                CompactRegistrations();
-            }
+            EndLifecycle();
         }
     }
 
@@ -649,12 +647,15 @@ public sealed class Scheduler : IAddon, IDisposable
             callback(state);
         }
         finally {
-            _lifecycleCallbackDepth--;
-            if (_lifecycleCallbackDepth == 0
-                && _phase == SchedulerPhase.Idle
-                && !IsDisposed) {
-                CompactRegistrations();
-            }
+            EndLifecycle();
+        }
+    }
+
+    private void EndLifecycle()
+    {
+        _lifecycleCallbackDepth--;
+        if (_lifecycleCallbackDepth == 0 && _phase == SchedulerPhase.Idle && !IsDisposed) {
+            CompactRegistrations();
         }
     }
 
