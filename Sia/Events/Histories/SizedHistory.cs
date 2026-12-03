@@ -3,7 +3,7 @@ using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Sia;
 
-public class SizedHistory<TTarget, TEvent> : IHistory<TTarget, TEvent>
+public class SizedHistory<TTarget, TEvent>(int capacity) : IHistory<TTarget, TEvent>
     where TTarget : notnull
     where TEvent : IEvent
 {
@@ -69,7 +69,7 @@ public class SizedHistory<TTarget, TEvent> : IHistory<TTarget, TEvent>
     public EventPair<TTarget, TEvent>? Last { get; private set; }
 
     public int Capacity {
-        get => _capacity;
+        get;
         set {
             if (value == _events.Length) {
                 return;
@@ -80,10 +80,10 @@ public class SizedHistory<TTarget, TEvent> : IHistory<TTarget, TEvent>
             _events.Dispose();
             _events = newMem;
 
-            _capacity = value;
+            field = value;
             _version++;
         }
-    }
+    } = capacity > 0 ? capacity : throw new ArgumentException("Capacity must be bigger than 0");
 
     public EventPair<TTarget, TEvent> this[int index] {
         get {
@@ -97,21 +97,11 @@ public class SizedHistory<TTarget, TEvent> : IHistory<TTarget, TEvent>
     public int Count { get; private set; }
 
     private uint _version;
-    private int _capacity;
     private int _lastIndex;
 
-    public MemoryOwner<EventPair<TTarget, TEvent>> _events;
+    public MemoryOwner<EventPair<TTarget, TEvent>> _events = MemoryOwner<EventPair<TTarget, TEvent>>.Allocate(capacity);
 
     private bool _disposed;
-
-    public SizedHistory(int capacity)
-    {
-        if (capacity <= 0) {
-            throw new ArgumentException("Capacity must be bigger than 0");
-        }
-        _capacity = capacity;
-        _events = MemoryOwner<EventPair<TTarget, TEvent>>.Allocate(capacity);
-    }
 
     public void Record(in TTarget target, in TEvent e)
     {

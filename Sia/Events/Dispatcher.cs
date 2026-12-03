@@ -27,21 +27,22 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     public int PendingAfterSendActionCount => (_afterSendActions?.Count ?? 0) - _afterSendActionIndex;
 
     private readonly ListenerList _globalListeners = [];
-    private readonly ArrayBuffer<object> _eventListeners = new();
+    private readonly ArrayBuffer<ListenerList?> _eventListeners = new();
     private readonly Dictionary<TKey, ListenerList> _targetListeners = [];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool HasNoListeners<UEvent>() where UEvent : TEvent
     {
         if (_globalListeners.Count != 0 || _targetListeners.Count != 0) return false;
-        ref var listeners = ref _eventListeners.GetRefOrNullRef(EventTypeIndexer<UEvent>.Index);
-        return Unsafe.IsNullRef(ref listeners) || listeners is null
-            || Unsafe.As<ListenerList>(listeners).Count == 0;
+        return FindEventListeners(EventTypeIndexer<UEvent>.Index) is not { Count: > 0 };
     }
 
     private readonly Stack<ListenerList> _targetListenersPool = new();
 
     protected abstract TKey GetKey(TTarget target);
+
+    private ListenerList? FindEventListeners(int typeIndex)
+        => typeIndex < _eventListeners.Count ? _eventListeners.GetRef(typeIndex) : null;
 
     public void Listen(IEventListener<TTarget> listener)
     {
@@ -52,23 +53,11 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         where UEvent : TEvent
     {
         var typeIndex = EventTypeIndexer<UEvent>.Index;
-
-        ListenerList listeners;
-        ref var rawListeners = ref _eventListeners.GetRefOrNullRef(typeIndex);
-
-        if (Unsafe.IsNullRef(ref rawListeners) || rawListeners == null) {
-            listeners = [];
-            var count = _eventListeners.Count;
-            if (count <= typeIndex) {
-                _eventListeners.Count = typeIndex + 1;
-            }
-            _eventListeners.GetRef(typeIndex) = listeners;
+        if (typeIndex >= _eventListeners.Count) {
+            _eventListeners.Count = typeIndex + 1;
         }
-        else {
-            listeners = Unsafe.As<ListenerList>(rawListeners);
-        }
-
-        listeners.Add(listener);
+        ref var listenerListSlot = ref _eventListeners.GetRef(typeIndex);
+        (listenerListSlot ??= []).Add(listener);
     }
 
     public void Listen(TTarget target, IEventListener<TTarget> listener)
@@ -106,28 +95,24 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         if (!IsSending) return _globalListeners.Remove(listener);
         var index = _globalListeners.IndexOf(listener);
         if (index < 0) return false;
-        RemoveListener(_globalListeners, index, _globalListeners.Count, deferred: true);
+        MarkListenerForRemoval(_globalListeners, index);
         return true;
     }
 
     internal bool RetireListener<UEvent>(Listener<UEvent> listener)
         where UEvent : TEvent
     {
-        var typeIndex = EventTypeIndexer<UEvent>.Index;
-        ref var rawListeners = ref _eventListeners.GetRefOrNullRef(typeIndex);
-
-        if (Unsafe.IsNullRef(ref rawListeners) || rawListeners == null) {
+        var listeners = FindEventListeners(EventTypeIndexer<UEvent>.Index);
+        if (listeners is null) {
             return false;
         }
-
-        var listeners = Unsafe.As<ListenerList>(rawListeners);
         var index = listeners.IndexOf(listener);
 
         if (index == -1) {
             return false;
         }
 
-        RemoveListener(listeners, index, listeners.Count, deferred: IsSending);
+        RetireListenerAt(listeners, index);
         return true;
     }
 
@@ -154,7 +139,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
             return false;
         }
 
-        RemoveListener(listeners, index, listeners.Count, deferred: IsSending);
+        RetireListenerAt(listeners, index);
         return true;
     }
 
@@ -163,13 +148,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     {
         GuardNotSending();
 
-        var typeIndex = EventTypeIndexer<UEvent>.Index;
-        ref var rawListeners = ref _eventListeners.GetRefOrNullRef(typeIndex);
-        if (Unsafe.IsNullRef(ref rawListeners) || rawListeners == null) {
-            return;
-        }
-        var listeners = Unsafe.As<ListenerList>(rawListeners);
-        listeners.Clear();
+        FindEventListeners(EventTypeIndexer<UEvent>.Index)?.Clear();
     }
 
     public virtual void UnlistenAll(TTarget target)
@@ -197,11 +176,8 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     internal bool HasNoUntypedListeners => _globalListeners.Count == 0 && _targetListeners.Count == 0;
 
     internal bool HasNoTypedListeners<UEvent>() where UEvent : TEvent
-    {
-        if (!EventTypeIndexState<UEvent>.TryGetIndex(out var index)) return true;
-        ref var raw = ref _eventListeners.GetRefOrNullRef(index);
-        return Unsafe.IsNullRef(ref raw) || raw == null || Unsafe.As<ListenerList>(raw).Count == 0;
-    }
+        => !EventTypeIndexState<UEvent>.TryGetIndex(out var typeIndex)
+            || FindEventListeners(typeIndex) is not { Count: > 0 };
 
     public void RunAfterSend(Action action)
     {
@@ -275,16 +251,10 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         var globalListeners = _globalListeners;
         var globalListenerCount = globalListeners.Count;
 
-        ListenerList? eventListeners = null;
-        var eventListenerCount = 0;
-        if (_eventListeners.Count != 0) {
-            ref var rawEventListeners = ref _eventListeners.GetRefOrNullRef(
-                EventTypeIndexer<UEvent>.Index);
-            if (!Unsafe.IsNullRef(ref rawEventListeners) && rawEventListeners != null) {
-                eventListeners = Unsafe.As<ListenerList>(rawEventListeners);
-                eventListenerCount = eventListeners.Count;
-            }
-        }
+        var eventListeners = _eventListeners.Count == 0
+            ? null
+            : FindEventListeners(EventTypeIndexer<UEvent>.Index);
+        var eventListenerCount = eventListeners?.Count ?? 0;
 
         ListenerList? targetListeners = null;
         var targetListenerCount = 0;
@@ -330,10 +300,8 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         where UEvent : TEvent
     {
         for (var i = 0; i < length; ++i) {
-            if (listeners[i] is { } listener && Unsafe.As<IEventListener<TTarget>>(listener).OnEvent(target, e)
-                && RemoveListener(listeners, i, length, deferred: _sendDepth != 1)) {
-                length--;
-                i--;
+            if (listeners[i] is { } listener && Unsafe.As<IEventListener<TTarget>>(listener).OnEvent(target, e)) {
+                RetireCurrentListener(listeners, ref i, ref length);
             }
         }
     }
@@ -344,30 +312,43 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         where UEvent : TEvent
     {
         for (var i = 0; i < length; ++i) {
-            if (listeners[i] is { } listener && Unsafe.As<Listener<UEvent>>(listener)(target, e)
-                && RemoveListener(listeners, i, length, deferred: _sendDepth != 1)) {
-                length--;
-                i--;
+            if (listeners[i] is { } listener && Unsafe.As<Listener<UEvent>>(listener)(target, e)) {
+                RetireCurrentListener(listeners, ref i, ref length);
             }
         }
     }
 
-    private bool RemoveListener(ListenerList listeners, int index, int length, bool deferred)
+    private void RetireListenerAt(ListenerList listeners, int index)
     {
-        if (!deferred && !listeners.NeedsCompaction) {
-            var lastIndex = length - 1;
-            if (index != lastIndex) listeners[index] = listeners[lastIndex];
-            listeners.RemoveAt(lastIndex);
-            if (listeners.Targeted && listeners.Count == 0) RecycleTargetListeners(listeners);
-            return true;
-        }
+        if (IsSending || listeners.NeedsCompaction) MarkListenerForRemoval(listeners, index);
+        else RemoveListenerAt(listeners, index, listeners.Count - 1);
+    }
 
+    private void RetireCurrentListener(ListenerList listeners, ref int index, ref int length)
+    {
+        if (_sendDepth != 1 || listeners.NeedsCompaction) {
+            MarkListenerForRemoval(listeners, index);
+            return;
+        }
+        length--;
+        RemoveListenerAt(listeners, index, length);
+        index--;
+    }
+
+    private void RemoveListenerAt(ListenerList listeners, int index, int lastIndex)
+    {
+        if (index != lastIndex) listeners[index] = listeners[lastIndex];
+        listeners.RemoveAt(lastIndex);
+        if (listeners.Targeted && listeners.Count == 0) RecycleTargetListeners(listeners);
+    }
+
+    private void MarkListenerForRemoval(ListenerList listeners, int index)
+    {
         listeners[index] = null;
         if (!listeners.NeedsCompaction) {
             (_pendingListenerCompactions ??= []).Add(listeners);
             listeners.NeedsCompaction = true;
         }
-        return false;
     }
 
     private void RecycleTargetListeners(ListenerList listeners)

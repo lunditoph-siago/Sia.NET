@@ -38,14 +38,14 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
     private int _swapTag;
     private readonly object _relayLock = new();
 
-    private static readonly Comparison<EventEntry> CompareEntries
-        = static (first, second) => {
-            var priority = first.Priority.CompareTo(second.Priority);
-            return priority == 0 ? first.Index.CompareTo(second.Index) : priority;
-        };
+    private static int CompareByPriorityThenIndex(EventEntry first, EventEntry second)
+    {
+        var priority = first.Priority.CompareTo(second.Priority);
+        return priority == 0 ? first.Index.CompareTo(second.Index) : priority;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetCommandPriority<UEvent>(in UEvent e)
+    private static int GetEventPriority<UEvent>(in UEvent e)
         where UEvent : IEvent
         => e is ISortableEvent sortable ? sortable.Priority : 0;
 
@@ -74,7 +74,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
         }
         else {
             var receivingEvents = _swapTag == 0 ? _events1 : _events2;
-            receivingEvents.Add(new(receivingEvents.Count, GetCommandPriority(e), sender));
+            receivingEvents.Add(new(receivingEvents.Count, GetEventPriority(e), sender));
         }
     }
 
@@ -100,7 +100,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
 
             if (!e.ShouldDefer(sender.Target)) {
                 relayingEvents.Add(
-                    new(relayingEvents.Count, GetCommandPriority(e), sender));
+                    new(relayingEvents.Count, GetEventPriority(e), sender));
                 _deferredEvents.Remove(deferredEventNode);
             }
 
@@ -115,7 +115,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
                 }
                 else {
                     relayingEvents.Add(
-                        new(relayingEvents.Count, GetCommandPriority(e), sender));
+                        new(relayingEvents.Count, GetEventPriority(e), sender));
                 }
             }
             deferrableEventsToAdd.Clear();
@@ -126,9 +126,8 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
             for (var i = 1; i < span.Length; i++) {
                 ref readonly var previous = ref span[i - 1];
                 ref readonly var current = ref span[i];
-                if (previous.Priority > current.Priority
-                    || (previous.Priority == current.Priority && previous.Index >= current.Index)) {
-                    relayingEvents.Sort(CompareEntries);
+                if (CompareByPriorityThenIndex(previous, current) >= 0) {
+                    relayingEvents.Sort(CompareByPriorityThenIndex);
                     break;
                 }
             }
