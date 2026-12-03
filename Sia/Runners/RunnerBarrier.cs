@@ -201,7 +201,7 @@ public sealed class RunnerBarrier
         const int callerParticipants = 1;
 #endif
         var spinner = new SpinWait();
-        ThreadInterruptedException? interrupted = null;
+        ThreadInterruptedException? interruption = null;
         try {
 #if BROWSER
             while (ParticipantCount > callerParticipants) {
@@ -212,7 +212,7 @@ public sealed class RunnerBarrier
 #endif
         }
         catch (ThreadInterruptedException error) {
-            interrupted = error;
+            interruption = error;
             // Drain every worker borrowing the caller's span before retiring this lease.
             while (ParticipantCount > callerParticipants) {
                 try {
@@ -223,10 +223,12 @@ public sealed class RunnerBarrier
         }
 
         try {
-            if (interrupted != null) {
-                Outcome<Exception>.Failure(interrupted).Attempt(InvokeCallbacksAndThrow).ThrowFailure();
+            if (interruption == null) {
+                InvokeCallbacksAndThrow();
             }
-            InvokeCallbacksAndThrow();
+            else {
+                Outcome<Exception>.Failure(interruption).Attempt(InvokeCallbacksAndThrow).ThrowFailure();
+            }
         }
         finally {
             s_recordingBarrierPool.Return(this);

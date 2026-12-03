@@ -54,14 +54,9 @@ internal static partial class EntityExtensionsCommon
             var parallel = runner is ParallelRunner candidate && candidate.GetType() == typeof(ParallelRunner)
                 ? candidate : null;
             var inline = runner is CurrentThreadRunner || parallel?.IsCurrentWorker == true;
-            _usesSequentialCursor = inline;
-            if (!inline) {
-                if (parallel != null) {
-                    _usesSequentialCursor = parallel.DegreeOfParallelism == 1;
-                }
-                else {
-                    _leasedDestination = new();
-                }
+            _usesSequentialCursor = inline || parallel?.DegreeOfParallelism == 1;
+            if (!inline && parallel == null) {
+                _leasedDestination = new();
             }
             Runner = new(runner, inline, _leasedDestination);
             if (!inline && barrier != null) {
@@ -260,22 +255,22 @@ internal static partial class EntityExtensionsCommon
             if (totalCompleted != taskCount) {
                 throw new InvalidOperationException("The runner did not complete the recording work");
             }
+        }
 
-            static void Invoke(in ScopedJob<TData> job, (int, int) range)
-            {
-                if (!job.Lease.TryEnter()) return;
-                var completed = 0;
-                try {
-                    var (from, to) = range;
-                    if ((uint)from > (uint)to || (uint)to > (uint)job.Count) {
-                        throw new ArgumentOutOfRangeException(nameof(range));
-                    }
-                    job.Action(job.Data, range);
-                    completed = to - from;
+        private static void Invoke<TData>(in ScopedJob<TData> job, (int, int) range)
+        {
+            if (!job.Lease.TryEnter()) return;
+            var completed = 0;
+            try {
+                var (from, to) = range;
+                if ((uint)from > (uint)to || (uint)to > (uint)job.Count) {
+                    throw new ArgumentOutOfRangeException(nameof(range));
                 }
-                finally {
-                    job.Lease.Exit(completed);
-                }
+                job.Action(job.Data, range);
+                completed = to - from;
+            }
+            finally {
+                job.Lease.Exit(completed);
             }
         }
 
