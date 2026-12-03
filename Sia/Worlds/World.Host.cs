@@ -6,28 +6,122 @@ namespace Sia;
 
 public partial class World
 {
+    internal sealed class HostActivity(World world)
+    {
+        private readonly WeakReference<World> _world = new(world);
+        internal int CallbackDepth;
+        internal bool IsGrowingStorage { get; private set; }
+
+        // An escaped buffer borrows the world while growing and flushing pending host releases.
+        internal World GetWorld() => _world.TryGetTarget(out var owner) ? owner
+            : throw new InvalidOperationException("Cannot grow an entity buffer while its world is being finalized.");
+
+        internal void BeginStorageGrowth()
+        {
+            IsGrowingStorage = true;
+            CallbackDepth++;
+        }
+
+        internal void EndStorageGrowth()
+        {
+            CallbackDepth--;
+            IsGrowingStorage = false;
+        }
+    }
+
     public event Action<IReactiveEntityHost>? OnEntityHostAdded;
     public event Action<IReactiveEntityHost>? OnEntityHostRemoved;
 
     public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts.UnsafeRawValues;
     IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts.UnsafeRawValues;
 
+    internal readonly HostActivity HostState;
+    internal bool IsGrowingEntityStorage => HostState.IsGrowingStorage;
+    internal int HostCallbackDepth => HostState.CallbackDepth;
+
     private readonly SparseSet<IReactiveEntityHost> _hosts = [];
     private readonly HashSet<int> _initializingHosts = [];
     private IReactiveEntityHost? _closingHost;
     private bool _clearingHosts;
-    internal int HostCallbackDepth;
-    private readonly object _batchObserverLock = new();
+    private List<Action>? _pendingHostReleases;
+    private int _hostOperationDepth;
+    private bool _hostReleaseScheduled;
     private bool? _hasNoBatchObservers;
+
+    private bool HostsInUse => HostCallbackDepth != 0 || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0;
+
+    internal void BeginHostCallback() => HostState.CallbackDepth++;
+
+    internal void EndHostCallback(Exception? error)
+    {
+        HostState.CallbackDepth--;
+        FlushHostReleases(error);
+    }
+
+    internal void BeginHostOperation() => _hostOperationDepth++;
+
+    internal void EndHostOperation(Exception? error)
+    {
+        _hostOperationDepth--;
+        FlushHostReleases(error);
+    }
+
+    internal void ReleaseEmptyHost<THost>(THost? host)
+        where THost : class, IReactiveEntityHost
+    {
+        if (host is null) return;
+        RunWhenHostsCanBeReleased(() => {
+            if (TryGetHost<THost>(out var current) && ReferenceEquals(current, host) && host.Count == 0) {
+                ReleaseHost<THost>();
+            }
+        });
+    }
+
+    private void RunWhenHostsCanBeReleased(Action release)
+    {
+        if (_hostOperationDepth == 0 && !HostsInUse && !Dispatcher.IsSending && Dispatcher.PendingAfterSendActionCount == 0) {
+            release();
+            return;
+        }
+        (_pendingHostReleases ??= []).Add(release);
+        FlushHostReleases();
+    }
+
+    internal void FlushHostReleases(Exception? error = null)
+    {
+        if (_pendingHostReleases is { } pending) FlushHostReleases(pending, error);
+    }
+
+    private void FlushHostReleases(List<Action> pending, Exception? error)
+    {
+        if (_hostOperationDepth != 0 || HostsInUse || _hostReleaseScheduled) return;
+        if (Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
+            _hostReleaseScheduled = true;
+            Dispatcher.RunAfterSend(() => {
+                _hostReleaseScheduled = false;
+                FlushHostReleases();
+            });
+            return;
+        }
+        _pendingHostReleases = null;
+        var result = Outcome<Exception>.Success;
+        foreach (var release in pending) {
+            result = result.Attempt((world: this, release), static (in item) => item.world.RunWhenHostsCanBeReleased(item.release));
+        }
+        if (!result.IsSuccess) {
+            if (error != null) result = Outcome<Exception>.Failure(error).Combine(result);
+            result.ThrowFailure();
+        }
+    }
 
     internal void InvalidateBatchObservers()
     {
-        lock (_batchObserverLock) _hasNoBatchObservers = null;
+        lock (HostState) _hasNoBatchObservers = null;
     }
 
     internal void UpdateBatchObservers(ref EntityMigrationHandler? handlers, EntityMigrationHandler? value, bool add)
     {
-        lock (_batchObserverLock) {
+        lock (HostState) {
             var updated = add
                 ? (EntityMigrationHandler?)Delegate.Combine(handlers, value)
                 : (EntityMigrationHandler?)Delegate.Remove(handlers, value);
@@ -39,7 +133,7 @@ public partial class World
     internal bool HasNoBatchObservers()
     {
         if (HostCallbackDepth != 0) return false;
-        lock (_batchObserverLock) {
+        lock (HostState) {
             if (_hasNoBatchObservers is { } cached) return cached;
             foreach (var host in Hosts) {
                 if (host is not IWorldBatchHost batch || batch.HasMigrationObservers) {
@@ -85,6 +179,7 @@ public partial class World
         if (_clearingHosts || !_initializingHosts.Add(index)) {
             throw new InvalidOperationException("Cannot register a host during its initialization or while clearing hosts.");
         }
+        Exception? failure = null;
         try {
             var host = create(this);
             IReactiveEntityHost registered = host;
@@ -95,8 +190,13 @@ public partial class World
             NotifyObservers(OnEntityHostAdded, registered, Outcome<Exception>.Success).ThrowIfFailed();
             return host;
         }
+        catch (Exception error) {
+            failure = error;
+            throw;
+        }
         finally {
             _initializingHosts.Remove(index);
+            FlushHostReleases(failure);
         }
     }
 
@@ -106,13 +206,13 @@ public partial class World
         EnsureOwnerThread();
         var hostIndex = WorldEntityHostIndexer<THost>.Index;
         if (!_hosts.TryGetValue(hostIndex, out var host)) return false;
-        if (HostCallbackDepth != 0 || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-            || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0) {
+        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
             throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
         }
-        var entities = host.UnsafeGetEntitySpan().ToArray();
         _closingHost = host;
+        Exception? failure = null;
         try {
+            var entities = host.ToArray();
             var result = Outcome<Exception>.Success;
             foreach (var entity in entities) {
                 if (ReferenceEquals(entity.Host, host)) {
@@ -130,8 +230,13 @@ public partial class World
             result.Attempt(host, static (in detached) => detached.Dispose()).ThrowIfFailed();
             return true;
         }
+        catch (Exception error) {
+            failure = error;
+            throw;
+        }
         finally {
             _closingHost = null;
+            FlushHostReleases(failure);
         }
     }
 
@@ -151,13 +256,14 @@ public partial class World
         where THost : IEntityHost
         => _hosts.ContainsKey(WorldEntityHostIndexer<THost>.Index);
 
+    /// <summary>Detaches and disposes all hosts. Observers receive one host-removal notification per host.
+    /// Use <see cref="ReleaseHost{THost}"/> to also dispatch individual entity removals.</summary>
     public void ClearHosts()
     {
         if (!IsDisposed) {
             EnsureOwnerThread();
         }
-        if (HostCallbackDepth != 0 || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-            || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0) {
+        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
             throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
         }
 
@@ -186,8 +292,7 @@ public partial class World
     public int ClearEmptyHosts()
     {
         EnsureOwnerThread();
-        if (HostCallbackDepth != 0 || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-            || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0) {
+        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
             throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
         }
         int[]? hostsToRemove = null;
@@ -208,6 +313,7 @@ public partial class World
         if (hostsToRemove != null) {
             var removed = 0;
             var result = Outcome<Exception>.Success;
+            Exception? failure = null;
             try {
                 for (var i = 0; i != count; ++i) {
                     var index = hostsToRemove[i];
@@ -223,9 +329,14 @@ public partial class World
                 result.ThrowIfFailed();
                 return removed;
             }
+            catch (Exception error) {
+                failure = error;
+                throw;
+            }
             finally {
                 _closingHost = null;
                 ArrayPool<int>.Shared.Return(hostsToRemove);
+                FlushHostReleases(failure);
             }
         }
 

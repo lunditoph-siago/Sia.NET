@@ -9,11 +9,13 @@ public sealed class UnmanagedArrayBuffer<T>(int initialCapacity) : IBuffer<T>
 {
     public bool IsManaged => false;
     public int Capacity => int.MaxValue;
+    internal bool IsReservingRows { get; set; }
 
     public int Count {
         get;
         set {
             if (value == field) return;
+            if (IsReservingRows) throw new InvalidOperationException("Cannot change the buffer count during entity storage growth.");
             if (value > _length) {
                 _length = CalculateArraySize(value);
                 var newMem = Marshal.AllocHGlobal(_length * Unsafe.SizeOf<T>());

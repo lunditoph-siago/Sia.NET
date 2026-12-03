@@ -30,5 +30,5 @@ public static class WorldCommonHostExtensions
         where TEntity : struct, IHList
         => world.GetUnmanagedArrayHost<TEntity>().Create(initial);
 
-    #endregion // ArrayHost
+    #endregion // UnmanagedArrayHost
 }

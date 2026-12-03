@@ -2,6 +2,11 @@ namespace Sia;
 
 public interface IEntityHost : IEnumerable<Entity>, IDisposable
 {
+    internal interface IMembership
+    {
+        bool Contains(Entity entity);
+    }
+
     event Action<IEntityHost>? OnDisposed;
 
     Type EntityType { get; }
