@@ -48,7 +48,7 @@ public sealed class RunnerBarrier
 
     public static RunnerBarrier Get() => s_barrierPool.Get();
 
-    internal static RunnerBarrier RentForRecording()
+    internal static RunnerBarrier GetForRecording()
     {
         var barrier = s_recordingBarrierPool.Get();
 #if !BROWSER
@@ -146,8 +146,6 @@ public sealed class RunnerBarrier
         result.ThrowIfFailed();
     }
 
-    // A runner can reject submission after registering work. Release its callbacks when
-    // the last participant finishes without making the recording caller wait for it.
     internal void RequestCallbackCompletion()
     {
         Volatile.Write(ref _callbackCompletionRequested, 1);
@@ -193,7 +191,7 @@ public sealed class RunnerBarrier
         }
     }
 
-    internal void WaitAndReturnForRecording()
+    internal void WaitAndReturnRecording()
     {
 #if BROWSER
         const int callerParticipants = 0;
@@ -231,7 +229,9 @@ public sealed class RunnerBarrier
             }
         }
         finally {
-            s_recordingBarrierPool.Return(this);
+            if (interruption == null) {
+                s_recordingBarrierPool.Return(this);
+            }
         }
     }
 }
