@@ -56,8 +56,8 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         if (typeIndex >= _eventListeners.Count) {
             _eventListeners.Count = typeIndex + 1;
         }
-        ref var listenerListSlot = ref _eventListeners.GetRef(typeIndex);
-        (listenerListSlot ??= []).Add(listener);
+        var listeners = _eventListeners.GetRef(typeIndex) ??= [];
+        listeners.Add(listener);
     }
 
     public void Listen(TTarget target, IEventListener<TTarget> listener)
@@ -101,20 +101,8 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
 
     internal bool RetireListener<UEvent>(Listener<UEvent> listener)
         where UEvent : TEvent
-    {
-        var listeners = FindEventListeners(EventTypeIndexer<UEvent>.Index);
-        if (listeners is null) {
-            return false;
-        }
-        var index = listeners.IndexOf(listener);
-
-        if (index == -1) {
-            return false;
-        }
-
-        RetireListenerAt(listeners, index);
-        return true;
-    }
+        => FindEventListeners(EventTypeIndexer<UEvent>.Index) is { } listeners
+            && RetireListener(listeners, listener);
 
     internal bool RetireListener(TTarget target, IEventListener<TTarget> listener)
     {
@@ -134,13 +122,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
             return true;
         }
 
-        var index = listeners.IndexOf(listener);
-        if (index == -1) {
-            return false;
-        }
-
-        RetireListenerAt(listeners, index);
-        return true;
+        return RetireListener(listeners, listener);
     }
 
     public void UnlistenAll<UEvent>()
@@ -318,10 +300,13 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         }
     }
 
-    private void RetireListenerAt(ListenerList listeners, int index)
+    private bool RetireListener(ListenerList listeners, object listener)
     {
+        var index = listeners.IndexOf(listener);
+        if (index < 0) return false;
         if (IsSending || listeners.NeedsCompaction) MarkListenerForRemoval(listeners, index);
         else RemoveListenerAt(listeners, index, listeners.Count - 1);
+        return true;
     }
 
     private void RetireCurrentListener(ListenerList listeners, ref int index, ref int length)
