@@ -636,7 +636,7 @@ public sealed class Scheduler : IAddon, IDisposable
             callback();
         }
         finally {
-            EndLifecycle();
+            EndLifecycleCallback();
         }
     }
 
@@ -647,11 +647,11 @@ public sealed class Scheduler : IAddon, IDisposable
             callback(state);
         }
         finally {
-            EndLifecycle();
+            EndLifecycleCallback();
         }
     }
 
-    private void EndLifecycle()
+    private void EndLifecycleCallback()
     {
         _lifecycleCallbackDepth--;
         if (_lifecycleCallbackDepth == 0 && _phase == SchedulerPhase.Idle && !IsDisposed) {
