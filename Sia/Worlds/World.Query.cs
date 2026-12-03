@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -8,18 +9,23 @@ public partial class World
     {
         private sealed class WorldHostView(EntityQuery query) : IReadOnlyList<IReactiveEntityHost>
         {
-            private Enumerator? _empty;
+            private Enumerator? _emptyEnumerator;
             private IReadOnlyList<IReactiveEntityHost> Hosts => query.World?.Hosts ?? Array.Empty<IReactiveEntityHost>();
+
             public int Count => Hosts.Count;
             public IReactiveEntityHost this[int index] => Hosts[index];
+
             public IEnumerator<IReactiveEntityHost> GetEnumerator()
             {
                 if (query.World is not { } world) return Enumerator.Empty;
                 if (world.Hosts.Count != 0) return new Enumerator(query);
-                if (_empty is null || _empty.Version != world.Version) _empty = new Enumerator(query);
-                return _empty;
+                if (_emptyEnumerator is null || _emptyEnumerator.Version != world.Version) {
+                    _emptyEnumerator = new Enumerator(query);
+                }
+                return _emptyEnumerator;
             }
-            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
             private sealed class Enumerator(EntityQuery? query) : IEnumerator<IReactiveEntityHost>
             {
@@ -28,7 +34,7 @@ public partial class World
                 private int _index;
 
                 public IReactiveEntityHost Current { get; private set; } = null!;
-                object System.Collections.IEnumerator.Current => Current
+                object IEnumerator.Current => Current
                     ?? throw new InvalidOperationException("The enumerator does not have a current host.");
                 public void Dispose() { }
 
@@ -99,12 +105,12 @@ public partial class World
             }
             else {
                 Hosts = _matchedHosts = [];
-                var hostVersion = world.Version;
+                var worldVersion = world.Version;
                 foreach (var host in world.Hosts) {
                     if (matcher.Match(host)) {
                         _matchedHosts.Add(host);
                     }
-                    if (world.Version != hostVersion || world.IsDisposed) {
+                    if (world.Version != worldVersion || world.IsDisposed) {
                         throw new InvalidOperationException("The world's hosts changed while creating a query.");
                     }
                 }
