@@ -94,9 +94,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         where TCommand : ICommand
     {
         EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
         command.Execute(this, target);
-        Dispatcher.Send(target, command);
+        if (!IsDisposed) Dispatcher.Send(target, command);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -105,9 +106,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         where TCommand : ICommand<TComponent>
     {
         EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
         command.Execute(this, target, ref component);
-        Dispatcher.Send(target, command);
+        if (!IsDisposed) Dispatcher.Send(target, command);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

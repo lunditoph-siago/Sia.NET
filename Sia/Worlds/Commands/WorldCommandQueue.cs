@@ -3,6 +3,8 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Sia;
 
+/// <summary>A deferred command and its dispatch function. The generic factory binds the declared command type.
+/// The constructor and Command initializer bind ICommand. A request must be initialized before use.</summary>
 public readonly record struct CommandRequest
 {
     public Entity Target { get; init; }
@@ -15,6 +17,7 @@ public readonly record struct CommandRequest
         }
     }
 
+    /// <summary>A custom executor must accept the command stored in this request.</summary>
     public Action<World, Entity, ICommand> Executor { get; init; }
 
     [SetsRequiredMembers]
@@ -39,6 +42,8 @@ public interface IWorldCommandQueue
     int Count { get; }
 
     void Enqueue(in CommandRequest request);
+    /// <summary>Applies requests in order and returns the number executed. If a command disposes the world,
+    /// the remaining requests stay queued. A failing request is consumed before its exception is propagated.</summary>
     int Apply(World world);
 }
 
@@ -59,7 +64,7 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
 
         var count = 0;
-        while (_requests.TryDequeue(out var request)) {
+        while (!world.IsDisposed && _requests.TryDequeue(out var request)) {
             request.Executor(world, request.Target, request.Command);
             count++;
         }
