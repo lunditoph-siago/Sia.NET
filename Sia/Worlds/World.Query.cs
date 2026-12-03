@@ -12,13 +12,13 @@ public partial class World
             private Enumerator? _emptyEnumerator;
             private IReadOnlyList<IReactiveEntityHost> Hosts => query.World?.Hosts ?? Array.Empty<IReactiveEntityHost>();
 
-            public int Count => Hosts.Count;
+            public int Count => query.World?._hosts.Count ?? 0;
             public IReactiveEntityHost this[int index] => Hosts[index];
 
             public IEnumerator<IReactiveEntityHost> GetEnumerator()
             {
                 if (query.World is not { } world) return Enumerator.Empty;
-                if (world.Hosts.Count != 0) return new Enumerator(query);
+                if (world._hosts.Count != 0) return new Enumerator(query);
                 if (_emptyEnumerator is null || _emptyEnumerator.Version != world.Version) {
                     _emptyEnumerator = new Enumerator(query);
                 }
@@ -42,7 +42,7 @@ public partial class World
                 {
                     if (query is null) return false;
                     ThrowIfChanged(query);
-                    var hosts = query.World?.Hosts;
+                    var hosts = query.World?._hosts.UnsafeRawValues;
                     if (hosts != null && _index < hosts.Count) {
                         Current = hosts[_index++];
                         return true;
@@ -71,9 +71,10 @@ public partial class World
 
         public int Count {
             get {
+                var hosts = _matchedHosts ?? World?._hosts.UnsafeRawValues;
+                if (hosts is null) return 0;
                 var count = 0;
-                var hosts = Hosts;
-                for (var i = 0; i < hosts.Count; i++) {
+                for (var i = 0; i < hosts.Count && World is not null; i++) {
                     count += hosts[i].Count;
                 }
                 return count;
@@ -90,6 +91,9 @@ public partial class World
 
         private readonly List<IReactiveEntityHost>? _matchedHosts;
         private readonly bool _cached;
+        private readonly Action<IReactiveEntityHost> _onHostAdded;
+        private readonly Action<IReactiveEntityHost> _onHostRemoved;
+        private readonly Action<World> _onWorldDisposed;
         private int _version;
         private bool _awaitingFirstHost;
 
@@ -117,9 +121,12 @@ public partial class World
             }
 
             if (cached) world._queries.Add(matcher, this);
-            world.OnEntityHostAdded += HandleHostAdded;
-            world.OnEntityHostRemoved += HandleHostRemoved;
-            world.OnDisposed += DetachFromWorld;
+            _onHostAdded = HandleHostAdded;
+            _onHostRemoved = HandleHostRemoved;
+            _onWorldDisposed = DetachFromWorld;
+            world.OnEntityHostAdded += _onHostAdded;
+            world.OnEntityHostRemoved += _onHostRemoved;
+            world.OnDisposed += _onWorldDisposed;
         }
 
         private void HandleHostAdded(IReactiveEntityHost host)
@@ -158,9 +165,9 @@ public partial class World
             _version = Version + 1;
 
             if (_cached) world._queries.Remove(Matcher);
-            world.OnEntityHostAdded -= HandleHostAdded;
-            world.OnEntityHostRemoved -= HandleHostRemoved;
-            world.OnDisposed -= DetachFromWorld;
+            world.OnEntityHostAdded -= _onHostAdded;
+            world.OnEntityHostRemoved -= _onHostRemoved;
+            world.OnDisposed -= _onWorldDisposed;
 
             _matchedHosts?.Clear();
             OnEntityHostAdded = null;
