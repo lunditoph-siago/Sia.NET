@@ -8,27 +8,27 @@ public abstract class EventSystemBase(SystemChain? children = null)
 {
     private interface IEventCache
     {
-        public void Handle(EventSystemBase module, int index, Entity id);
+        public void Handle(EventSystemBase system, int index, Entity entity);
         public void Clear();
     }
 
     private class EventCache<TEvent> : IEventCache
         where TEvent : IEvent
     {
-        public readonly List<TEvent> List = [];
+        public readonly List<TEvent> Events = [];
 
-        public void Handle(EventSystemBase module, int index, Entity id)
+        public void Handle(EventSystemBase system, int index, Entity entity)
         {
-            ref var evt = ref List.AsSpan()[index];
+            ref var e = ref Events.AsSpan()[index];
             try {
-                module.HandleEvent(id, evt);
+                system.HandleEvent(entity, e);
             }
-            catch (Exception e) {
-                module.HandleException(id, evt, e);
+            catch (Exception exception) {
+                system.HandleException(entity, e, exception);
             }
         }
 
-        public void Clear() => List.Clear();
+        public void Clear() => Events.Clear();
     }
 
     private readonly struct EventRecorder(EventSystemBase sys)
@@ -94,8 +94,8 @@ public abstract class EventSystemBase(SystemChain? children = null)
                 _eventCachesBack.Add(eventType, rawCache);
             }
             var eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
-            var eventIndex = eventCache.List.Count;
-            eventCache.List.Add(e);
+            var eventIndex = eventCache.Events.Count;
+            eventCache.Events.Add(e);
             _eventsBack.Add((entity, eventCache, eventIndex));
             return false;
         }
@@ -126,8 +126,8 @@ public abstract class EventSystemBase(SystemChain? children = null)
         (_events, _eventsBack) = (_eventsBack, _events);
 
         try {
-            foreach (var (id, cache, index) in _events) {
-                cache.Handle(this, index, id);
+            foreach (var (entity, cache, index) in _events) {
+                cache.Handle(this, index, entity);
                 if (version != _subscriptionVersion) break;
             }
         }
@@ -147,27 +147,27 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
 {
     private interface IEventCache
     {
-        public void Handle(SnapshotEventSystemBase<TSnapshot> module, int index, Entity e);
+        public void Handle(SnapshotEventSystemBase<TSnapshot> system, int index, Entity entity);
         public void Clear();
     }
 
     private class EventCache<TEvent> : IEventCache
         where TEvent : IEvent
     {
-        public readonly List<(TSnapshot, TEvent)> List = [];
+        public readonly List<(TSnapshot Snapshot, TEvent Event)> Events = [];
 
-        public void Handle(SnapshotEventSystemBase<TSnapshot> module, int index, Entity e)
+        public void Handle(SnapshotEventSystemBase<TSnapshot> system, int index, Entity entity)
         {
-            ref var entry = ref List.AsSpan()[index];
+            ref var entry = ref Events.AsSpan()[index];
             try {
-                module.HandleEvent(e, entry.Item1, entry.Item2);
+                system.HandleEvent(entity, entry.Snapshot, entry.Event);
             }
             catch (Exception exception) {
-                module.HandleException(e, entry.Item1, entry.Item2, exception);
+                system.HandleException(entity, entry.Snapshot, entry.Event, exception);
             }
         }
 
-        public void Clear() => List.Clear();
+        public void Clear() => Events.Clear();
     }
 
     protected event Action? OnUninitialize;
@@ -281,8 +281,8 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
             _eventCachesBack.Add(eventType, rawCache);
         }
         var eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
-        var eventIndex = eventCache.List.Count;
-        eventCache.List.Add((snapshot, e));
+        var eventIndex = eventCache.Events.Count;
+        eventCache.Events.Add((snapshot, e));
         _eventsBack.Add((entity, eventCache, eventIndex));
     }
 
@@ -297,8 +297,8 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
         (_events, _eventsBack) = (_eventsBack, _events);
 
         try {
-            foreach (var (id, cache, index) in _events.AsSpan()) {
-                cache.Handle(this, index, id);
+            foreach (var (entity, cache, index) in _events.AsSpan()) {
+                cache.Handle(this, index, entity);
                 if (version != _subscriptionVersion) break;
             }
         }

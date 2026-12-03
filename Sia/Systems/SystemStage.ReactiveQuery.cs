@@ -286,10 +286,15 @@ public partial class SystemStage
                 _deferredOps.Add(new(target, Collect: false));
                 return false;
             }
-            if (_collectedSlots.TryGetValue(target.Id, out var slot)) {
+            RemoveCollected(target.Id);
+            return false;
+        }
+
+        private void RemoveCollected(EntityId id)
+        {
+            if (_collectedSlots.TryGetValue(id, out var slot)) {
                 slot.CollectedHost.RemoveAt(slot.Index);
             }
-            return false;
         }
 
         public bool TryBeginExecution()
@@ -323,8 +328,8 @@ public partial class SystemStage
                             entry.CollectedHost.Add(op.Entity);
                         }
                     }
-                    else if (_collectedSlots.TryGetValue(op.Entity.Id, out var slot)) {
-                        slot.CollectedHost.RemoveAt(slot.Index);
+                    else {
+                        RemoveCollected(op.Entity.Id);
                     }
                 }
                 catch (Exception error) {
