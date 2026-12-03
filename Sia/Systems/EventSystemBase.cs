@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using CommunityToolkit.HighPerformance;
 
 namespace Sia;
@@ -44,6 +43,7 @@ public abstract class EventSystemBase(SystemChain? children = null)
 
     public World World { get; private set; } = null!;
 
+    private long _subscriptionVersion;
     private Dictionary<Type, IEventCache> _eventCaches = [];
     private Dictionary<Type, IEventCache> _eventCachesBack = [];
     private List<(Entity, IEventCache, int)> _events = [];
@@ -53,7 +53,23 @@ public abstract class EventSystemBase(SystemChain? children = null)
         => World = world;
 
     public override void Uninitialize(World world)
-        => OnUninitialize?.Invoke();
+    {
+        _subscriptionVersion++;
+        _eventCaches.Clear();
+        _eventCachesBack.Clear();
+        _events.Clear();
+        _eventsBack.Clear();
+        InvokeCleanup(OnUninitialize);
+    }
+
+    internal static void InvokeCleanup(Action? cleanup)
+    {
+        var outcome = Outcome<Exception>.Success;
+        foreach (var callback in Delegate.EnumerateInvocationList(cleanup)) {
+            outcome = outcome.Attempt(callback);
+        }
+        outcome.ThrowIfFailed();
+    }
 
     protected abstract void HandleEvent<TEvent>(Entity entity, in TEvent @event)
         where TEvent : IEvent;
@@ -64,27 +80,39 @@ public abstract class EventSystemBase(SystemChain? children = null)
     protected void RecordEvent<TEvent>()
         where TEvent : IEvent
     {
+        var version = _subscriptionVersion;
+        Listen<TEvent>(EventListener);
+
         bool EventListener(Entity entity, in TEvent e)
         {
-            EventCache<TEvent> eventCache;
-
+            if (version != _subscriptionVersion) {
+                return false;
+            }
             var eventType = typeof(TEvent);
             if (!_eventCachesBack.TryGetValue(eventType, out var rawCache)) {
-                eventCache = new();
-                _eventCachesBack.Add(eventType, eventCache);
+                rawCache = new EventCache<TEvent>();
+                _eventCachesBack.Add(eventType, rawCache);
             }
-            else {
-                eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
-            }
-
+            var eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
             var eventIndex = eventCache.List.Count;
             eventCache.List.Add(e);
             _eventsBack.Add((entity, eventCache, eventIndex));
             return false;
         }
+    }
 
-        World.Dispatcher.Listen<TEvent>(EventListener);
-        OnUninitialize += () => World.Dispatcher.Unlisten<TEvent>(EventListener);
+    private void Listen<TEvent>(WorldDispatcher.Listener<TEvent> listener)
+        where TEvent : IEvent
+    {
+        var dispatcher = World.Dispatcher;
+        dispatcher.Listen(listener);
+        OnUninitialize += Retire;
+
+        void Retire()
+        {
+            OnUninitialize -= Retire;
+            dispatcher.RetireListener(listener);
+        }
     }
 
     protected void RecordEvents<TEventUnion>()
@@ -93,19 +121,22 @@ public abstract class EventSystemBase(SystemChain? children = null)
 
     public override void Execute(WorldContext context, IEntityQuery query)
     {
+        var version = _subscriptionVersion;
         (_eventCaches, _eventCachesBack) = (_eventCachesBack, _eventCaches);
         (_events, _eventsBack) = (_eventsBack, _events);
 
         try {
             foreach (var (id, cache, index) in _events) {
                 cache.Handle(this, index, id);
+                if (version != _subscriptionVersion) break;
             }
         }
         finally {
-            _events.Clear();
-
-            foreach (var cache in _eventCaches.Values) {
-                cache.Clear();
+            if (version == _subscriptionVersion) {
+                _events.Clear();
+                foreach (var cache in _eventCaches.Values) {
+                    cache.Clear();
+                }
             }
         }
     }
@@ -143,6 +174,7 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
 
     public World World { get; private set; } = null!;
 
+    private long _subscriptionVersion;
     private Dictionary<Type, IEventCache> _eventCaches = [];
     private Dictionary<Type, IEventCache> _eventCachesBack = [];
     private List<(Entity, IEventCache, int)> _events = [];
@@ -154,7 +186,15 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
         => World = world;
 
     public override void Uninitialize(World world)
-        => OnUninitialize?.Invoke();
+    {
+        _subscriptionVersion++;
+        _eventCaches.Clear();
+        _eventCachesBack.Clear();
+        _events.Clear();
+        _eventsBack.Clear();
+        _snapshots.Clear();
+        EventSystemBase.InvokeCleanup(OnUninitialize);
+    }
 
     protected abstract TSnapshot Snapshot<TEvent>(Entity entity, in TEvent @event)
         where TEvent : IEvent;
@@ -183,70 +223,67 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
     protected void RecordEvent<TEvent>()
         where TEvent : IEvent
     {
+        var version = _subscriptionVersion;
+        Listen<TEvent>(EventListener);
+
         bool EventListener(Entity entity, in TEvent e)
         {
-            EventCache<TEvent> eventCache;
-
-            var eventType = typeof(TEvent);
-            if (!_eventCachesBack.TryGetValue(eventType, out var rawCache)) {
-                eventCache = new();
-                _eventCachesBack.Add(eventType, eventCache);
+            if (version != _subscriptionVersion) {
+                return false;
             }
-            else {
-                eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
+            var snapshot = Snapshot(entity, e);
+            // Snapshot may dispose the stage and remount this system.
+            if (version != _subscriptionVersion) {
+                return false;
             }
-
-            TSnapshot lastSnapshot;
-
-            ref var snapshot = ref CollectionsMarshal.GetValueRefOrAddDefault(
-                _snapshots, entity.Id, out var exists);
-            if (!exists) {
-                snapshot = Snapshot(entity, e);
-                lastSnapshot = snapshot;
-            }
-            else {
-                lastSnapshot = snapshot!;
-                snapshot = Snapshot(entity, e);
-            }
-
-            var eventIndex = eventCache.List.Count;
-            eventCache.List.Add((lastSnapshot, e));
-            _eventsBack.Add((entity, eventCache, eventIndex));
+            var hadSnapshot = _snapshots.TryGetValue(entity.Id, out var previous);
+            _snapshots[entity.Id] = snapshot;
+            EnqueueEvent(entity, hadSnapshot ? previous! : snapshot, e);
             return false;
         }
+    }
 
-        World.Dispatcher.Listen<TEvent>(EventListener);
-        OnUninitialize += () => World.Dispatcher.Unlisten<TEvent>(EventListener);
+    private void Listen<TEvent>(WorldDispatcher.Listener<TEvent> listener)
+        where TEvent : IEvent
+    {
+        var dispatcher = World.Dispatcher;
+        dispatcher.Listen(listener);
+        OnUninitialize += Retire;
+
+        void Retire()
+        {
+            OnUninitialize -= Retire;
+            dispatcher.RetireListener(listener);
+        }
     }
 
     protected void RecordRemovalEvent<TEvent>()
         where TEvent : IEvent
     {
+        var version = _subscriptionVersion;
+        Listen<TEvent>(EventListener);
+
         bool EventListener(Entity entity, in TEvent e)
         {
-            EventCache<TEvent> eventCache;
-
-            var eventType = typeof(TEvent);
-            if (!_eventCachesBack.TryGetValue(eventType, out var rawCache)) {
-                eventCache = new();
-                _eventCachesBack.Add(eventType, eventCache);
+            if (version == _subscriptionVersion && _snapshots.Remove(entity.Id, out var snapshot)) {
+                EnqueueEvent(entity, snapshot, e);
             }
-            else {
-                eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
-            }
-
-            if (!_snapshots.Remove(entity.Id, out var snapshot)) {
-                return false;
-            }
-
-            var eventIndex = eventCache.List.Count;
-            eventCache.List.Add((snapshot, e));
-            _eventsBack.Add((entity, eventCache, eventIndex));
             return false;
         }
+    }
 
-        World.Dispatcher.Listen<TEvent>(EventListener);
-        OnUninitialize += () => World.Dispatcher.Unlisten<TEvent>(EventListener);
+    private void EnqueueEvent<TEvent>(Entity entity, in TSnapshot snapshot, in TEvent e)
+        where TEvent : IEvent
+    {
+        var eventType = typeof(TEvent);
+        if (!_eventCachesBack.TryGetValue(eventType, out var rawCache)) {
+            rawCache = new EventCache<TEvent>();
+            _eventCachesBack.Add(eventType, rawCache);
+        }
+        var eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
+        var eventIndex = eventCache.List.Count;
+        eventCache.List.Add((snapshot, e));
+        _eventsBack.Add((entity, eventCache, eventIndex));
     }
 
     public override void Execute(WorldContext context, IEntityQuery query)
@@ -255,17 +292,23 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
             return;
         }
 
+        var version = _subscriptionVersion;
         (_eventCaches, _eventCachesBack) = (_eventCachesBack, _eventCaches);
         (_events, _eventsBack) = (_eventsBack, _events);
 
-        foreach (var (id, cache, index) in _events.AsSpan()) {
-            cache.Handle(this, index, id);
+        try {
+            foreach (var (id, cache, index) in _events.AsSpan()) {
+                cache.Handle(this, index, id);
+                if (version != _subscriptionVersion) break;
+            }
         }
-
-        _events.Clear();
-
-        foreach (var cache in _eventCaches.Values) {
-            cache.Clear();
+        finally {
+            if (version == _subscriptionVersion) {
+                _events.Clear();
+                foreach (var cache in _eventCaches.Values) {
+                    cache.Clear();
+                }
+            }
         }
     }
 }
@@ -276,8 +319,10 @@ public abstract class ComponentEventSystemBase<TComponent, TSnapshot>(SystemChai
     public override void Initialize(World world)
     {
         base.Initialize(world);
-        RecordFor<TComponent>();
+        RecordComponentEvents();
     }
+
+    private protected virtual void RecordComponentEvents() => RecordFor<TComponent>();
 }
 
 public abstract class ComponentEventSystemBase<TComponent>(SystemChain? children = null)
@@ -291,6 +336,8 @@ public abstract class TemplateEventSystemBase<TComponent, TTemplate, TSnapshot>(
     : ComponentEventSystemBase<TSnapshot>(children)
     where TComponent : IGeneratedByTemplate<TComponent, TTemplate>
 {
+    private protected override void RecordComponentEvents() => RecordFor<TComponent>();
+
     private readonly struct CommandRecorder(
         TemplateEventSystemBase<TComponent, TTemplate, TSnapshot> sys)
         : IGenericTypeHandler<ICommand<TComponent>>
