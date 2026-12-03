@@ -242,11 +242,6 @@ public partial class World
         where TTypeUnion : ITypeUnion, new()
         => Query(Matchers.From<TTypeUnion>());
 
-    /// <summary>Returns the shared query owned by this world.</summary>
-    public IReactiveEntityQuery Query(IEntityMatcher matcher)
-        => Query(matcher, cache: true);
-
-    /// <summary>Returns a world-owned shared query, or an independently disposable subscription when cache is false.</summary>
     public IReactiveEntityQuery Query(IEntityMatcher matcher, bool cache = true)
     {
         EnsureOwnerThread();
