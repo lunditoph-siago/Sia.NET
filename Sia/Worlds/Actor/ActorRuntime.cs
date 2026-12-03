@@ -90,20 +90,23 @@ public sealed class ActorRuntime : IDisposable
         => _blocking.Post(() => {
             var previous = WorldActor.BlockingActor;
             WorldActor.BlockingActor = actor;
-            Exception? failure = null;
             try {
                 message.ExecuteBlocking(context);
             }
             catch (Exception error) {
-                failure = error;
+                actor.ResumeFromSuspension(error);
+                return;
             }
             finally {
                 WorldActor.BlockingActor = previous;
             }
-            actor.ResumeFromSuspension(failure);
+            actor.ResumeFromSuspension();
         });
 
 #if !BROWSER
+    internal bool WaitFromBlockingWorker(WorldActor target, WaitHandle completion, int timeout, bool complete)
+        => _blocking.WaitForActor(target, completion, timeout, complete);
+
     internal bool TryEnterWorkerWait()
     {
         lock (_gate) {
@@ -185,6 +188,9 @@ public sealed class ActorRuntime : IDisposable
     {
 #if !BROWSER
         private readonly BlockingQueue<Action> _work = new();
+        private readonly Lock _waitGate = new();
+        private readonly AutoResetEvent _workerNeeded = new(false);
+        private int _waitingWorkers;
         private readonly Task[] _workers;
 #endif
 
@@ -205,11 +211,41 @@ public sealed class ActorRuntime : IDisposable
 #if BROWSER
             _ = WorldActor.StartWorker(action, TaskCreationOptions.DenyChildAttach);
 #else
-            _work.Enqueue(action);
+            lock (_waitGate) {
+                _work.Enqueue(action);
+                if (_waitingWorkers == _workers.Length) _workerNeeded.Set();
+            }
 #endif
         }
 
 #if !BROWSER
+        public bool WaitForActor(WorldActor target, WaitHandle completion, int timeout, bool complete)
+        {
+            lock (_waitGate) {
+                if (_waitingWorkers + 1 == _workers.Length && _work.TryPeek(out _) && !target.IsCompleted) {
+                    throw new InvalidOperationException("Waiting would leave no blocking worker to process queued messages.");
+                }
+                _waitingWorkers++;
+            }
+
+            try {
+                if (complete) target.Complete();
+                switch (WaitHandle.WaitAny([completion, _workerNeeded], timeout)) {
+                    case 0: return true;
+                    case WaitHandle.WaitTimeout: return false;
+                    default:
+                        if (target.IsCompleted) return true;
+                        throw new InvalidOperationException("A blocking worker is needed to process queued messages.");
+                }
+            }
+            finally {
+                lock (_waitGate) {
+                    _waitingWorkers--;
+                    _workerNeeded.Reset();
+                }
+            }
+        }
+
         private void RunWorker()
         {
             while (_work.Dequeue(out var action)) {
@@ -225,6 +261,7 @@ public sealed class ActorRuntime : IDisposable
                 throw new TimeoutException(
                     $"ActorRuntime blocking workers did not stop within {timeout}.");
             }
+            _workerNeeded.Dispose();
         }
 #endif
     }

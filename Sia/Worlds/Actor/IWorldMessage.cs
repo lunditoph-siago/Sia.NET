@@ -3,6 +3,11 @@ namespace Sia;
 public interface IWorldMessage
 {
     void Execute(in WorldContext context);
+
+    /// <summary>Called on behalf of the owning world when an earlier message failed and this accepted
+    /// message will not execute. The actor records its failure before calling Reject. The callback may
+    /// access the world. Waiting for this actor or an enclosing actor that is blocked on it is rejected.</summary>
+    void Reject(Exception error) { }
 }
 
 public interface IAsyncWorldMessage : IWorldMessage
@@ -27,59 +32,6 @@ public readonly record struct EventMessage<TEvent>(Entity Target, TEvent Event)
 {
     public readonly void Execute(in WorldContext context)
         => context.World.Send(Target, Event);
-}
-
-public sealed class TickMessage(SystemStage stage) : IWorldMessage
-{
-    private readonly TaskCompletionSource _completion =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    public SystemStage Stage { get; } = stage;
-    public Task Completion => _completion.Task;
-
-    internal void Reject(Exception error) => _completion.TrySetException(error);
-
-    public void Execute(in WorldContext context)
-    {
-        try {
-            Stage.Tick(context.Cancellation);
-            _completion.TrySetResult();
-        }
-        catch (Exception error) {
-            _completion.TrySetException(error);
-            throw;
-        }
-    }
-}
-
-public sealed class SchedulerTickMessage(Scheduler scheduler, ScheduleLabel? label = null)
-    : IWorldMessage
-{
-    private readonly TaskCompletionSource _completion =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    public Scheduler Scheduler { get; } = scheduler;
-    public ScheduleLabel? Label { get; } = label;
-    public Task Completion => _completion.Task;
-
-    internal void Reject(Exception error) => _completion.TrySetException(error);
-
-    public void Execute(in WorldContext context)
-    {
-        try {
-            if (Label is { } label) {
-                Scheduler.TickSchedule(label, context.Cancellation);
-            }
-            else {
-                Scheduler.Tick(context.Cancellation);
-            }
-            _completion.TrySetResult();
-        }
-        catch (Exception error) {
-            _completion.TrySetException(error);
-            throw;
-        }
-    }
 }
 
 public sealed class CompleteMessage : IWorldMessage
