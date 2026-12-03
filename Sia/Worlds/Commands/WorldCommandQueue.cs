@@ -3,8 +3,11 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Sia;
 
-/// <summary>A deferred command and its dispatch function. The generic factory binds the declared command type.
-/// The constructor and Command initializer bind ICommand. A request must be initialized before use.</summary>
+/// <summary>A command and the executor that dispatches it to its target.</summary>
+/// <remarks>
+/// <see cref="Create{TCommand}"/> dispatches as <c>TCommand</c>. The constructor and
+/// the <see cref="Command"/> initializer dispatch as <see cref="ICommand"/>. Initialize the request before use.
+/// </remarks>
 public readonly record struct CommandRequest
 {
     public Entity Target { get; init; }
@@ -42,8 +45,12 @@ public interface IWorldCommandQueue
     int Count { get; }
 
     void Enqueue(in CommandRequest request);
-    /// <summary>Applies requests in order and returns the number executed. If a command disposes the world,
-    /// the remaining requests stay queued. A failing request is consumed before its exception is propagated.</summary>
+
+    /// <summary>Executes queued requests in order and returns the number completed.</summary>
+    /// <remarks>
+    /// If a command disposes the world, later requests stay queued. If a command throws,
+    /// its request has already been dequeued and the exception propagates to the caller.
+    /// </remarks>
     int Apply(World world);
 }
 
@@ -63,11 +70,11 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
 
-        var count = 0;
+        var executed = 0;
         while (!world.IsDisposed && _requests.TryDequeue(out var request)) {
             request.Executor(world, request.Target, request.Command);
-            count++;
+            executed++;
         }
-        return count;
+        return executed;
     }
 }
