@@ -10,10 +10,9 @@ public partial class World
         private sealed class WorldHostView(EntityQuery query) : IReadOnlyList<IReactiveEntityHost>
         {
             private Enumerator? _emptyEnumerator;
-            private IReadOnlyList<IReactiveEntityHost> Hosts => query.World?.Hosts ?? Array.Empty<IReactiveEntityHost>();
 
             public int Count => query.World?._hosts.Count ?? 0;
-            public IReactiveEntityHost this[int index] => Hosts[index];
+            public IReactiveEntityHost this[int index] => (query.World?.Hosts ?? [])[index];
 
             public IEnumerator<IReactiveEntityHost> GetEnumerator()
             {
@@ -81,7 +80,10 @@ public partial class World
             }
         }
 
-        public int Version => _matchedHosts is null && World is { } world ? world.Version : _version;
+        public int Version {
+            get => _matchedHosts is null && World is { } world ? world.Version : field;
+            private set;
+        }
 
         public World World { get; private set; }
         public IEntityMatcher Matcher { get; private set; }
@@ -94,7 +96,6 @@ public partial class World
         private readonly Action<IReactiveEntityHost> _onHostAdded;
         private readonly Action<IReactiveEntityHost> _onHostRemoved;
         private readonly Action<World> _onWorldDisposed;
-        private int _version;
         private bool _awaitingFirstHost;
 
         internal EntityQuery(World world, IEntityMatcher matcher, bool cached)
@@ -137,7 +138,7 @@ public partial class World
 
             if (_matchedHosts is { } hosts) {
                 hosts.Add(host);
-                _version++;
+                Version++;
             }
             _awaitingFirstHost = false;
             NotifyObservers(OnEntityHostAdded, host, Outcome<Exception>.Success).ThrowIfFailed();
@@ -148,7 +149,7 @@ public partial class World
             if (World is null || _awaitingFirstHost) return;
             if (_matchedHosts is { } hosts) {
                 if (!hosts.Remove(host)) return;
-                _version++;
+                Version++;
             }
 
             NotifyObservers(OnEntityHostRemoved, host, Outcome<Exception>.Success).ThrowIfFailed();
@@ -162,7 +163,7 @@ public partial class World
         private void DetachFromWorld(World world)
         {
             if (World is null) return;
-            _version = Version + 1;
+            Version++;
 
             if (_cached) world._queries.Remove(Matcher);
             world.OnEntityHostAdded -= _onHostAdded;
