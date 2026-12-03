@@ -63,6 +63,8 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             .Attempt(EntityStates.Retire)
             .Attempt(ClearAddons);
         result = NotifyObservers(OnDisposed, this, result);
+        OnEntityHostAdded = null;
+        OnEntityHostRemoved = null;
         if (disposing) result.ThrowIfFailed();
     }
 

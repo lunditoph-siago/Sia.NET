@@ -6,29 +6,86 @@ public partial class World
 {
     public sealed class EntityQuery : IReactiveEntityQuery
     {
+        private sealed class WorldHostView(EntityQuery query) : IReadOnlyList<IReactiveEntityHost>
+        {
+            private Enumerator? _empty;
+            private IReadOnlyList<IReactiveEntityHost> Hosts => query.World?.Hosts ?? Array.Empty<IReactiveEntityHost>();
+            public int Count => Hosts.Count;
+            public IReactiveEntityHost this[int index] => Hosts[index];
+            public IEnumerator<IReactiveEntityHost> GetEnumerator()
+            {
+                if (query.World is not { } world) return Enumerator.Empty;
+                if (world.Hosts.Count != 0) return new Enumerator(query);
+                if (_empty is null || _empty.Version != world.Version) _empty = new Enumerator(query);
+                return _empty;
+            }
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+            private sealed class Enumerator(EntityQuery? query) : IEnumerator<IReactiveEntityHost>
+            {
+                public static readonly Enumerator Empty = new(null);
+                public readonly int Version = query?.Version ?? 0;
+                private int _index;
+
+                public IReactiveEntityHost Current { get; private set; } = null!;
+                object System.Collections.IEnumerator.Current => Current
+                    ?? throw new InvalidOperationException("The enumerator does not have a current host.");
+                public void Dispose() { }
+
+                public bool MoveNext()
+                {
+                    if (query is null) return false;
+                    ThrowIfChanged(query);
+                    var hosts = query.World?.Hosts;
+                    if (hosts != null && _index < hosts.Count) {
+                        Current = hosts[_index++];
+                        return true;
+                    }
+                    Current = null!;
+                    return false;
+                }
+
+                public void Reset()
+                {
+                    if (query is null) return;
+                    ThrowIfChanged(query);
+                    _index = 0;
+                    Current = null!;
+                }
+
+                private void ThrowIfChanged(EntityQuery owner)
+                {
+                    if (Version != owner.Version) throw new InvalidOperationException("The host collection changed.");
+                }
+            }
+        }
+
         public event Action<IReactiveEntityHost>? OnEntityHostAdded;
         public event Action<IReactiveEntityHost>? OnEntityHostRemoved;
 
         public int Count {
             get {
                 var count = 0;
-                foreach (var host in _hosts) {
-                    count += host.Count;
+                var hosts = Hosts;
+                for (var i = 0; i < hosts.Count; i++) {
+                    count += hosts[i].Count;
                 }
                 return count;
             }
         }
 
-        public int Version { get; private set; }
+        public int Version => _matchedHosts is null && World is { } world ? world.Version : _version;
 
         public World World { get; private set; }
         public IEntityMatcher Matcher { get; private set; }
-        public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts;
+        public IReadOnlyList<IReactiveEntityHost> Hosts { get; }
 
-        IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts;
+        IReadOnlyList<IEntityHost> IEntityQuery.Hosts => Hosts;
 
-        private readonly List<IReactiveEntityHost> _hosts = [];
+        private readonly List<IReactiveEntityHost>? _matchedHosts;
         private readonly bool _cached;
+        private int _version;
+        private bool _awaitingFirstHost;
 
         internal EntityQuery(World world, IEntityMatcher matcher, bool cached)
         {
@@ -36,19 +93,27 @@ public partial class World
             Matcher = matcher;
             _cached = cached;
 
-            var hostVersion = world.Version;
-            foreach (var host in world.Hosts) {
-                if (matcher.Match(host)) {
-                    _hosts.Add(host);
-                }
-                if (world.Version != hostVersion || world.IsDisposed) {
-                    throw new InvalidOperationException("The world's hosts changed while creating a query.");
+            if (matcher == Matchers.Any) {
+                Hosts = new WorldHostView(this);
+                _awaitingFirstHost = world.Hosts.Count == 0;
+            }
+            else {
+                Hosts = _matchedHosts = [];
+                var hostVersion = world.Version;
+                foreach (var host in world.Hosts) {
+                    if (matcher.Match(host)) {
+                        _matchedHosts.Add(host);
+                    }
+                    if (world.Version != hostVersion || world.IsDisposed) {
+                        throw new InvalidOperationException("The world's hosts changed while creating a query.");
+                    }
                 }
             }
 
             if (cached) world._queries.Add(matcher, this);
             world.OnEntityHostAdded += HandleHostAdded;
             world.OnEntityHostRemoved += HandleHostRemoved;
+            world.OnDisposed += DetachFromWorld;
         }
 
         private void HandleHostAdded(IReactiveEntityHost host)
@@ -57,33 +122,41 @@ public partial class World
                 return;
             }
 
-            _hosts.Add(host);
-            Version++;
+            if (_matchedHosts is { } hosts) {
+                hosts.Add(host);
+                _version++;
+            }
+            _awaitingFirstHost = false;
             NotifyObservers(OnEntityHostAdded, host, Outcome<Exception>.Success).ThrowIfFailed();
         }
 
         private void HandleHostRemoved(IReactiveEntityHost host)
         {
-            if (!_hosts.Remove(host)) {
-                return;
+            if (World is null || _awaitingFirstHost) return;
+            if (_matchedHosts is { } hosts) {
+                if (!hosts.Remove(host)) return;
+                _version++;
             }
 
-            Version++;
             NotifyObservers(OnEntityHostRemoved, host, Outcome<Exception>.Success).ThrowIfFailed();
         }
 
         public void Dispose()
         {
-            if (World == null) {
-                return;
-            }
-            Version++;
+            if (!_cached && World is { } world) DetachFromWorld(world);
+        }
 
-            if (_cached) World._queries.Remove(Matcher);
-            World.OnEntityHostAdded -= HandleHostAdded;
-            World.OnEntityHostRemoved -= HandleHostRemoved;
+        private void DetachFromWorld(World world)
+        {
+            if (World is null) return;
+            _version = Version + 1;
 
-            _hosts.Clear();
+            if (_cached) world._queries.Remove(Matcher);
+            world.OnEntityHostAdded -= HandleHostAdded;
+            world.OnEntityHostRemoved -= HandleHostRemoved;
+            world.OnDisposed -= DetachFromWorld;
+
+            _matchedHosts?.Clear();
             OnEntityHostAdded = null;
             OnEntityHostRemoved = null;
             World = null!;
@@ -163,6 +236,11 @@ public partial class World
         where TTypeUnion : ITypeUnion, new()
         => Query(Matchers.From<TTypeUnion>());
 
+    /// <summary>Returns the shared query owned by this world.</summary>
+    public IReactiveEntityQuery Query(IEntityMatcher matcher)
+        => Query(matcher, cache: true);
+
+    /// <summary>Returns a world-owned shared query, or an independently disposable subscription when cache is false.</summary>
     public IReactiveEntityQuery Query(IEntityMatcher matcher, bool cache = true)
     {
         EnsureOwnerThread();
