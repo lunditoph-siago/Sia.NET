@@ -104,8 +104,9 @@ public sealed class ActorRuntime : IDisposable
         });
 
 #if !BROWSER
-    internal bool WaitFromBlockingWorker(WorldActor target, WaitHandle completion, int timeout, bool complete)
-        => _blocking.WaitForActor(target, completion, timeout, complete);
+    internal bool WaitForCompletionFromBlockingWorker(
+        WorldActor target, WaitHandle completion, int timeout, bool complete)
+        => _blocking.WaitForActorCompletion(target, completion, timeout, complete);
 
     internal bool TryEnterWorkerWait()
     {
@@ -219,7 +220,7 @@ public sealed class ActorRuntime : IDisposable
         }
 
 #if !BROWSER
-        public bool WaitForActor(WorldActor target, WaitHandle completion, int timeout, bool complete)
+        public bool WaitForActorCompletion(WorldActor target, WaitHandle completion, int timeout, bool complete)
         {
             lock (_waitGate) {
                 if (_waitingWorkers + 1 == _workers.Length && _work.TryPeek(out _) && !target.IsCompleted) {

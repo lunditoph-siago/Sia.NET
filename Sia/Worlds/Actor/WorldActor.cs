@@ -16,15 +16,15 @@ public sealed class WorldActor : IDisposable
 
     private readonly ref struct ExecutionScope
     {
-        private readonly WorldActor? _previous;
-        private readonly bool _nested;
+        private readonly WorldActor? _previousActor;
+        private readonly bool _pushedEnclosingActor;
 
         public ExecutionScope(WorldActor actor)
         {
-            _previous = s_current;
-            var enclosing = _previous ?? BlockingActor;
+            _previousActor = s_current;
+            var enclosing = _previousActor ?? BlockingActor;
             if (enclosing is not null && !ReferenceEquals(enclosing, actor)) {
-                _nested = true;
+                _pushedEnclosingActor = true;
                 var holdsWorker = s_workerRuntime is not null && ReferenceEquals(enclosing._runtime, s_workerRuntime);
                 (s_enclosingActors ??= new()).Push((enclosing, holdsWorker));
             }
@@ -33,8 +33,8 @@ public sealed class WorldActor : IDisposable
 
         public void Dispose()
         {
-            s_current = _previous;
-            if (_nested) s_enclosingActors!.Pop();
+            s_current = _previousActor;
+            if (_pushedEnclosingActor) s_enclosingActors!.Pop();
         }
     }
 
@@ -448,7 +448,7 @@ public sealed class WorldActor : IDisposable
 #if !BROWSER
         if (canBlock && !IsCompleted && _runtime is { } blockingRuntime
             && ReferenceEquals(BlockingActor?._runtime, blockingRuntime)) {
-            return blockingRuntime.WaitFromBlockingWorker(this, _completion.WaitHandle, timeout, complete);
+            return blockingRuntime.WaitForCompletionFromBlockingWorker(this, _completion.WaitHandle, timeout, complete);
         }
         var runtime = holdsRuntimeWorker && canBlock && !IsCompleted ? _runtime : null;
         if (runtime is not null && !runtime.TryEnterWorkerWait()) {
