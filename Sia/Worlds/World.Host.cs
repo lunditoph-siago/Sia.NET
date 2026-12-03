@@ -50,6 +50,13 @@ public partial class World
 
     private bool HostsInUse => HostCallbackDepth != 0 || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0;
 
+    private void EnsureHostsCanBeReleased()
+    {
+        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
+            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
+        }
+    }
+
     internal void BeginHostCallback() => HostState.CallbackDepth++;
 
     internal void EndHostCallback(Exception? error)
@@ -206,9 +213,7 @@ public partial class World
         EnsureOwnerThread();
         var hostIndex = WorldEntityHostIndexer<THost>.Index;
         if (!_hosts.TryGetValue(hostIndex, out var host)) return false;
-        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
-            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
-        }
+        EnsureHostsCanBeReleased();
         _closingHost = host;
         Exception? failure = null;
         try {
@@ -263,9 +268,7 @@ public partial class World
         if (!IsDisposed) {
             EnsureOwnerThread();
         }
-        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
-            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
-        }
+        EnsureHostsCanBeReleased();
 
         var hosts = _hosts.UnsafeRawValues.ToArray();
         _clearingHosts = true;
@@ -292,9 +295,7 @@ public partial class World
     public int ClearEmptyHosts()
     {
         EnsureOwnerThread();
-        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
-            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
-        }
+        EnsureHostsCanBeReleased();
         int[]? hostsToRemove = null;
         var count = 0;
 

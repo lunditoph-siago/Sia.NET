@@ -14,6 +14,7 @@ internal sealed class EntityHandleList
 
     internal int Count { get; private set; }
     internal int Capacity => _items.Length;
+    private Span<Entity> ActiveItems => _items.AsSpan(0, Count);
 
     internal Entity this[int index] {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -73,20 +74,20 @@ internal sealed class EntityHandleList
 
     internal void Clear()
     {
-        AsSpan().Clear();
+        ActiveItems.Clear();
         Count = 0;
         _version++;
     }
 
     // Immediate access by the storage owner does not retain the array.
-    internal Span<Entity> AsSpan() => _items.AsSpan(0, Count);
+    internal ReadOnlySpan<Entity> AsSpan() => ActiveItems;
 
     // An escaping span keeps this backing out of the pool after growth or disposal.
     internal Span<Entity> BorrowSpan()
     {
         lock (this) {
             if (_items.Length != 0) _borrowed = true;
-            return AsSpan();
+            return ActiveItems;
         }
     }
 

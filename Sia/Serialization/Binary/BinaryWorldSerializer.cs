@@ -123,11 +123,11 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         "Calls THostHeaderSerializer.Deserialize, which may construct generic types and methods at runtime.")]
     public static unsafe void Deserialize(ref ReadOnlySequence<byte> buffer, World world)
     {
-        var ids = new List<EntityId>();
-        var declared = new HashSet<EntityId>();
+        var blockIds = new List<EntityId>();
+        var declaredIds = new HashSet<EntityId>();
         var entityMap = new DeserializingEntityMap(world);
         var published = new List<Entity>();
-        var newHosts = new List<Action>();
+        var pendingHostReleases = new List<Action>();
         var serializer = new TComponentSerializer();
         var block = buffer;
         var result = Outcome<Exception>.Success;
@@ -137,7 +137,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                 IEntityHost? host;
                 if (typeof(THostHeaderSerializer) == typeof(ReflectionHostHeaderSerializer)) {
                     host = ReflectionHostHeaderSerializer.Deserialize(ref block, world, out var releaseEmptyHost);
-                    if (releaseEmptyHost != null) newHosts.Add(releaseEmptyHost);
+                    if (releaseEmptyHost != null) pendingHostReleases.Add(releaseEmptyHost);
                 }
                 else {
                     host = THostHeaderSerializer.Deserialize(ref block, world);
@@ -150,10 +150,10 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                     break;
                 }
 
-                ReadEntityIds(ref block, ref serializer, entityMap, declared, ids);
+                ReadEntityIds(ref block, ref serializer, entityMap, declaredIds, blockIds);
 
                 var start = published.Count;
-                foreach (var id in ids) {
+                foreach (var id in blockIds) {
                     published.Add(default);
                     ref var entity = ref published.AsSpan()[^1];
                     CreateEntity(host, id, entityMap, ref entity);
@@ -169,7 +169,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                 if (entityMap.Reserved.Count == 0) {
                     buffer = block;
                     published.Clear();
-                    newHosts.Clear();
+                    pendingHostReleases.Clear();
                 }
             }
         }
@@ -178,8 +178,8 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             for (var i = published.Count - 1; i >= 0; --i) {
                 result = result.Attempt(published[i], static (in entity) => entity.Host?.Release(entity));
             }
-            for (var i = newHosts.Count - 1; i >= 0; --i) {
-                result = result.Attempt(newHosts[i]);
+            for (var i = pendingHostReleases.Count - 1; i >= 0; --i) {
+                result = result.Attempt(pendingHostReleases[i]);
             }
         }
         finally {
@@ -193,7 +193,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     }
 
     private static void ReadEntityIds(ref ReadOnlySequence<byte> block, ref TComponentSerializer serializer,
-        DeserializingEntityMap entityMap, HashSet<EntityId> declared, List<EntityId> ids)
+        DeserializingEntityMap entityMap, HashSet<EntityId> declaredIds, List<EntityId> blockIds)
     {
         var reader = new SequenceReader<byte>(block);
         if (!reader.TryReadBigEndian(out int entityCount) || entityCount < 0) {
@@ -201,17 +201,17 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
 
         block = reader.UnreadSequence;
-        ids.Clear();
-        ids.EnsureCapacity((int)Math.Min(entityCount, block.Length / sizeof(int)));
+        blockIds.Clear();
+        blockIds.EnsureCapacity((int)Math.Min(entityCount, block.Length / sizeof(int)));
         for (var i = 0; i < entityCount; ++i) {
             EntityId id = default;
             if (!serializer.Deserialize(ref block, ref id, entityMap) || id.Value == 0) {
                 throw new InvalidDataException("Invalid entity ID in world data.");
             }
-            if (!declared.Add(id) || (!entityMap.TryAdd(id, default) && !entityMap.Reserved.ContainsKey(id))) {
+            if (!declaredIds.Add(id) || (!entityMap.TryAdd(id, default) && !entityMap.Reserved.ContainsKey(id))) {
                 throw new InvalidDataException("Duplicate entity ID in world data.");
             }
-            ids.Add(id);
+            blockIds.Add(id);
         }
     }
 
