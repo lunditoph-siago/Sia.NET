@@ -30,7 +30,7 @@ public partial class World
             _cached = cached;
 
             _hosts = new QueryHostView(world, matcher);
-            _awaitingFirstHost = matcher == Matchers.Any && _hosts.Count == 0;
+            _awaitingFirstHost = _hosts.Count == 0;
 
             if (cached) world._queries.Add(matcher, this);
             _onHostAdded = HandleHostAdded;
@@ -67,13 +67,14 @@ public partial class World
         private void DetachFromWorld(World world)
         {
             if (World is null) return;
-            _hosts.Detach();
+            _hosts.Version++;
 
             if (_cached) world._queries.Remove(Matcher);
             world.OnEntityHostAdded -= _onHostAdded;
             world.OnEntityHostRemoved -= _onHostRemoved;
             world.OnDisposed -= _onWorldDisposed;
 
+            _hosts.Detach();
             OnEntityHostAdded = null;
             OnEntityHostRemoved = null;
             World = null!;

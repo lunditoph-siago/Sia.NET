@@ -17,7 +17,7 @@ public partial class World
 
         public int Version {
             get => _world?.Version ?? field;
-            private set;
+            set;
         }
 
         public int EntityCount {
@@ -42,11 +42,14 @@ public partial class World
 
         public IReactiveEntityHost this[int index] {
             get {
-                if (_world is { } world) return world._hosts.UnsafeRawValues[index];
-                if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
-                return _matches![index];
+                var hosts = Items;
+                if ((uint)index >= (uint)hosts.Length) throw new ArgumentOutOfRangeException(nameof(index));
+                return hosts[index];
             }
         }
+
+        private ReadOnlySpan<IReactiveEntityHost> Items => _world is { } world
+            ? world._hosts.ValueSpan : _matches.AsSpan(0, Count);
 
         public QueryHostView(World world, IEntityMatcher matcher)
         {
@@ -85,6 +88,7 @@ public partial class World
             if (_matches is null) return true;
             var index = Array.IndexOf(_matches, host, 0, Count);
             if (index < 0) return false;
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
             var last = Count - 1;
             Array.Copy(_matches, index + 1, _matches, index, last - index);
             _matches[last] = null!;
@@ -95,9 +99,11 @@ public partial class World
 
         public void Detach()
         {
-            Version++;
             _world = null;
-            if (_matches is not null) _matches = [];
+            if (_matches is not null) {
+                Array.Clear(_matches, 0, Count);
+                _matches = [];
+            }
             Count = 0;
             _emptyEnumerator = null;
         }
@@ -121,8 +127,17 @@ public partial class World
 
         void ICollection.CopyTo(Array array, int index)
         {
-            if (_world is { } world) ((ICollection)world._hosts.UnsafeRawValues).CopyTo(array, index);
-            else Array.Copy(_matches ?? [], 0, array, index, Count);
+            if (_world is { } world) {
+                ((ICollection)world._hosts.UnsafeRawValues).CopyTo(array, index);
+                return;
+            }
+            if (array is { Rank: not 1 }) throw new ArgumentException("Expected a one-dimensional array.");
+            try {
+                Array.Copy(_matches ?? [], 0, array!, index, Count);
+            }
+            catch (ArrayTypeMismatchException) {
+                throw new ArgumentException("The destination array cannot hold these hosts.");
+            }
         }
 
         private sealed class Enumerator(QueryHostView? hosts) : IEnumerator<IReactiveEntityHost>
@@ -140,8 +155,9 @@ public partial class World
             {
                 if (hosts is null) return false;
                 if (Version != hosts.Version) throw new InvalidOperationException("The host collection changed.");
-                if (_index < hosts.Count) {
-                    Current = hosts[_index++];
+                var items = hosts.Items;
+                if (_index < items.Length) {
+                    Current = items[_index++];
                     return true;
                 }
                 Current = null!;
