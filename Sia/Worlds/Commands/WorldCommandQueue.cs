@@ -59,7 +59,7 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
 
         var count = 0;
-        while (_requests.TryDequeue(out var request)) {
+        while (!world.IsDisposed && _requests.TryDequeue(out var request)) {
             request.Executor(world, request.Target, request.Command);
             count++;
         }

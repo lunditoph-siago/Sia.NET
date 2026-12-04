@@ -100,22 +100,8 @@ public partial class World
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TAddon GetAddon<TAddon>()
         where TAddon : class, IAddon
-    {
-        var index = WorldAddonIndexer<TAddon>.Index;
-        var addons = _addons;
-        if ((uint)index < (uint)addons.Length && addons[index] is { } exact) {
-            return Unsafe.As<TAddon>(exact);
-        }
-
-        for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
-            if (addons[i] is { } addon) {
-                if (addon is TAddon converted) return converted;
-                remaining--;
-            }
-        }
-
-        throw new KeyNotFoundException("Addon not found: " + typeof(TAddon));
-    }
+        => TryGetAddon<TAddon>(out var addon)
+            ? addon : throw new KeyNotFoundException("Addon not found: " + typeof(TAddon));
 
     public IEnumerable<TAddon> GetAddons<TAddon>()
         where TAddon : class, IAddon
