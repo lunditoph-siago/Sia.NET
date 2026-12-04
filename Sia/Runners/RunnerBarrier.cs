@@ -16,7 +16,7 @@ public sealed class RunnerBarrier
 #if BROWSER
             barrier._remaining = 0;
 #endif
-            barrier.Exception = null;
+            barrier._exception = null;
             barrier._secondaryFailures = null;
             return true;
         }
@@ -32,13 +32,13 @@ public sealed class RunnerBarrier
     public int ParticipantCount => Raw.ParticipantCount;
 #endif
 
-    public Exception? Exception { get; private set; }
+    public Exception? Exception => _exception;
 
-    private readonly Lock _failureLock = new();
+    private Exception? _exception;
     private List<Exception>? _secondaryFailures;
     private int _callbackCount;
     private int _callbackCompletionRequested;
-    private readonly CallbackEntry[] _callbacks = new CallbackEntry[32];
+    private CallbackEntry[]? _callbacks;
 
     private static readonly DefaultObjectPool<RunnerBarrier> s_barrierPool
         = new(new PoolPolicy());
@@ -67,14 +67,15 @@ public sealed class RunnerBarrier
 
     internal void AddCallback(Action<object?> callback, object? userData, int participantCount)
     {
-        lock (_callbacks) {
-            if (_callbackCount >= _callbacks.Length) {
+        var callbacks = LazyInitializer.EnsureInitialized(ref _callbacks, static () => new CallbackEntry[32]);
+        lock (callbacks) {
+            if (_callbackCount >= callbacks.Length) {
                 throw new InvalidOperationException("RunnerBarrier can only have 32 callbacks");
             }
             if (participantCount != 0) {
                 AddParticipants(participantCount);
             }
-            _callbacks[_callbackCount] = new(callback, userData);
+            callbacks[_callbackCount] = new(callback, userData);
             _callbackCount++;
         }
     }
@@ -109,13 +110,11 @@ public sealed class RunnerBarrier
 
     private void RecordFailure(Exception e)
     {
-        lock (_failureLock) {
-            if (Exception == null) {
-                Exception = e;
-            }
-            else {
-                (_secondaryFailures ??= []).Add(e);
-            }
+        if (Interlocked.CompareExchange(ref _exception, e, null) == null) return;
+
+        var failures = LazyInitializer.EnsureInitialized(ref _secondaryFailures);
+        lock (failures) {
+            failures.Add(e);
         }
     }
 
@@ -168,14 +167,16 @@ public sealed class RunnerBarrier
 
     private Outcome<Exception> InvokeCallbacks(Outcome<Exception> result)
     {
+        if (_callbacks is not { } callbacks) return result;
+
         try {
             for (var i = 0; i != _callbackCount; ++i) {
-                result = result.Attempt(_callbacks[i],
+                result = result.Attempt(callbacks[i],
                     static (in CallbackEntry entry) => entry.Callback(entry.UserData));
             }
         }
         finally {
-            Array.Clear(_callbacks, 0, _callbackCount);
+            Array.Clear(callbacks, 0, _callbackCount);
             _callbackCount = 0;
         }
         return result;
