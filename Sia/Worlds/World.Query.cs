@@ -65,11 +65,17 @@ public partial class World
 
         public int Count {
             get {
-                var hosts = _matchedHosts ?? World?._hosts.UnsafeRawValues;
-                if (hosts is null) return 0;
                 var count = 0;
-                for (var i = 0; i < hosts.Count && World is not null; i++) {
-                    count += hosts[i].Count;
+                if (_matchedHosts is not null) {
+                    foreach (var host in _matchedHosts) {
+                        count += host.Count;
+                    }
+                }
+                else if (World is { } world) {
+                    var hosts = world._hosts.UnsafeRawValues;
+                    for (var i = 0; i < hosts.Count && World is not null; i++) {
+                        count += hosts[i].Count;
+                    }
                 }
                 return count;
             }
