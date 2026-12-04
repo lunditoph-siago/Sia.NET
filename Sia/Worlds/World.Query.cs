@@ -40,7 +40,7 @@ public partial class World
                 public bool MoveNext()
                 {
                     if (query is null) return false;
-                    ThrowIfChanged(query);
+                    if (Version != query.Version) throw new InvalidOperationException("The host collection changed.");
                     var hosts = query.World?._hosts.UnsafeRawValues;
                     if (hosts != null && _index < hosts.Count) {
                         Current = hosts[_index++];
@@ -53,14 +53,9 @@ public partial class World
                 public void Reset()
                 {
                     if (query is null) return;
-                    ThrowIfChanged(query);
+                    if (Version != query.Version) throw new InvalidOperationException("The host collection changed.");
                     _index = 0;
                     Current = null!;
-                }
-
-                private void ThrowIfChanged(EntityQuery owner)
-                {
-                    if (Version != owner.Version) throw new InvalidOperationException("The host collection changed.");
                 }
             }
         }
