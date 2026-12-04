@@ -66,8 +66,8 @@ public partial class World
         public int Count {
             get {
                 var count = 0;
-                if (Hosts is List<IReactiveEntityHost> matchedHosts) {
-                    foreach (var host in matchedHosts) {
+                if (_hosts is not null) {
+                    foreach (var host in _hosts) {
                         count += host.Count;
                     }
                 }
@@ -82,16 +82,17 @@ public partial class World
         }
 
         public int Version {
-            get => Hosts is WorldHostView && World is { } world ? world.Version : field;
+            get => _hosts is null && World is { } world ? world.Version : field;
             private set;
         }
 
         public World World { get; private set; }
         public IEntityMatcher Matcher { get; private set; }
-        public IReadOnlyList<IReactiveEntityHost> Hosts { get; }
+        public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts ?? field!;
 
         IReadOnlyList<IEntityHost> IEntityQuery.Hosts => Hosts;
 
+        private readonly List<IReactiveEntityHost>? _hosts;
         private readonly bool _cached;
         private readonly Action<IReactiveEntityHost> _onHostAdded;
         private readonly Action<IReactiveEntityHost> _onHostRemoved;
@@ -109,12 +110,11 @@ public partial class World
                 _awaitingFirstHost = world.Hosts.Count == 0;
             }
             else {
-                List<IReactiveEntityHost> hosts = [];
-                Hosts = hosts;
+                _hosts = [];
                 var worldVersion = world.Version;
                 foreach (var host in world.Hosts) {
                     if (matcher.Match(host)) {
-                        hosts.Add(host);
+                        _hosts.Add(host);
                     }
                     if (world.Version != worldVersion || world.IsDisposed) {
                         throw new InvalidOperationException("The world's hosts changed while creating a query.");
@@ -137,8 +137,8 @@ public partial class World
                 return;
             }
 
-            if (Hosts is List<IReactiveEntityHost> hosts) {
-                hosts.Add(host);
+            if (_hosts is not null) {
+                _hosts.Add(host);
                 Version++;
             }
             _awaitingFirstHost = false;
@@ -148,8 +148,8 @@ public partial class World
         private void HandleHostRemoved(IReactiveEntityHost host)
         {
             if (World is null || _awaitingFirstHost) return;
-            if (Hosts is List<IReactiveEntityHost> hosts) {
-                if (!hosts.Remove(host)) return;
+            if (_hosts is not null) {
+                if (!_hosts.Remove(host)) return;
                 Version++;
             }
 
@@ -171,7 +171,7 @@ public partial class World
             world.OnEntityHostRemoved -= _onHostRemoved;
             world.OnDisposed -= _onWorldDisposed;
 
-            if (Hosts is List<IReactiveEntityHost> hosts) hosts.Clear();
+            _hosts?.Clear();
             OnEntityHostAdded = null;
             OnEntityHostRemoved = null;
             World = null!;
