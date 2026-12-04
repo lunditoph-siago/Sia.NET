@@ -32,7 +32,7 @@ public partial class World
                 }
                 else {
                     var version = Version;
-                    foreach (var host in Items) {
+                    foreach (var host in _matches.AsSpan(0, Count)) {
                         count += host.Count;
                         if (Version != version) throw new InvalidOperationException("The host collection changed.");
                     }
