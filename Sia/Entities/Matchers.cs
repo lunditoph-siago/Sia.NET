@@ -94,8 +94,6 @@ public static class Matchers
     public static IEntityMatcher Not(this IEntityMatcher inner)
         => inner switch {
             NotMatcher m => m.Inner,
-            InclusiveMatcher m => new ExclusiveMatcher(m.Types),
-            ExclusiveMatcher m => new InclusiveMatcher(m.Types),
             AnyMatcher => None,
             NoneMatcher => Any,
             _ => new NotMatcher(inner)
@@ -109,7 +107,7 @@ public static class Matchers
             WithoutMatcher m => new WithAndWithoutMatcher(m.Left, right, m.Right),
             WithAndWithoutMatcher m => new WithAndWithoutMatcher(
                 m.Inner, m.WithTypes.Merge(right), m.WithoutTypes),
-            AnyMatcher => Any,
+            AnyMatcher => right.ToMatcher(),
             NoneMatcher => None,
             _ => new WithMatcher(left, right)
         };

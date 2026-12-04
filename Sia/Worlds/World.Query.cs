@@ -9,26 +9,19 @@ public partial class World
         public event Action<IReactiveEntityHost>? OnEntityHostAdded;
         public event Action<IReactiveEntityHost>? OnEntityHostRemoved;
 
-        public int Count {
-            get {
-                var count = 0;
-                foreach (var host in _hosts) {
-                    count += host.Count;
-                }
-                return count;
-            }
-        }
-
-        public int Version { get; private set; }
-
+        public int Count => _hosts.EntityCount;
+        public int Version => _hosts.Version;
         public World World { get; private set; }
         public IEntityMatcher Matcher { get; private set; }
         public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts;
-
         IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts;
 
-        private readonly List<IReactiveEntityHost> _hosts = [];
+        private readonly QueryHostView _hosts;
         private readonly bool _cached;
+        private readonly Action<IReactiveEntityHost> _onHostAdded;
+        private readonly Action<IReactiveEntityHost> _onHostRemoved;
+        private readonly Action<World> _onWorldDisposed;
+        private bool _awaitingFirstHost;
 
         internal EntityQuery(World world, IEntityMatcher matcher, bool cached)
         {
@@ -36,19 +29,16 @@ public partial class World
             Matcher = matcher;
             _cached = cached;
 
-            var hostVersion = world.Version;
-            foreach (var host in world.Hosts) {
-                if (matcher.Match(host)) {
-                    _hosts.Add(host);
-                }
-                if (world.Version != hostVersion || world.IsDisposed) {
-                    throw new InvalidOperationException("The world's hosts changed while creating a query.");
-                }
-            }
+            _hosts = new QueryHostView(world, matcher);
+            _awaitingFirstHost = _hosts.Count == 0;
 
             if (cached) world._queries.Add(matcher, this);
-            world.OnEntityHostAdded += HandleHostAdded;
-            world.OnEntityHostRemoved += HandleHostRemoved;
+            _onHostAdded = HandleHostAdded;
+            _onHostRemoved = HandleHostRemoved;
+            _onWorldDisposed = DetachFromWorld;
+            world.OnEntityHostAdded += _onHostAdded;
+            world.OnEntityHostRemoved += _onHostRemoved;
+            world.OnDisposed += _onWorldDisposed;
         }
 
         private void HandleHostAdded(IReactiveEntityHost host)
@@ -58,32 +48,33 @@ public partial class World
             }
 
             _hosts.Add(host);
-            Version++;
+            _awaitingFirstHost = false;
             NotifyObservers(OnEntityHostAdded, host, Outcome<Exception>.Success).ThrowIfFailed();
         }
 
         private void HandleHostRemoved(IReactiveEntityHost host)
         {
-            if (!_hosts.Remove(host)) {
-                return;
-            }
+            if (World is null || _awaitingFirstHost || !_hosts.Remove(host)) return;
 
-            Version++;
             NotifyObservers(OnEntityHostRemoved, host, Outcome<Exception>.Success).ThrowIfFailed();
         }
 
         public void Dispose()
         {
-            if (World == null) {
-                return;
-            }
-            Version++;
+            if (!_cached && World is { } world) DetachFromWorld(world);
+        }
 
-            if (_cached) World._queries.Remove(Matcher);
-            World.OnEntityHostAdded -= HandleHostAdded;
-            World.OnEntityHostRemoved -= HandleHostRemoved;
+        private void DetachFromWorld(World world)
+        {
+            if (World is null) return;
+            _hosts.Version++;
 
-            _hosts.Clear();
+            if (_cached) world._queries.Remove(Matcher);
+            world.OnEntityHostAdded -= _onHostAdded;
+            world.OnEntityHostRemoved -= _onHostRemoved;
+            world.OnDisposed -= _onWorldDisposed;
+
+            _hosts.Detach();
             OnEntityHostAdded = null;
             OnEntityHostRemoved = null;
             World = null!;
