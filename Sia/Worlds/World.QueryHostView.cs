@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Runtime.CompilerServices;
 
 namespace Sia;
 
@@ -31,7 +32,7 @@ public partial class World
                 }
                 else {
                     var version = Version;
-                    foreach (var host in _matches.AsSpan(0, Count)) {
+                    foreach (var host in Items) {
                         count += host.Count;
                         if (Version != version) throw new InvalidOperationException("The host collection changed.");
                     }
@@ -48,8 +49,11 @@ public partial class World
             }
         }
 
-        private ReadOnlySpan<IReactiveEntityHost> Items => _world is { } world
-            ? world._hosts.ValueSpan : _matches.AsSpan(0, Count);
+        private ReadOnlySpan<IReactiveEntityHost> Items {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => _world is { } world
+                ? world._hosts.ValueSpan : new ReadOnlySpan<IReactiveEntityHost>(_matches, 0, Count);
+        }
 
         public QueryHostView(World world, IEntityMatcher matcher)
         {
@@ -156,8 +160,10 @@ public partial class World
                 if (hosts is null) return false;
                 if (Version != hosts.Version) throw new InvalidOperationException("The host collection changed.");
                 var items = hosts.Items;
-                if (_index < items.Length) {
-                    Current = items[_index++];
+                var index = _index;
+                if ((uint)index < (uint)items.Length) {
+                    Current = items[index];
+                    _index = index + 1;
                     return true;
                 }
                 Current = null!;
