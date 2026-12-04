@@ -65,23 +65,19 @@ public partial class World
 
         public int Count {
             get {
-                if (_matchedHosts is not null) return CountEntities(_matchedHosts);
-                var hosts = World?._hosts.UnsafeRawValues;
-                if (hosts is null) return 0;
                 var count = 0;
-                for (var i = 0; i < hosts.Count && World is not null; i++) {
-                    count += hosts[i].Count;
-                }
-                return count;
-
-                static int CountEntities(List<IReactiveEntityHost> hosts)
-                {
-                    var count = 0;
-                    foreach (var host in hosts) {
+                if (_matchedHosts is not null) {
+                    foreach (var host in _matchedHosts) {
                         count += host.Count;
                     }
-                    return count;
                 }
+                else if (World is { } world) {
+                    var hosts = world._hosts.UnsafeRawValues;
+                    for (var i = 0; i < hosts.Count && World is not null; i++) {
+                        count += hosts[i].Count;
+                    }
+                }
+                return count;
             }
         }
 
