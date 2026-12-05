@@ -507,11 +507,11 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             if (source is IReactiveEntityHost reactive) NotifyMigration(entity, state, reactive, incoming: true);
         }
         catch (Exception error) {
+            state.EndMoveIn(previous);
             operationFailure = error;
             throw;
         }
         finally {
-            state.EndMoveIn(previous);
             World.EndHostOperation(operationFailure);
         }
     }

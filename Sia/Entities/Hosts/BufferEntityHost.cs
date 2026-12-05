@@ -217,11 +217,11 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             else AddMigrationRow(entity, data, slot);
         }
         catch (Exception error) {
+            state.EndMoveIn(previous);
             failure = error;
             throw;
         }
         finally {
-            state.EndMoveIn(previous);
             world?.EndHostOperation(failure);
         }
     }
