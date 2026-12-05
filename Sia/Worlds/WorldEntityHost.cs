@@ -500,8 +500,14 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
         World.BeginHostOperation();
         Exception? operationFailure = null;
+        var pending = state.BeginMoveIn();
         try {
             InnerHost.MoveIn(entity, data, source);
+            var owner = entity.Host;
+            if (owner == null || (!ReferenceEquals(owner, InnerHost) && !ReferenceEquals(owner, this)
+                && !(state.MoveInPending && ReferenceEquals(owner, source)) && !ContainsMovedEntity(entity, state))) {
+                throw new InvalidOperationException("The entity changed during migration.");
+            }
             state.Host = this;
             if (source is IReactiveEntityHost reactive) NotifyMigration(entity, state, reactive, incoming: true);
         }
@@ -510,7 +516,19 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             throw;
         }
         finally {
+            state.EndMoveIn(pending);
             World.EndHostOperation(operationFailure);
+        }
+    }
+
+    private bool ContainsMovedEntity(Entity entity, EntityState state)
+    {
+        var pending = state.BeginMoveIn();
+        try {
+            return InnerHost.ContainsEntity(entity) && state.MoveInPending;
+        }
+        finally {
+            state.EndMoveIn(pending);
         }
     }
 

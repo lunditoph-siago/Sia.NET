@@ -198,10 +198,31 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
-        if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World) || source.ContainsEntity(entity)) {
-            throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
+        var world = World;
+        var pending = state.BeginMoveIn();
+        world?.BeginHostOperation();
+        Exception? failure = null;
+        try {
+            if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, world) || source.ContainsEntity(entity)) {
+                throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
+            }
+            var version = Version;
+            var slot = Storage.Count;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (version != Version) throw new InvalidOperationException("The destination changed during migration.");
+            EnsureRowCapacity(checked(slot + 1));
+            ValidateMoveIn(entity);
+            if (Storage is ArrayBuffer<TEntity> or UnmanagedArrayBuffer<TEntity>) AddRowWithinCapacity(entity, data);
+            else AddMigrationRow(entity, data, slot);
         }
-        AddRow(entity, data);
+        catch (Exception error) {
+            failure = error;
+            throw;
+        }
+        finally {
+            state.EndMoveIn(pending);
+            world?.EndHostOperation(failure);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -259,6 +280,40 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         }
     }
 
+    private void ValidateMoveIn(Entity entity)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var state = entity.GetCurrentState();
+        if (!state.MoveInPending || state.IsTransitioning) {
+            throw new InvalidOperationException("The entity changed during migration.");
+        }
+    }
+
+    private void AddMigrationRow(Entity entity, in TEntity data, int slot)
+    {
+        var world = World;
+        var value = data;
+        _growingRows = true;
+        world?.BeginHostCallback();
+        try {
+            Storage.Count = checked(slot + 1);
+            ref var row = ref Storage.GetRef(slot);
+            ValidateMoveIn(entity);
+            row = value;
+            PublishRow(entity, slot);
+            Version++;
+        }
+        catch (Exception error) {
+            Outcome<Exception>.Failure(error)
+                .Attempt((host: this, slot), static (in item) => item.host.Storage.Count = item.slot)
+                .ThrowFailure();
+        }
+        finally {
+            _growingRows = false;
+            world?.EndHostCallback(null);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Entity AddRowWithinCapacity(Entity entity, in TEntity data)
     {
@@ -266,6 +321,12 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         var value = data;
         var slot = Storage.Count++;
         GetOwnedRef(slot) = value;
+        return PublishRow(entity, slot);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Entity PublishRow(Entity entity, int slot)
+    {
         var state = entity.GetStateUnchecked();
         state.Host = this;
         state.Slot = slot;

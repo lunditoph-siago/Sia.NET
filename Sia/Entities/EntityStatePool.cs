@@ -4,14 +4,33 @@ namespace Sia;
 
 internal sealed class EntityState
 {
-    public IEntityHost? Host;
+    public IEntityHost? Host {
+        get;
+        set {
+            field = value;
+            MoveInPending = false;
+        }
+    }
     public IEventSink<Entity>? EventSink;
     public int Slot = -1;
+    public bool MoveInPending { get; private set; }
     public bool Releasing;
     public bool NotifyingMigration;
     public ulong Token;
 
     public bool IsTransitioning => Releasing || NotifyingMigration;
+
+    public bool BeginMoveIn()
+    {
+        var pending = MoveInPending;
+        MoveInPending = true;
+        return pending;
+    }
+
+    public void EndMoveIn(bool pending)
+    {
+        if (MoveInPending) MoveInPending = pending;
+    }
 }
 
 internal sealed class EntityStatePool
