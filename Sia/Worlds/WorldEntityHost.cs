@@ -500,14 +500,16 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
         World.BeginHostOperation();
         Exception? operationFailure = null;
-        var pending = state.BeginMoveIn();
+        var previous = state.BeginMoveIn();
         try {
             InnerHost.MoveIn(entity, data, source);
             var owner = entity.Host;
-            if (owner == null || (!ReferenceEquals(owner, InnerHost) && !ReferenceEquals(owner, this)
-                && !(state.MoveInPending && ReferenceEquals(owner, source)) && !ContainsMovedEntity(entity, state))) {
+            var adopted = state.Move != EntityState.MoveStatus.MovedOut
+                && (ReferenceEquals(owner, InnerHost) || ReferenceEquals(owner, this));
+            if (!adopted && !CanCompleteMoveIn(entity, state, source)) {
                 throw new InvalidOperationException("The entity changed during migration.");
             }
+            ObjectDisposedException.ThrowIf(IsDisposed || World.IsClosingHost(this), this);
             state.Host = this;
             if (source is IReactiveEntityHost reactive) NotifyMigration(entity, state, reactive, incoming: true);
         }
@@ -516,19 +518,22 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             throw;
         }
         finally {
-            state.EndMoveIn(pending);
+            state.EndMoveIn(previous);
             World.EndHostOperation(operationFailure);
         }
     }
 
-    private bool ContainsMovedEntity(Entity entity, EntityState state)
+    private bool CanCompleteMoveIn(Entity entity, EntityState state, IEntityHost source)
     {
-        var pending = state.BeginMoveIn();
+        var owner = entity.Host;
+        if (owner == null) return false;
+        if (state.Move == EntityState.MoveStatus.Pending && ReferenceEquals(owner, source)) return true;
+        var previous = state.BeginMoveIn();
         try {
-            return InnerHost.ContainsEntity(entity) && state.MoveInPending;
+            return InnerHost.ContainsEntity(entity) && state.Move == EntityState.MoveStatus.Pending;
         }
         finally {
-            state.EndMoveIn(pending);
+            state.EndMoveIn(previous);
         }
     }
 

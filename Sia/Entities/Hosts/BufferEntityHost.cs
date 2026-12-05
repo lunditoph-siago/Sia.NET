@@ -188,6 +188,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         }
         GetOwnedRef(lastSlot) = default!;
         _entities.RemoveAt(lastSlot);
+        state.Move = EntityState.MoveStatus.MovedOut;
         Storage.Count--;
     }
 
@@ -199,7 +200,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
         var world = World;
-        var pending = state.BeginMoveIn();
+        var previous = state.BeginMoveIn();
         world?.BeginHostOperation();
         Exception? failure = null;
         try {
@@ -220,7 +221,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             throw;
         }
         finally {
-            state.EndMoveIn(pending);
+            state.EndMoveIn(previous);
             world?.EndHostOperation(failure);
         }
     }
@@ -284,7 +285,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var state = entity.GetCurrentState();
-        if (!state.MoveInPending || state.IsTransitioning) {
+        if (state.Move != EntityState.MoveStatus.Pending || state.IsTransitioning) {
             throw new InvalidOperationException("The entity changed during migration.");
         }
     }

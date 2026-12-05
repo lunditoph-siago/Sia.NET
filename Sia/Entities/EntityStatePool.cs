@@ -4,32 +4,34 @@ namespace Sia;
 
 internal sealed class EntityState
 {
+    public enum MoveStatus : byte { None, Pending, MovedOut }
+
     public IEntityHost? Host {
         get;
         set {
             field = value;
-            MoveInPending = false;
+            Move = MoveStatus.None;
         }
     }
     public IEventSink<Entity>? EventSink;
     public int Slot = -1;
-    public bool MoveInPending { get; private set; }
+    public MoveStatus Move;
     public bool Releasing;
     public bool NotifyingMigration;
     public ulong Token;
 
     public bool IsTransitioning => Releasing || NotifyingMigration;
 
-    public bool BeginMoveIn()
+    public MoveStatus BeginMoveIn()
     {
-        var pending = MoveInPending;
-        MoveInPending = true;
-        return pending;
+        var previous = Move;
+        Move = MoveStatus.Pending;
+        return previous;
     }
 
-    public void EndMoveIn(bool pending)
+    public void EndMoveIn(MoveStatus previous)
     {
-        if (MoveInPending) MoveInPending = pending;
+        if (Move == MoveStatus.Pending) Move = previous;
     }
 }
 
