@@ -22,8 +22,6 @@ public class ParallelRunner : IRunner
     private abstract class GroupJobBase : JobBase
     {
         public (int, int) Range { get; set; }
-
-        protected void FinishJob() => Barrier?.Signal();
     }
 
     private class ActionJob : JobBase
@@ -75,7 +73,7 @@ public class ParallelRunner : IRunner
         public override void Invoke()
         {
             Action(Range);
-            FinishJob();
+            Barrier?.Signal();
         }
 
         public override bool TryReset()
@@ -93,7 +91,7 @@ public class ParallelRunner : IRunner
         public override void Invoke()
         {
             Action(Data, Range);
-            FinishJob();
+            Barrier?.Signal();
         }
 
         public override bool TryReset()
@@ -151,7 +149,7 @@ public class ParallelRunner : IRunner
     private readonly Lock _submissionLock = new();
 
     private readonly JobArrayPool<GroupActionJob> _groupActionJobArrPool;
-    private readonly ConcurrentDictionary<Type, object> _genericGroupActionJobArrPools = [];
+    private readonly Dictionary<Type, object> _genericGroupActionJobArrPools = [];
 
     private static readonly ObjectPool<ActionJob> s_actionJobPool = ObjectPool.Create<ActionJob>();
     private static readonly ConcurrentDictionary<Type, object> s_genericActionJobPools = [];
@@ -335,12 +333,9 @@ public class ParallelRunner : IRunner
         var acc = 0;
 
         if (barrier != null) {
-            static object CreateJobArrayPool(ParallelRunner runner)
-                => new JobArrayPool<GroupActionJob<TData>>(runner);
-
             if (!_genericGroupActionJobArrPools.TryGetValue(typeof(TData), out var poolRaw)) {
-                poolRaw = _genericGroupActionJobArrPools.GetOrAdd(typeof(TData),
-                    _ => CreateJobArrayPool(this));
+                poolRaw = new JobArrayPool<GroupActionJob<TData>>(this);
+                _genericGroupActionJobArrPools.Add(typeof(TData), poolRaw);
             }
 
             var pool = (JobArrayPool<GroupActionJob<TData>>)poolRaw;
