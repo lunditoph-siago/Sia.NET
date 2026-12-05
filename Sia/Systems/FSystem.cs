@@ -12,10 +12,10 @@ public class FSystem(QueryHandler queryHandler,
         => _queryHandler(context, query, CurrentThreadRunner.Instance, null);
 
     public FSystem WithMatcher(IEntityMatcher matcher)
-        => new(_queryHandler, Matcher!.And(matcher), Trigger, Filter);
+        => new(_queryHandler, Matcher!.And(matcher), Trigger, Filter) { Children = Children };
 
     public FSystemWithRunner WithRunner(IRunner runner)
-        => new(_queryHandler, runner, Matcher, Trigger, Filter);
+        => new(_queryHandler, runner, Matcher, Trigger, Filter) { Children = Children };
 
     public static FSystem<T1> From<T1>(ComponentHandler<T1> handler,
         IEntityMatcher? matcher = null, IEventUnion? trigger = null, IEventUnion? filter = null)
@@ -78,7 +78,7 @@ public class FSystemWithRunner(QueryHandler queryHandler, IRunner? runner = null
         => _queryHandler(context, query, Runner, null);
 
     public FSystemWithBarrier WithBarrier()
-        => new(_queryHandler, Runner, Matcher, Trigger, Filter);
+        => new(_queryHandler, Runner, Matcher, Trigger, Filter) { Children = Children };
 }
 
 public class FSystemWithBarrier(QueryHandler queryHandler, IRunner? runner = null,

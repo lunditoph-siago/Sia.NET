@@ -9,6 +9,11 @@ public interface IScheduleEntry
     void OnDetached(Scheduler scheduler, ScheduleLabel label) {}
 }
 
+/// <summary>
+/// Contributes the systems in <see cref="Plan"/> individually to the scheduler.
+/// An empty or absent plan contributes zero systems. Change <see cref="Version"/>
+/// whenever the plan changes so the scheduler rebuilds its order.
+/// </summary>
 public interface ISystemScheduleEntry : IScheduleEntry
 {
     int Version { get; }

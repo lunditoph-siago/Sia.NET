@@ -8,11 +8,15 @@ public static class Planner
     public static ExecutionPlan Plan(IReadOnlyList<SystemChain.Entry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        if (entries is ImmutableList<SystemChain.Entry> immutableEntries
-            && !HasConstraints(immutableEntries)) {
+        var immutableEntries = entries as ImmutableList<SystemChain.Entry>;
+        if (immutableEntries is not null && !HasConstraints(immutableEntries)) {
             return new ExecutionPlan(immutableEntries.ToImmutableArray());
         }
-        var order = PlanOrder(entries);
+        var systems = new SystemChain.Entry?[entries.Count];
+        for (var i = 0; i < entries.Count; i++) {
+            systems[i] = entries[i];
+        }
+        var order = immutableEntries is null ? PlanOrder(systems) : PlanConstrainedOrder(systems);
         if (order.IsEmpty) {
             return new ExecutionPlan(ImmutableArray<SystemChain.Entry>.Empty);
         }
@@ -34,24 +38,17 @@ public static class Planner
     }
 
     internal static ImmutableArray<int> PlanOrder(
-        IReadOnlyList<SystemChain.Entry> entries)
-    {
-        ArgumentNullException.ThrowIfNull(entries);
-        var systems = new SystemChain.Entry?[entries.Count];
-        for (var i = 0; i < entries.Count; i++) {
-            systems[i] = entries[i];
-        }
-        return PlanOrder(systems);
-    }
-
-    internal static ImmutableArray<int> PlanOrder(
         IReadOnlyList<SystemChain.Entry?> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
         if (!HasConstraints(entries)) {
             return Enumerable.Range(0, entries.Count).ToImmutableArray();
         }
+        return PlanConstrainedOrder(entries);
+    }
 
+    private static ImmutableArray<int> PlanConstrainedOrder(IReadOnlyList<SystemChain.Entry?> entries)
+    {
         var nodes = Enumerable.Range(0, entries.Count).ToArray();
         var result = DependencyGraph.Sort(nodes, CreateEdges(entries));
         if (result.HasCycle) {
@@ -80,15 +77,15 @@ public static class Planner
     {
         var systemIndex = new Dictionary<SystemId, int>(entries.Count);
         var setIndex = new Dictionary<SystemSetLabel, int>();
-        List<List<int>>? duplicateGroups = null;
+        List<List<int>>? entryGroups = null;
 
         for (var i = 0; i < entries.Count; i++) {
             if (entries[i] is not { } entry) {
                 continue;
             }
-            IndexEntry(systemIndex, entry.Id, i, ref duplicateGroups);
+            IndexEntry(systemIndex, entry.Id, i, ref entryGroups);
             foreach (var set in entry.Descriptor.MemberOf) {
-                IndexEntry(setIndex, set, i, ref duplicateGroups);
+                IndexEntry(setIndex, set, i, ref entryGroups);
             }
         }
 
@@ -98,10 +95,10 @@ public static class Planner
                 continue;
             }
             foreach (var target in entry.Descriptor.RunsBefore) {
-                AddTargetEdges(edges, i, target, systemIndex, setIndex, duplicateGroups, before: true);
+                AddTargetEdges(edges, i, target, systemIndex, setIndex, entryGroups, before: true);
             }
             foreach (var target in entry.Descriptor.RunsAfter) {
-                AddTargetEdges(edges, i, target, systemIndex, setIndex, duplicateGroups, before: false);
+                AddTargetEdges(edges, i, target, systemIndex, setIndex, entryGroups, before: false);
             }
         }
 
@@ -109,22 +106,22 @@ public static class Planner
     }
 
     private static void IndexEntry<TKey>(
-        Dictionary<TKey, int> index, TKey key, int entryIndex, ref List<List<int>>? duplicateGroups)
+        Dictionary<TKey, int> index, TKey key, int entryIndex, ref List<List<int>>? entryGroups)
         where TKey : notnull
     {
-        ref var registration = ref CollectionsMarshal.GetValueRefOrAddDefault(index, key, out var exists);
+        ref var entryOrGroupIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(index, key, out var exists);
         if (!exists) {
-            registration = entryIndex;
+            entryOrGroupIndex = entryIndex;
         }
-        else if (registration >= 0) {
-            // Nonnegative values are entry indices. Negative values encode a slot in duplicateGroups.
-            var groups = duplicateGroups ??= [];
+        else if (entryOrGroupIndex >= 0) {
+            // Nonnegative values are entry indices. Negative values encode a slot in entryGroups.
+            var groups = entryGroups ??= [];
             var groupIndex = groups.Count;
-            groups.Add([registration, entryIndex]);
-            registration = ~groupIndex;
+            groups.Add([entryOrGroupIndex, entryIndex]);
+            entryOrGroupIndex = ~groupIndex;
         }
         else {
-            duplicateGroups![~registration].Add(entryIndex);
+            entryGroups![~entryOrGroupIndex].Add(entryIndex);
         }
     }
 
@@ -134,23 +131,23 @@ public static class Planner
         SystemDependencyTarget target,
         Dictionary<SystemId, int> systemIndex,
         Dictionary<SystemSetLabel, int> setIndex,
-        List<List<int>>? duplicateGroups,
+        List<List<int>>? entryGroups,
         bool before)
     {
-        var registration = 0;
+        var entryOrGroupIndex = 0;
         var found = target.Kind switch {
-            SystemDependencyTargetKind.System => systemIndex.TryGetValue(target.System, out registration),
-            SystemDependencyTargetKind.Set => setIndex.TryGetValue(target.Set, out registration),
+            SystemDependencyTargetKind.System => systemIndex.TryGetValue(target.System, out entryOrGroupIndex),
+            SystemDependencyTargetKind.Set => setIndex.TryGetValue(target.Set, out entryOrGroupIndex),
             _ => false
         };
         if (!found) {
             return;
         }
-        if (registration >= 0) {
-            AddEdge(edges, nodeIndex, registration, before);
+        if (entryOrGroupIndex >= 0) {
+            AddEdge(edges, nodeIndex, entryOrGroupIndex, before);
             return;
         }
-        foreach (var targetIndex in CollectionsMarshal.AsSpan(duplicateGroups![~registration])) {
+        foreach (var targetIndex in CollectionsMarshal.AsSpan(entryGroups![~entryOrGroupIndex])) {
             AddEdge(edges, nodeIndex, targetIndex, before);
         }
     }
