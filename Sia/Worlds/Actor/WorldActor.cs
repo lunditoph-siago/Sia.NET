@@ -45,10 +45,41 @@ public sealed class WorldActor : IDisposable
         public WorldActor Actor { get; } = actor;
         public AsyncExecution? Previous { get; } = previous;
         public (WorldActor Actor, bool HoldsWorker)[]? EnclosingActors { get; } = enclosingActors;
+#if !BROWSER
+        public WorldActor? BlockingActor { get; } = actor._runtime is null ? WorldActor.BlockingActor : null;
+#endif
         public Task? Completion;
+
+        public bool IsActive => Volatile.Read(ref Completion)?.IsCompleted != true;
     }
 
     private static readonly AsyncLocal<AsyncExecution?> s_asyncExecution = new();
+
+#if !BROWSER
+    internal readonly struct BlockingWorker
+    {
+        public WorldActor Actor { get; }
+        public bool IsActive => _execution?.IsActive != false;
+
+        private readonly AsyncExecution? _execution;
+
+        private BlockingWorker(WorldActor actor, AsyncExecution? execution)
+        {
+            Actor = actor;
+            _execution = execution;
+        }
+
+        public static BlockingWorker? Find(ActorRuntime runtime)
+        {
+            if (BlockingActor is { } actor && ReferenceEquals(actor._runtime, runtime)) return new(actor, null);
+            for (var execution = s_asyncExecution.Value; execution is not null; execution = execution.Previous) {
+                if (execution.BlockingActor is { } enclosing && ReferenceEquals(enclosing._runtime, runtime)
+                    && execution.IsActive) return new(enclosing, execution);
+            }
+            return null;
+        }
+    }
+#endif
 
     internal static Task StartWorker(Action action, TaskCreationOptions options)
     {
@@ -85,7 +116,7 @@ public sealed class WorldActor : IDisposable
             }
         }
         for (var execution = s_asyncExecution.Value; execution is not null; execution = execution.Previous) {
-            if (Volatile.Read(ref execution.Completion)?.IsCompleted == true) continue;
+            if (!execution.IsActive) continue;
             if (Matches(execution.Actor)) return true;
             if (execution.EnclosingActors is { } actors) {
                 foreach (var (enclosing, holdsWorker) in actors) {
@@ -446,9 +477,8 @@ public sealed class WorldActor : IDisposable
         }
 
 #if !BROWSER
-        if (canBlock && !IsCompleted && _runtime is { } blockingRuntime
-            && ReferenceEquals(BlockingActor?._runtime, blockingRuntime)) {
-            return blockingRuntime.WaitForCompletionFromBlockingWorker(this, _completion.WaitHandle, timeout, complete);
+        if (canBlock && !IsCompleted && _runtime is { } blockingRuntime && BlockingWorker.Find(blockingRuntime) is { } worker) {
+            return blockingRuntime.WaitForCompletionFromBlockingWorker(worker, this, _completion.WaitHandle, timeout, complete);
         }
         var runtime = holdsRuntimeWorker && canBlock && !IsCompleted ? _runtime : null;
         if (runtime is not null && !runtime.TryEnterWorkerWait()) {

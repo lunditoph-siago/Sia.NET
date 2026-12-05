@@ -105,8 +105,8 @@ public sealed class ActorRuntime : IDisposable
 
 #if !BROWSER
     internal bool WaitForCompletionFromBlockingWorker(
-        WorldActor target, WaitHandle completion, int timeout, bool complete)
-        => _blocking.WaitForActorCompletion(target, completion, timeout, complete);
+        WorldActor.BlockingWorker worker, WorldActor target, WaitHandle completion, int timeout, bool complete)
+        => _blocking.WaitForActorCompletion(worker, target, completion, timeout, complete);
 
     internal bool TryEnterWorkerWait()
     {
@@ -190,8 +190,8 @@ public sealed class ActorRuntime : IDisposable
 #if !BROWSER
         private readonly BlockingQueue<Action> _work = new();
         private readonly Lock _waitGate = new();
-        private readonly AutoResetEvent _workerNeeded = new(false);
-        private int _waitingWorkers;
+        private readonly List<(WorldActor.BlockingWorker Worker, ManualResetEvent Wake)> _waits = [];
+        private readonly HashSet<WorldActor> _waitingWorkers = [];
         private readonly Task[] _workers;
 #endif
 
@@ -214,24 +214,46 @@ public sealed class ActorRuntime : IDisposable
 #else
             lock (_waitGate) {
                 _work.Enqueue(action);
-                if (_waitingWorkers == _workers.Length) _workerNeeded.Set();
+                WakeWorkerIfNeeded();
             }
 #endif
         }
 
 #if !BROWSER
-        public bool WaitForActorCompletion(WorldActor target, WaitHandle completion, int timeout, bool complete)
+        private bool WakeWorkerIfNeeded(WorldActor? actor = null)
         {
-            lock (_waitGate) {
-                if (_waitingWorkers + 1 == _workers.Length && _work.TryPeek(out _) && !target.IsCompleted) {
-                    throw new InvalidOperationException("Waiting would leave no blocking worker to process queued messages.");
+            if (_waits.Count < _workers.Length || !_work.TryPeek(out _)) return false;
+            foreach (var wait in _waits) {
+                if (wait.Worker.IsActive) {
+                    actor ??= wait.Worker.Actor;
+                    _waitingWorkers.Add(wait.Worker.Actor);
                 }
-                _waitingWorkers++;
             }
+            var needed = _waitingWorkers.Count == _workers.Length && actor != null && _waitingWorkers.Contains(actor);
+            _waitingWorkers.Clear();
+            if (needed) {
+                foreach (var wait in _waits) {
+                    if (ReferenceEquals(wait.Worker.Actor, actor) && wait.Worker.IsActive) wait.Wake.Set();
+                }
+            }
+            return needed;
+        }
 
+        public bool WaitForActorCompletion(
+            WorldActor.BlockingWorker worker, WorldActor target, WaitHandle completion, int timeout, bool complete)
+        {
+            using var wake = new ManualResetEvent(false);
+            var wait = (worker, wake);
             try {
+                lock (_waitGate) {
+                    if (target.IsCompleted) return true;
+                    _waits.Add(wait);
+                    if (WakeWorkerIfNeeded(worker.Actor) && worker.IsActive && !target.IsCompleted) {
+                        throw new InvalidOperationException("Waiting would leave no blocking worker to process queued messages.");
+                    }
+                }
                 if (complete) target.Complete();
-                switch (WaitHandle.WaitAny([completion, _workerNeeded], timeout)) {
+                switch (WaitHandle.WaitAny([completion, wake], timeout)) {
                     case 0: return true;
                     case WaitHandle.WaitTimeout: return false;
                     default:
@@ -240,10 +262,7 @@ public sealed class ActorRuntime : IDisposable
                 }
             }
             finally {
-                lock (_waitGate) {
-                    _waitingWorkers--;
-                    _workerNeeded.Reset();
-                }
+                lock (_waitGate) { _waits.Remove(wait); }
             }
         }
 
@@ -262,7 +281,6 @@ public sealed class ActorRuntime : IDisposable
                 throw new TimeoutException(
                     $"ActorRuntime blocking workers did not stop within {timeout}.");
             }
-            _workerNeeded.Dispose();
         }
 #endif
     }
