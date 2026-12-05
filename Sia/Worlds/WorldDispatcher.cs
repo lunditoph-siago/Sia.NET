@@ -4,13 +4,22 @@ namespace Sia;
 
 public sealed class WorldDispatcher : Dispatcher<IEvent>
 {
-    private readonly record struct Target(WeakReference<EntityState> State, ulong Token)
+    private sealed class EntityListeners : ListenerList
     {
-        public Entity Entity => State.TryGetTarget(out var state) && state.Token == Token ? new(state) : default;
+        private readonly WeakReference<EntityState> _state = new(null!);
+        private ulong _token;
+
+        public Entity Target {
+            get => _state.TryGetTarget(out var state) && state.Token == _token ? new(state) : default;
+            set {
+                var state = value.IsValid ? value.GetStateUnchecked() : null;
+                _token = state?.Token ?? 0;
+                _state.SetTarget(state!);
+            }
+        }
     }
 
     public World World { get; }
-    private Dictionary<EntityId, Target>? _targets;
     private ConditionalWeakTable<EntityState, StrongBox<ulong>>? _eventSinks;
 
     internal WorldDispatcher(World world)
@@ -18,16 +27,12 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         World = world;
     }
 
-    internal override void OnTargetListenersAdded(Entity target)
+    private protected override ListenerList BindTarget(ListenerList? listeners, Entity target)
     {
-        if (target.IsValid) {
-            var state = target.GetStateUnchecked();
-            (_targets ??= [])[target.Id] = new(new(state), state.Token);
-        }
+        var bound = (EntityListeners?)listeners ?? new() { Targeted = true };
+        bound.Target = target;
+        return bound;
     }
-
-    internal override void OnTargetListenersRemoved(EntityId id)
-        => _targets?.Remove(id);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override void Send<UEvent>(Entity target, in UEvent e)
@@ -107,18 +112,18 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     internal void DetachHostListeners(IEntityHost host)
     {
-        var targetCount = _targets?.Count ?? 0;
-        if (targetCount == 0 && _eventSinks is null) return;
+        var targets = TargetListeners;
+        if (targets is null && _eventSinks is null) return;
         if (host is IWorldBatchHost { IsExactArrayHost: true }) {
             var count = host.Count;
-            if (count == 0 || count <= targetCount) {
+            if (count == 0 || count <= targets?.Count) {
                 for (var i = 0; i < count; i++) DetachEntityListeners(host.GetEntity(i));
                 return;
             }
         }
-        if (_targets is { } targets) {
-            foreach (var (_, target) in targets) {
-                var entity = target.Entity;
+        if (targets != null) {
+            foreach (EntityListeners listeners in targets) {
+                var entity = listeners.Target;
                 if (ReferenceEquals(entity.Host, host)) DetachEntityListeners(entity);
             }
         }
@@ -136,7 +141,6 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     {
         World.EnsureOwnerThread();
         base.Clear();
-        _targets?.Clear();
         if (_eventSinks is { } sinks) {
             foreach (var (state, token) in sinks) {
                 if (state.Token == token.Value) state.EventSink = null;
