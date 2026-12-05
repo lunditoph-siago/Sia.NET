@@ -97,6 +97,8 @@ public sealed class Scheduler : IAddon, IDisposable
 
     public bool IsDisposed { get; private set; }
 
+    internal World World => _world;
+
     internal string? DisposalErrorMessage
         => !IsDisposed && (_phase != SchedulerPhase.Idle || _lifecycleCallbackDepth != 0)
             ? "The scheduler cannot be disposed during a tick or lifecycle callback."
