@@ -61,7 +61,6 @@ internal static class EntityExtensionsCommon
     internal readonly ref struct RecordingScope<TResult, TRunner>
         where TRunner : IRunner
     {
-        private readonly Span<TResult> _destination;
         private readonly RecordingBuffer<TResult>? _buffer;
         private readonly RunnerBarrier? _callerBarrier;
         private readonly bool _usesSequentialCursor;
@@ -69,19 +68,15 @@ internal static class EntityExtensionsCommon
         public RecordingScope(Span<TResult> destination, int count, TRunner runner, RunnerBarrier? barrier)
         {
             GuardSpanLength(destination, count);
-            _destination = destination[..count];
-            if (_destination.IsEmpty) return;
+            DirectDestination = destination[..count];
+            if (DirectDestination.IsEmpty) return;
 
-            var parallel = runner is ParallelRunner candidate ? candidate : null;
+            var parallel = runner is ParallelRunner candidate && candidate.GetType() == typeof(ParallelRunner)
+                ? candidate : null;
             var inline = runner is CurrentThreadRunner || parallel?.IsCurrentWorker == true;
-            _usesSequentialCursor = inline;
-            if (!inline) {
-                if (parallel?.GetType() == typeof(ParallelRunner)) {
-                    _usesSequentialCursor = parallel.DegreeOfParallelism == 1;
-                }
-                else {
-                    _buffer = new(_destination.ToArray());
-                }
+            _usesSequentialCursor = inline || parallel?.DegreeOfParallelism == 1;
+            if (!inline && parallel == null) {
+                _buffer = new();
             }
             Runner = new(runner, inline, _buffer);
             if (!inline && barrier != null) {
@@ -90,26 +85,20 @@ internal static class EntityExtensionsCommon
             }
         }
 
-        public bool IsEmpty => _destination.IsEmpty;
+        public bool IsEmpty => DirectDestination.IsEmpty;
         public ScopedRecordingRunner<TRunner> Runner { get; }
-        public Span<TResult> DirectDestination => _buffer == null ? _destination : default;
+        public Span<TResult> DirectDestination { get; }
 
         public unsafe RecordingOutput<TResult> GetOutput(TResult* pointer, int* index)
-            => _buffer == null
-                ? new(pointer, index, _destination.Length, _usesSequentialCursor)
-                : new(_buffer);
-
-        public void Dispose()
         {
-            try {
-                if (_buffer is { } buffer) {
-                    buffer.Results.AsSpan().CopyTo(_destination);
-                }
+            if (_buffer is { } buffer) {
+                buffer.Open(pointer, DirectDestination.Length);
+                return new(buffer);
             }
-            finally {
-                _callerBarrier?.Signal();
-            }
+            return new(pointer, index, DirectDestination.Length, _usesSequentialCursor);
         }
+
+        public void Dispose() => _callerBarrier?.Signal();
     }
 
     internal readonly unsafe struct RecordingOutput<TResult>
@@ -169,7 +158,7 @@ internal static class EntityExtensionsCommon
             Interlocked.Decrement(ref _state);
         }
 
-        public int Close()
+        public virtual int Close()
         {
             // The sign bit closes admission. The other bits count callbacks still
             // allowed to borrow host storage. Close admission before any wait.
@@ -191,13 +180,36 @@ internal static class EntityExtensionsCommon
         }
     }
 
-    internal sealed class RecordingBuffer<TResult>(TResult[] results) : RecordingLease
+    internal sealed unsafe class RecordingBuffer<TResult> : RecordingLease
     {
+        private TResult* _pointer;
+        private int _length;
         private int _index = -1;
 
-        public TResult[] Results { get; } = results;
+        public void Open(TResult* pointer, int length)
+        {
+            _pointer = pointer;
+            _length = length;
+        }
 
-        public ref TResult Next() => ref Results[Interlocked.Increment(ref _index)];
+        public ref TResult Next()
+        {
+            var index = Interlocked.Increment(ref _index);
+            if ((uint)index >= (uint)_length) {
+                throw new InvalidOperationException("Recording exceeded the destination length");
+            }
+            return ref _pointer[index];
+        }
+
+        public override int Close()
+        {
+            try {
+                return base.Close();
+            }
+            finally {
+                _pointer = null;
+            }
+        }
     }
 
     internal readonly struct ScopedRecordingRunner<TRunner>(TRunner runner, bool inline, RecordingLease? lease)
@@ -215,20 +227,7 @@ internal static class EntityExtensionsCommon
                 return;
             }
             if (lease is { } gate) {
-                int completed;
-                // Foreign runners may retain a barrier even after a failed submission.
-                // Keep their barrier unpooled and stop late jobs before they borrow host storage.
-                var foreignCompletion = new RunnerBarrier();
-                try {
-                    runner.Run(taskCount, new ScopedJob<TData>(taskCount, data, action, gate), Invoke, foreignCompletion);
-                    foreignCompletion.Wait();
-                }
-                finally {
-                    completed = gate.Close();
-                }
-                if (completed != taskCount) {
-                    throw new InvalidOperationException("The runner did not complete the recording work");
-                }
+                RunWithLease(taskCount, data, action, gate);
                 return;
             }
 
@@ -246,6 +245,33 @@ internal static class EntityExtensionsCommon
                 throw;
             }
             completion.WaitAndReturnRecording();
+        }
+
+        private void RunWithLease<TData>(int taskCount, in TData data, GroupAction<TData> action, RecordingLease gate)
+        {
+            var completion = new RunnerBarrier(isRecording: true);
+            try {
+                runner.Run(taskCount, new ScopedJob<TData>(taskCount, data, action, gate), Invoke, completion);
+            }
+            catch {
+                try {
+                    gate.Close();
+                }
+                catch (ThreadInterruptedException) { }
+                completion.RequestCallbackCompletion();
+                throw;
+            }
+
+            int totalCompleted;
+            try {
+                completion.Wait();
+            }
+            finally {
+                totalCompleted = gate.Close();
+            }
+            if (totalCompleted != taskCount) {
+                throw new InvalidOperationException("The runner did not complete the recording work");
+            }
         }
 
         private static void Invoke<TData>(in ScopedJob<TData> job, (int, int) range)
