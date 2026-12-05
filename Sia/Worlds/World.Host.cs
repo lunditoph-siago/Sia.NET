@@ -79,7 +79,7 @@ public partial class World
         if (host is null) return;
         RunWhenHostsCanBeReleased(() => {
             if (TryGetHost<THost>(out var current) && ReferenceEquals(current, host) && host.Count == 0) {
-                ReleaseHost<THost>();
+                ReleaseHost<THost>(host);
             }
         });
     }
@@ -209,15 +209,28 @@ public partial class World
 
     public bool ReleaseHost<THost>()
         where THost : IEntityHost
+        => ReleaseHost<THost>(null);
+
+    private bool ReleaseHost<THost>(IReactiveEntityHost? expectedEmptyHost)
+        where THost : IEntityHost
     {
         EnsureOwnerThread();
         var hostIndex = WorldEntityHostIndexer<THost>.Index;
         if (!_hosts.TryGetValue(hostIndex, out var host)) return false;
+        if (expectedEmptyHost != null && !ReferenceEquals(host, expectedEmptyHost)) return false;
         EnsureHostsCanBeReleased();
-        _closingHost = host;
         Exception? failure = null;
         try {
-            var entities = host.ToArray();
+            Entity[] entities;
+            HostState.CallbackDepth++;
+            try {
+                entities = host.ToArray();
+            }
+            finally {
+                HostState.CallbackDepth--;
+            }
+            if (expectedEmptyHost != null && entities.Length != 0) return false;
+            _closingHost = host;
             var result = Outcome<Exception>.Success;
             foreach (var entity in entities) {
                 if (ReferenceEquals(entity.Host, host)) {
@@ -262,7 +275,7 @@ public partial class World
         => _hosts.ContainsKey(WorldEntityHostIndexer<THost>.Index);
 
     /// <summary>Detaches and disposes all hosts. Observers receive one host-removal notification per host.
-    /// Use <see cref="ReleaseHost{THost}"/> to also dispatch individual entity removals.</summary>
+    /// Use <see cref="ReleaseHost{THost}()"/> to also dispatch individual entity removals.</summary>
     public void ClearHosts()
     {
         if (!IsDisposed) {
