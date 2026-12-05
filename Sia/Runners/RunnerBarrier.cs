@@ -49,7 +49,7 @@ public sealed class RunnerBarrier
             }
         }
 
-        public Outcome<Exception> Invoke(RunnerBarrier barrier, bool recordFailures)
+        public Outcome<Exception> Invoke(RunnerBarrier barrier)
         {
             var thread = Environment.CurrentManagedThreadId;
             int count;
@@ -80,9 +80,10 @@ public sealed class RunnerBarrier
                     lock (this) {
                         count = _count;
                         if (index != count) continue;
-                        if (recordFailures && result.PrimaryError is { } primary) {
+                        if (result.PrimaryError is { } primary && barrier.IsRecording) {
                             barrier.RecordFailure(primary);
                             foreach (var error in result.SecondaryErrors) barrier.RecordFailure(error);
+                            result = default;
                         }
                         EndInvocation();
                         return result;
@@ -207,7 +208,7 @@ public sealed class RunnerBarrier
 
     private void InvokeCallbacksAndThrow()
     {
-        var result = _callbacks?.Invoke(this, recordFailures: false) ?? default;
+        var result = _callbacks?.Invoke(this) ?? default;
         if (Exception is { } error) {
             result = Outcome<Exception>.Failure(error).Combine(result);
         }
@@ -232,7 +233,7 @@ public sealed class RunnerBarrier
             return;
         }
 
-        _callbacks?.Invoke(this, recordFailures: true);
+        _callbacks?.Invoke(this);
     }
 
     public void WaitAndReturn()
@@ -255,7 +256,6 @@ public sealed class RunnerBarrier
         const int callerParticipants = 1;
 #endif
         var spinner = new SpinWait();
-        ThreadInterruptedException? interruption = null;
         try {
 #if BROWSER
             while (ParticipantCount > callerParticipants) {
@@ -266,7 +266,6 @@ public sealed class RunnerBarrier
 #endif
         }
         catch (ThreadInterruptedException error) {
-            interruption = error;
             // Drain every worker borrowing the caller's span before retiring this lease.
             while (ParticipantCount > callerParticipants) {
                 try {
@@ -274,20 +273,14 @@ public sealed class RunnerBarrier
                 }
                 catch (ThreadInterruptedException) { }
             }
+            Outcome<Exception>.Failure(error).Attempt(InvokeCallbacksAndThrow).ThrowFailure();
         }
 
         try {
-            if (interruption == null) {
-                InvokeCallbacksAndThrow();
-            }
-            else {
-                Outcome<Exception>.Failure(interruption).Attempt(InvokeCallbacksAndThrow).ThrowFailure();
-            }
+            InvokeCallbacksAndThrow();
         }
         finally {
-            if (interruption == null) {
-                s_recordingBarrierPool.Return(this);
-            }
+            s_recordingBarrierPool.Return(this);
         }
     }
 }

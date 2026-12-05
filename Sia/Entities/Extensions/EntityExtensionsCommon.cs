@@ -61,7 +61,6 @@ internal static class EntityExtensionsCommon
     internal readonly ref struct RecordingScope<TResult, TRunner>
         where TRunner : IRunner
     {
-        private readonly Span<TResult> _destination;
         private readonly RecordingDestination<TResult>? _leasedDestination;
         private readonly RunnerBarrier? _callerBarrier;
         private readonly bool _usesSequentialCursor;
@@ -69,8 +68,8 @@ internal static class EntityExtensionsCommon
         public RecordingScope(Span<TResult> destination, int count, TRunner runner, RunnerBarrier? barrier)
         {
             GuardSpanLength(destination, count);
-            _destination = destination[..count];
-            if (_destination.IsEmpty) return;
+            DirectDestination = destination[..count];
+            if (DirectDestination.IsEmpty) return;
 
             var parallel = runner is ParallelRunner candidate && candidate.GetType() == typeof(ParallelRunner)
                 ? candidate : null;
@@ -86,17 +85,17 @@ internal static class EntityExtensionsCommon
             }
         }
 
-        public bool IsEmpty => _destination.IsEmpty;
+        public bool IsEmpty => DirectDestination.IsEmpty;
         public ScopedRecordingRunner<TRunner> Runner { get; }
-        public Span<TResult> DirectDestination => _destination;
+        public Span<TResult> DirectDestination { get; }
 
         public unsafe RecordingOutput<TResult> GetOutput(TResult* pointer, int* index)
         {
             if (_leasedDestination is { } destination) {
-                destination.Open(pointer, _destination.Length);
+                destination.Open(pointer, DirectDestination.Length);
                 return new(destination);
             }
-            return new(pointer, index, _destination.Length, _usesSequentialCursor);
+            return new(pointer, index, DirectDestination.Length, _usesSequentialCursor);
         }
 
         public void Dispose() => _callerBarrier?.Signal();
