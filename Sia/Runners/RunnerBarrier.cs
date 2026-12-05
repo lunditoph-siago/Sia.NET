@@ -24,6 +24,33 @@ public sealed class RunnerBarrier
 
     private readonly record struct CallbackEntry(Action<object?> Callback, object? UserData);
 
+    private sealed class CallbackList
+    {
+        public readonly CallbackEntry[] Entries = new CallbackEntry[32];
+        public int Count;
+
+        public Outcome<Exception> Invoke()
+        {
+            var result = Outcome<Exception>.Success;
+            var index = 0;
+            while (true) {
+                int count;
+                lock (Entries) {
+                    count = Count;
+                    if (index == count) {
+                        Array.Clear(Entries, 0, count);
+                        Count = 0;
+                        return result;
+                    }
+                }
+                for (; index < count; ++index) {
+                    result = result.Attempt(Entries[index],
+                        static (in CallbackEntry entry) => entry.Callback(entry.UserData));
+                }
+            }
+        }
+    }
+
 #if BROWSER
     private int _remaining;
     public int ParticipantCount => Volatile.Read(ref _remaining);
@@ -36,9 +63,8 @@ public sealed class RunnerBarrier
 
     private Exception? _exception;
     private List<Exception>? _secondaryFailures;
-    private int _callbackCount;
     private int _callbackCompletionRequested;
-    private CallbackEntry[]? _callbacks;
+    private CallbackList? _callbacks;
 
     private static readonly DefaultObjectPool<RunnerBarrier> s_barrierPool
         = new(new PoolPolicy());
@@ -67,16 +93,15 @@ public sealed class RunnerBarrier
 
     internal void AddCallback(Action<object?> callback, object? userData, int participantCount)
     {
-        var callbacks = LazyInitializer.EnsureInitialized(ref _callbacks, static () => new CallbackEntry[32]);
-        lock (callbacks) {
-            if (_callbackCount >= callbacks.Length) {
+        var callbacks = LazyInitializer.EnsureInitialized(ref _callbacks, static () => new CallbackList());
+        lock (callbacks.Entries) {
+            if (callbacks.Count >= callbacks.Entries.Length) {
                 throw new InvalidOperationException("RunnerBarrier can only have 32 callbacks");
             }
             if (participantCount != 0) {
                 AddParticipants(participantCount);
             }
-            callbacks[_callbackCount] = new(callback, userData);
-            _callbackCount++;
+            callbacks.Entries[callbacks.Count++] = new(callback, userData);
         }
     }
 
@@ -135,9 +160,11 @@ public sealed class RunnerBarrier
 
     private void InvokeCallbacksAndThrow()
     {
-        var result = Exception is { } error ? Outcome<Exception>.Failure(error) : default;
+        var result = InvokeCallbacks();
+        if (Exception is { } error) {
+            result = Outcome<Exception>.Failure(error).Combine(result);
+        }
         var secondaryFailures = _secondaryFailures?.ToArray();
-        result = InvokeCallbacks(result);
         if (secondaryFailures != null) {
             throw new AggregateException(
                 [result.PrimaryError!, .. secondaryFailures, .. result.SecondaryErrors]);
@@ -158,28 +185,20 @@ public sealed class RunnerBarrier
             return;
         }
 
-        var result = InvokeCallbacks(default);
-        if (result.PrimaryError is { } primary) {
-            RecordFailure(primary);
-            foreach (var error in result.SecondaryErrors) RecordFailure(error);
-        }
+        InvokeCallbacks(recordFailures: true);
     }
 
-    private Outcome<Exception> InvokeCallbacks(Outcome<Exception> result)
+    private Outcome<Exception> InvokeCallbacks(bool recordFailures = false)
     {
-        if (_callbacks is not { } callbacks) return result;
-
-        try {
-            for (var i = 0; i != _callbackCount; ++i) {
-                result = result.Attempt(callbacks[i],
-                    static (in CallbackEntry entry) => entry.Callback(entry.UserData));
+        if (_callbacks is not { } callbacks || Monitor.IsEntered(callbacks)) return default;
+        lock (callbacks) {
+            var result = callbacks.Invoke();
+            if (recordFailures && result.PrimaryError is { } primary) {
+                RecordFailure(primary);
+                foreach (var error in result.SecondaryErrors) RecordFailure(error);
             }
+            return result;
         }
-        finally {
-            Array.Clear(callbacks, 0, _callbackCount);
-            _callbackCount = 0;
-        }
-        return result;
     }
 
     public void WaitAndReturn()
@@ -188,7 +207,9 @@ public sealed class RunnerBarrier
             Wait();
         }
         finally {
-            s_barrierPool.Return(this);
+            if (!IsRecording) {
+                s_barrierPool.Return(this);
+            }
         }
     }
 

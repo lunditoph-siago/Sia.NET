@@ -215,8 +215,15 @@ public class ParallelRunner : IRunner
         }
     }
 
+    private bool IsRecordingOnCurrentWorker(RunnerBarrier? barrier)
+        => barrier is { IsRecording: true } && IsCurrentWorker;
+
     public void Run(Action action, RunnerBarrier? barrier = null)
     {
+        if (IsRecordingOnCurrentWorker(barrier)) {
+            action();
+            return;
+        }
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
         var job = s_actionJobPool.Get();
@@ -235,6 +242,10 @@ public class ParallelRunner : IRunner
 
     public void Run<TData>(in TData data, InAction<TData> action, RunnerBarrier? barrier = null)
     {
+        if (IsRecordingOnCurrentWorker(barrier)) {
+            action(data);
+            return;
+        }
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
         if (!s_genericActionJobPools.TryGetValue(typeof(TData), out var poolRaw)) {
@@ -261,6 +272,10 @@ public class ParallelRunner : IRunner
 
     public void Run(int taskCount, GroupAction action, RunnerBarrier? barrier = null)
     {
+        if (IsRecordingOnCurrentWorker(barrier)) {
+            if (taskCount > 0) action((0, taskCount));
+            return;
+        }
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
         if (taskCount <= 0) return;
@@ -306,10 +321,8 @@ public class ParallelRunner : IRunner
     public void Run<TData>(
         int taskCount, in TData data, GroupAction<TData> action, RunnerBarrier? barrier = null)
     {
-        if (IsCurrentWorker && barrier is { IsRecording: true }) {
-            ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
-            if (taskCount <= 0) return;
-            CurrentThreadRunner.Instance.Run(taskCount, data, action, barrier);
+        if (IsRecordingOnCurrentWorker(barrier)) {
+            if (taskCount > 0) action(data, (0, taskCount));
             return;
         }
         using var scope = _submissionLock.EnterScope();
