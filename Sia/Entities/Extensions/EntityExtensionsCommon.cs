@@ -61,7 +61,7 @@ internal static class EntityExtensionsCommon
     internal readonly ref struct RecordingScope<TResult, TRunner>
         where TRunner : IRunner
     {
-        private readonly RecordingDestination<TResult>? _leasedDestination;
+        private readonly RecordingBuffer<TResult>? _buffer;
         private readonly RunnerBarrier? _callerBarrier;
         private readonly bool _usesSequentialCursor;
 
@@ -76,9 +76,9 @@ internal static class EntityExtensionsCommon
             var inline = runner is CurrentThreadRunner || parallel?.IsCurrentWorker == true;
             _usesSequentialCursor = inline || parallel?.DegreeOfParallelism == 1;
             if (!inline && parallel == null) {
-                _leasedDestination = new();
+                _buffer = new();
             }
-            Runner = new(runner, inline, _leasedDestination);
+            Runner = new(runner, inline, _buffer);
             if (!inline && barrier != null) {
                 barrier.AddParticipants(1);
                 _callerBarrier = barrier;
@@ -91,9 +91,9 @@ internal static class EntityExtensionsCommon
 
         public unsafe RecordingOutput<TResult> GetOutput(TResult* pointer, int* index)
         {
-            if (_leasedDestination is { } destination) {
-                destination.Open(pointer, DirectDestination.Length);
-                return new(destination);
+            if (_buffer is { } buffer) {
+                buffer.Open(pointer, DirectDestination.Length);
+                return new(buffer);
             }
             return new(pointer, index, DirectDestination.Length, _usesSequentialCursor);
         }
@@ -107,7 +107,7 @@ internal static class EntityExtensionsCommon
         private readonly int* _cursor;
         private readonly int _length;
         private readonly bool _usesSequentialCursor;
-        private readonly RecordingDestination<TResult>? _leasedDestination;
+        private readonly RecordingBuffer<TResult>? _buffer;
 
         public RecordingOutput(TResult* pointer, int* cursor, int length, bool usesSequentialCursor)
         {
@@ -117,13 +117,13 @@ internal static class EntityExtensionsCommon
             _usesSequentialCursor = usesSequentialCursor;
         }
 
-        public RecordingOutput(RecordingDestination<TResult> destination) => _leasedDestination = destination;
+        public RecordingOutput(RecordingBuffer<TResult> buffer) => _buffer = buffer;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ref TResult Next()
         {
-            if (_leasedDestination is { } destination) {
-                return ref destination.Next();
+            if (_buffer is { } buffer) {
+                return ref buffer.Next();
             }
             var index = _usesSequentialCursor ? ++*_cursor : Interlocked.Increment(ref *_cursor);
             if ((uint)index >= (uint)_length) {
@@ -180,7 +180,7 @@ internal static class EntityExtensionsCommon
         }
     }
 
-    internal sealed unsafe class RecordingDestination<TResult> : RecordingLease
+    internal sealed unsafe class RecordingBuffer<TResult> : RecordingLease
     {
         private TResult* _pointer;
         private int _length;
@@ -226,8 +226,8 @@ internal static class EntityExtensionsCommon
                 CurrentThreadRunner.Instance.Run(taskCount, data, action, barrier);
                 return;
             }
-            if (lease is { } recordingLease) {
-                RunWithLease(taskCount, data, action, recordingLease);
+            if (lease is { } gate) {
+                RunWithLease(taskCount, data, action, gate);
                 return;
             }
 
@@ -247,15 +247,15 @@ internal static class EntityExtensionsCommon
             completion.WaitAndReturnRecording();
         }
 
-        private void RunWithLease<TData>(int taskCount, in TData data, GroupAction<TData> action, RecordingLease recordingLease)
+        private void RunWithLease<TData>(int taskCount, in TData data, GroupAction<TData> action, RecordingLease gate)
         {
             var completion = new RunnerBarrier(isRecording: true);
             try {
-                runner.Run(taskCount, new ScopedJob<TData>(taskCount, data, action, recordingLease), Invoke, completion);
+                runner.Run(taskCount, new ScopedJob<TData>(taskCount, data, action, gate), Invoke, completion);
             }
             catch {
                 try {
-                    recordingLease.Close();
+                    gate.Close();
                 }
                 catch (ThreadInterruptedException) { }
                 completion.RequestCallbackCompletion();
@@ -267,7 +267,7 @@ internal static class EntityExtensionsCommon
                 completion.Wait();
             }
             finally {
-                totalCompleted = recordingLease.Close();
+                totalCompleted = gate.Close();
             }
             if (totalCompleted != taskCount) {
                 throw new InvalidOperationException("The runner did not complete the recording work");
