@@ -42,6 +42,8 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     private readonly Stack<ListenerList> _targetListenersPool = new();
 
     protected abstract TKey GetKey(TTarget target);
+    internal virtual void OnTargetListenersAdded(TTarget target) {}
+    internal virtual void OnTargetListenersRemoved(TKey key) {}
 
     public void Listen(IEventListener<TTarget> listener)
     {
@@ -74,12 +76,15 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     public void Listen(TTarget target, IEventListener<TTarget> listener)
     {
         var key = GetKey(target);
-        if (!_targetListeners.TryGetValue(key, out var listeners)) {
-            listeners = _targetListenersPool.TryPop(out var result) ? result : new() { Targeted = true };
-            listeners.Key = key;
-            _targetListeners.Add(key, listeners);
+        if (_targetListeners.TryGetValue(key, out var listeners)) {
+            listeners.Add(listener);
+            return;
         }
+        listeners = _targetListenersPool.TryPop(out var result) ? result : new() { Targeted = true };
+        listeners.Key = key;
         listeners.Add(listener);
+        _targetListeners.Add(key, listeners);
+        OnTargetListenersAdded(target);
     }
 
     public bool Unlisten(IEventListener<TTarget> listener)
@@ -142,10 +147,8 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
             if (!Equals(listeners[0], listener)) {
                 return false;
             }
-            _targetListeners.Remove(key);
             listeners.Clear();
-            listeners.Key = default!;
-            _targetListenersPool.Push(listeners);
+            RecycleTargetListeners(listeners);
             return true;
         }
 
@@ -176,10 +179,9 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     {
         GuardNotSending();
 
-        if (_targetListeners.Remove(GetKey(target), out var listeners)) {
+        if (_targetListeners.TryGetValue(GetKey(target), out var listeners)) {
             listeners.Clear();
-            listeners.Key = default!;
-            _targetListenersPool.Push(listeners);
+            RecycleTargetListeners(listeners);
         }
     }
 
@@ -373,6 +375,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     private void RecycleTargetListeners(ListenerList listeners)
     {
         _targetListeners.Remove(listeners.Key);
+        OnTargetListenersRemoved(listeners.Key);
         listeners.Key = default!;
         _targetListenersPool.Push(listeners);
     }

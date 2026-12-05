@@ -130,14 +130,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
         IsDisposed = true;
         var result = Outcome<Exception>.Success
-            .Attempt(this, static (in host) => {
-                var dispatcher = host.World.Dispatcher;
-                if (dispatcher.HasNoUntypedListeners) return;
-                foreach (var entity in host.InnerHost) {
-                    dispatcher.DetachEntityListeners(entity);
-                    if (dispatcher.HasNoUntypedListeners) break;
-                }
-            })
+            .Attempt(this, static (in host) => host.World.Dispatcher.DetachHostListeners(host))
             .Attempt(this, static (in host) => host.World.Count -= host.InnerHost.Count)
             .Attempt(InnerHost, static (in host) => host.Dispose());
         foreach (var observer in Delegate.EnumerateInvocationList(OnDisposed)) {
