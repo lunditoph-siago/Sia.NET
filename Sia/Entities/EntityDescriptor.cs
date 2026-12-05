@@ -70,15 +70,7 @@ public static class EntityDescriptor<TEntity>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ComponentOffset<TComponent> GetOffset<TComponent>()
-    {
-        var offsetSlots = OffsetSlots;
-        var index = InternalComponentIndexer<TComponent>.Index;
-        var offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
-        if (offset < 0) {
-            throw new ComponentNotFoundException("Component does not exist: " + typeof(TComponent));
-        }
-        return new(offset);
-    }
+        => EntityDescriptor.GetOffset<TComponent>(OffsetSlots);
 }
 
 public readonly struct EntityIndexer<TEntity, TComponent>
@@ -137,8 +129,11 @@ public record EntityDescriptor
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ComponentOffset<TComponent> GetOffset<TComponent>()
+        => GetOffset<TComponent>(OffsetSlots);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ComponentOffset<TComponent> GetOffset<TComponent>(ImmutableArray<nint> offsetSlots)
     {
-        var offsetSlots = OffsetSlots;
         var index = InternalComponentIndexer<TComponent>.Index;
         var offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
         if (offset < 0) {

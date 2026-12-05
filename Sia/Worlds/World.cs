@@ -20,6 +20,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     public World()
     {
+        HostState = new(this);
         Dispatcher = new WorldDispatcher(this);
     }
 

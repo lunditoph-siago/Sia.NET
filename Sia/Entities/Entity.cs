@@ -156,8 +156,8 @@ public readonly partial struct Entity : IEquatable<Entity>
     {
         var state = GetState();
         var host = state.Host!;
-        ref var byteRef = ref host.GetByteRef(state.Slot);
         nint offset = host.Descriptor.GetOffset<TComponent>();
+        ref var byteRef = ref host.GetByteRef(state.Slot);
         return ref Unsafe.As<byte, TComponent>(
             ref Unsafe.AddByteOffset(ref byteRef, offset));
     }
@@ -167,15 +167,9 @@ public readonly partial struct Entity : IEquatable<Entity>
     {
         var state = GetState();
         var host = state.Host!;
+        if (!host.Descriptor.TryGetOffset<TComponent>(out var offset)) return ref Unsafe.NullRef<TComponent>();
         ref var byteRef = ref host.GetByteRef(state.Slot);
-        try {
-            if (!host.Descriptor.TryGetOffset<TComponent>(out var offset)) return ref Unsafe.NullRef<TComponent>();
-            return ref Unsafe.As<byte, TComponent>(
-                ref Unsafe.AddByteOffset(ref byteRef, offset));
-        }
-        catch {
-            return ref Unsafe.NullRef<TComponent>();
-        }
+        return ref Unsafe.As<byte, TComponent>(ref Unsafe.AddByteOffset(ref byteRef, offset));
     }
 
     public Entity Add<TComponent>()

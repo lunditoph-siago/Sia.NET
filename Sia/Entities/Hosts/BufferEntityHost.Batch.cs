@@ -189,13 +189,13 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         }
     }
 
-    private readonly struct BatchMove<TDestination>(BufferEntityHost<TEntity, TBuffer> source,
-        BufferEntityHost<TDestination, ArrayBuffer<TDestination>> destination, IEntityHost target, int start, int count)
+    private readonly struct BatchMove<TDestination>(BufferEntityHost<TEntity, TBuffer> sourceStorageHost,
+        BufferEntityHost<TDestination, ArrayBuffer<TDestination>> destinationStorageHost, IEntityHost destinationHost, int start, int count)
         where TDestination : struct, IHList
     {
-        public readonly BufferEntityHost<TEntity, TBuffer> Source = source;
-        public readonly BufferEntityHost<TDestination, ArrayBuffer<TDestination>> Destination = destination;
-        public readonly IEntityHost Target = target;
+        public readonly BufferEntityHost<TEntity, TBuffer> SourceStorageHost = sourceStorageHost;
+        public readonly BufferEntityHost<TDestination, ArrayBuffer<TDestination>> DestinationStorageHost = destinationStorageHost;
+        public readonly IEntityHost DestinationHost = destinationHost;
         public readonly int Start = start;
         public readonly int Count = count;
     }
@@ -214,7 +214,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     {
         var start = destination.Storage.Count;
         var end = checked(start + count);
-        destination._entities.EnsureCapacity(end);
+        destination.EnsureRowCapacity(end);
         destination.Storage.Count = end;
         return new(this, destination, target, start, count);
     }
@@ -223,53 +223,77 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         BufferEntityHost<HList<TComponent, TEntity>, ArrayBuffer<HList<TComponent, TEntity>>> destination,
         IEntityHost target, int count, in TComponent initial, ReadOnlySpan<TComponent> initialValues)
     {
-        var value = initial;
-        var move = PrepareMoveAll(destination, target, count);
-        var handlerState = new BatchAdd<TComponent>(move, value, initialValues);
-        sourceBuffer.HandleRows(destination.Storage, ref handlerState, static (
-            scoped Span<TEntity> sourceRows, scoped Span<HList<TComponent, TEntity>> targetRows,
-            scoped ref BatchAdd<TComponent> batch) => {
-            var transfer = batch.Move;
-            var entities = transfer.Source._entities.AsSpan();
-            var values = batch.InitialValues;
-            var uniform = values.IsEmpty;
-            for (var i = 0; i < transfer.Count; i++) {
-                var slot = transfer.Start + i;
-                targetRows[slot] = uniform
-                    ? HList.Cons(batch.Initial, sourceRows[i])
-                    : HList.Cons(values[i], sourceRows[i]);
-                var state = entities[i].GetStateUnchecked();
-                state.Host = transfer.Target;
-                state.Slot = slot;
-            }
-            transfer.Source.FinishMoveAll(transfer.Destination, sourceRows, transfer.Count);
-        });
+        var world = World;
+        world?.BeginHostOperation();
+        Exception? operationFailure = null;
+        try {
+            var value = initial;
+            var move = PrepareMoveAll(destination, target, count);
+            var handlerState = new BatchAdd<TComponent>(move, value, initialValues);
+            sourceBuffer.HandleRows(destination.Storage, ref handlerState, static (
+                scoped Span<TEntity> sourceRows, scoped Span<HList<TComponent, TEntity>> targetRows,
+                scoped ref BatchAdd<TComponent> batch) => {
+                var transfer = batch.Move;
+                var entities = transfer.SourceStorageHost._entities.AsSpan();
+                var values = batch.InitialValues;
+                var uniform = values.IsEmpty;
+                for (var i = 0; i < transfer.Count; i++) {
+                    var slot = transfer.Start + i;
+                    targetRows[slot] = uniform
+                        ? HList.Cons(batch.Initial, sourceRows[i])
+                        : HList.Cons(values[i], sourceRows[i]);
+                    var state = entities[i].GetStateUnchecked();
+                    state.Host = transfer.DestinationHost;
+                    state.Slot = slot;
+                }
+                transfer.SourceStorageHost.FinishMoveAll(transfer.DestinationStorageHost, sourceRows, transfer.Count);
+            });
+        }
+        catch (Exception error) {
+            operationFailure = error;
+            throw;
+        }
+        finally {
+            world?.EndHostOperation(operationFailure);
+        }
     }
 
     private void MoveWithoutHead<THead, TTail>(ArrayBuffer<TEntity> sourceBuffer,
         BufferEntityHost<TTail, ArrayBuffer<TTail>> destination, IEntityHost target, int count)
         where TTail : struct, IHList
     {
-        var handlerState = PrepareMoveAll(destination, target, count);
-        sourceBuffer.HandleRows(destination.Storage, ref handlerState, static (
-            scoped Span<TEntity> sourceRows, scoped Span<TTail> targetRows, scoped ref BatchMove<TTail> move) => {
-            var entities = move.Source._entities.AsSpan();
-            for (var i = 0; i < move.Count; i++) {
-                var slot = move.Start + i;
-                targetRows[slot] = Unsafe.As<TEntity, HList<THead, TTail>>(ref sourceRows[i]).Tail;
-                var state = entities[i].GetStateUnchecked();
-                state.Host = move.Target;
-                state.Slot = slot;
-            }
-            move.Source.FinishMoveAll(move.Destination, sourceRows, move.Count);
-        });
+        var world = World;
+        world?.BeginHostOperation();
+        Exception? operationFailure = null;
+        try {
+            var handlerState = PrepareMoveAll(destination, target, count);
+            sourceBuffer.HandleRows(destination.Storage, ref handlerState, static (
+                scoped Span<TEntity> sourceRows, scoped Span<TTail> targetRows, scoped ref BatchMove<TTail> move) => {
+                var entities = move.SourceStorageHost._entities.AsSpan();
+                for (var i = 0; i < move.Count; i++) {
+                    var slot = move.Start + i;
+                    targetRows[slot] = Unsafe.As<TEntity, HList<THead, TTail>>(ref sourceRows[i]).Tail;
+                    var state = entities[i].GetStateUnchecked();
+                    state.Host = move.DestinationHost;
+                    state.Slot = slot;
+                }
+                move.SourceStorageHost.FinishMoveAll(move.DestinationStorageHost, sourceRows, move.Count);
+            });
+        }
+        catch (Exception error) {
+            operationFailure = error;
+            throw;
+        }
+        finally {
+            world?.EndHostOperation(operationFailure);
+        }
     }
 
     private void FinishMoveAll<TDestination>(
         BufferEntityHost<TDestination, ArrayBuffer<TDestination>> destination, scoped Span<TEntity> sourceRows, int count)
         where TDestination : struct, IHList
     {
-        destination._entities.AddRange(_entities);
+        destination._entities.AddRangeWithinCapacity(_entities);
         Version += count;
         destination.Version += count;
         sourceRows[..count].Clear();

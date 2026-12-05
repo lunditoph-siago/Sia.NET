@@ -7,6 +7,8 @@ using System.Text;
 
 namespace Sia.Serialization;
 
+/// <summary>Stores component and host type names, with aliases for the built-in array hosts.</summary>
+/// <remarks>Custom reactive hosts must already be registered or provide a public constructor taking a World.</remarks>
 [RequiresUnreferencedCode(
     "Serialized host and component types are resolved by name. Their members must be preserved by the caller.")]
 [RequiresDynamicCode(
@@ -15,12 +17,13 @@ public sealed class ReflectionHostHeaderSerializer : IHostHeaderSerializer
 {
     private const string ArrayHostAlias = "$A";
     private const string UnmanagedArrayHostAlias = "$U";
-    private static readonly byte[] Dividor = Encoding.Unicode.GetBytes(";");
-    private static readonly byte[] StorageAliasHeader = Encoding.Unicode.GetBytes("$");
+    private static readonly byte[] s_delimiter = Encoding.Unicode.GetBytes(";");
+    private static readonly byte[] s_storageAliasPrefix = Encoding.Unicode.GetBytes("$");
     private static readonly byte[] s_arrayHostAlias = Encoding.Unicode.GetBytes(ArrayHostAlias);
     private static readonly byte[] s_unmanagedArrayHostAlias = Encoding.Unicode.GetBytes(UnmanagedArrayHostAlias);
     private static readonly ConditionalWeakTable<Type, byte[]> s_componentHeaders = new();
-    private static readonly ConditionalWeakTable<Type, Func<World, IReactiveEntityHost>> s_hostAcquirers = new();
+    private delegate IReactiveEntityHost HostAcquirer(World world, out Action? releaseEmptyHost);
+    private static readonly ConditionalWeakTable<Type, HostAcquirer> s_hostAcquirers = new();
 
     private static readonly FrozenDictionary<Type, byte[]> s_hostAlias = new Dictionary<Type, byte[]> {
         [typeof(ArrayEntityHost<>)] = s_arrayHostAlias,
@@ -36,7 +39,7 @@ public sealed class ReflectionHostHeaderSerializer : IHostHeaderSerializer
                 layout.Components.Select(c => c.Type.AssemblyQualifiedName));
             return Encoding.Unicode.GetBytes(components);
         }, descriptor));
-        writer.Write(Dividor);
+        writer.Write(s_delimiter);
 
         var type = host.GetType();
         if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(WorldEntityHost<,>)) {
@@ -46,35 +49,39 @@ public sealed class ReflectionHostHeaderSerializer : IHostHeaderSerializer
                 writer.Write(alias);
             }
             else {
-                writer.Write(StorageAliasHeader);
+                writer.Write(s_storageAliasPrefix);
                 writer.Write(Encoding.Unicode.GetBytes(
                     innerHostType.AssemblyQualifiedName!.Replace(
                         host.EntityType.AssemblyQualifiedName!, "%1")));
             }
-            writer.Write(Dividor);
+            writer.Write(s_delimiter);
             return;
         }
 
         var entityType = host.EntityType.AssemblyQualifiedName!;
         writer.Write(Encoding.Unicode.GetBytes(
             type.AssemblyQualifiedName!.Replace(entityType, "%1")));
-        writer.Write(Dividor);
+        writer.Write(s_delimiter);
     }
 
     public static IEntityHost? Deserialize(ref ReadOnlySequence<byte> buffer, World world)
+        => Deserialize(ref buffer, world, out _);
+
+    internal static IEntityHost? Deserialize(ref ReadOnlySequence<byte> buffer, World world, out Action? releaseEmptyHost)
     {
+        releaseEmptyHost = null;
         if (buffer.IsEmpty) return null;
 
         var reader = new SequenceReader<byte>(buffer);
 
-        if (!reader.TryReadTo(out ReadOnlySpan<byte> componentsRaw, Dividor, advancePastDelimiter: true)
-            || !reader.TryReadTo(out ReadOnlySpan<byte> hostTypeRaw, Dividor, advancePastDelimiter: true)
+        if (!reader.TryReadTo(out ReadOnlySpan<byte> componentsRaw, s_delimiter, advancePastDelimiter: true)
+            || !reader.TryReadTo(out ReadOnlySpan<byte> hostTypeRaw, s_delimiter, advancePastDelimiter: true)
             || hostTypeRaw.IsEmpty) {
             throw new InvalidDataException("Incomplete world host header.");
         }
 
         var components = Encoding.Unicode.GetString(componentsRaw);
-        var entityTypeName = GenerateHListType(components);
+        var entityTypeName = BuildHListTypeName(components);
 
         var hostTypeName = hostTypeRaw.SequenceEqual(s_arrayHostAlias) ? ArrayHostAlias
             : hostTypeRaw.SequenceEqual(s_unmanagedArrayHostAlias) ? UnmanagedArrayHostAlias
@@ -100,14 +107,16 @@ public sealed class ReflectionHostHeaderSerializer : IHostHeaderSerializer
         }
 
         var acquire = s_hostAcquirers.GetValue(hostType, static type =>
-            s_acquireHostMethod.MakeGenericMethod(type).CreateDelegate<Func<World, IReactiveEntityHost>>());
+            s_acquireHostMethod.MakeGenericMethod(type).CreateDelegate<HostAcquirer>());
         IReactiveEntityHost host;
         try {
-            host = acquire(world);
+            host = acquire(world, out releaseEmptyHost);
         }
         catch (Exception exception) {
             // Preserve the reflection boundary for failures from the host acquisition itself.
-            throw new TargetInvocationException(exception);
+            var result = Outcome<Exception>.Failure(new TargetInvocationException(exception));
+            if (releaseEmptyHost != null) result = result.Attempt(releaseEmptyHost);
+            return result.ThrowFailure<IEntityHost>();
         }
         buffer = reader.UnreadSequence;
         return host;
@@ -117,13 +126,19 @@ public sealed class ReflectionHostHeaderSerializer : IHostHeaderSerializer
         typeof(ReflectionHostHeaderSerializer)
             .GetMethod("AcquireHost", BindingFlags.Static | BindingFlags.NonPublic)!;
 
-    private static IReactiveEntityHost AcquireHost<THost>(World world)
+    private static IReactiveEntityHost AcquireHost<THost>(World world, out Action? releaseEmptyHost)
         where THost : class, IReactiveEntityHost
-        => world.TryGetHost<THost>(out var host)
-            ? host : world.AddHost<THost>(static owner =>
-                Unsafe.As<THost>(Activator.CreateInstance(typeof(THost), owner))!);
+    {
+        releaseEmptyHost = null;
+        if (world.TryGetHost<THost>(out var existing)) return existing;
 
-    private static string GenerateHListType(ReadOnlySpan<char> components)
+        THost? created = null;
+        releaseEmptyHost = () => world.ReleaseEmptyHost(created);
+        return world.AddHost<THost>(owner =>
+            created = (THost)Activator.CreateInstance(typeof(THost), owner)!);
+    }
+
+    private static string BuildHListTypeName(ReadOnlySpan<char> components)
     {
         var builder = new StringBuilder();
 

@@ -45,7 +45,7 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
         {
             var map = ((DeserializerServiceProvider)reader.Options.ServiceProvider!).EntityMap;
             var id = reader.ReadValue<int>();
-            value = map.TryGetValue(new(id), out var entity) ? entity : default;
+            value = ResolveEntity(map, id).GetValueOrDefault();
         }
     }
 
@@ -59,10 +59,18 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
         {
             var map = ((DeserializerServiceProvider)reader.Options.ServiceProvider!).EntityMap;
             var id = reader.ReadValue<int>();
-            value = id != 0 && map.TryGetValue(new(id), out var entity)
-                ? entity
-                : null;
+            value = id == 0 ? null : ResolveEntity(map, id);
         }
+    }
+
+    private static Entity? ResolveEntity(Dictionary<EntityId, Entity> map, int value)
+    {
+        var id = new EntityId(value);
+        if (map.TryGetValue(id, out var entity)) return entity;
+        if (value != 0 && map is DeserializingEntityMap active) {
+            return active.Reserve(id);
+        }
+        return null;
     }
 
     static MemoryPackComponentSerializer()

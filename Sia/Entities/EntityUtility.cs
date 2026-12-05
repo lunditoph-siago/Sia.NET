@@ -10,10 +10,5 @@ public static class EntityUtility
         => EntityDescriptor<TEntity>.GetOffset<TComponent>();
 
     public static void CheckComponent<TComponent>(EntityDescriptor descriptor)
-    {
-        if (descriptor.GetOffset<TComponent>() == -1) {
-            throw new InvalidDataException(
-                "Entity does not contain required component " + typeof(TComponent));
-        }
-    }
+        => descriptor.GetOffset<TComponent>();
 }
