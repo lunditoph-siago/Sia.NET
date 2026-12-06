@@ -282,8 +282,10 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         where UEvent : TEvent
     {
         for (var i = 0; i < length; ++i) {
-            if (listeners[i] is { } listener && Unsafe.As<IEventListener<TTarget>>(listener).OnEvent(target, e)) {
-                RetireCurrentListener(listeners, ref i, ref length);
+            if (listeners[i] is { } listener && Unsafe.As<IEventListener<TTarget>>(listener).OnEvent(target, e)
+                && RetireCurrentListener(listeners, i, length)) {
+                length--;
+                i--;
             }
         }
     }
@@ -294,8 +296,10 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         where UEvent : TEvent
     {
         for (var i = 0; i < length; ++i) {
-            if (listeners[i] is { } listener && Unsafe.As<Listener<UEvent>>(listener)(target, e)) {
-                RetireCurrentListener(listeners, ref i, ref length);
+            if (listeners[i] is { } listener && Unsafe.As<Listener<UEvent>>(listener)(target, e)
+                && RetireCurrentListener(listeners, i, length)) {
+                length--;
+                i--;
             }
         }
     }
@@ -309,15 +313,14 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         return true;
     }
 
-    private void RetireCurrentListener(ListenerList listeners, ref int index, ref int length)
+    private bool RetireCurrentListener(ListenerList listeners, int index, int length)
     {
         if (_sendDepth != 1 || listeners.NeedsCompaction) {
             MarkListenerForRemoval(listeners, index);
-            return;
+            return false;
         }
-        length--;
-        RemoveListenerAt(listeners, index, length);
-        index--;
+        RemoveListenerAt(listeners, index, length - 1);
+        return true;
     }
 
     private void RemoveListenerAt(ListenerList listeners, int index, int lastIndex)
