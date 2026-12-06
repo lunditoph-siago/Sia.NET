@@ -8,11 +8,15 @@ public static class Planner
     public static ExecutionPlan Plan(IReadOnlyList<SystemChain.Entry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        if (entries is ImmutableList<SystemChain.Entry> immutableEntries
-            && !HasConstraints(immutableEntries)) {
+        var immutableEntries = entries as ImmutableList<SystemChain.Entry>;
+        if (immutableEntries is not null && !HasConstraints(immutableEntries)) {
             return new ExecutionPlan(immutableEntries.ToImmutableArray());
         }
-        var order = PlanOrder(entries);
+        var systems = new SystemChain.Entry?[entries.Count];
+        for (var i = 0; i < entries.Count; i++) {
+            systems[i] = entries[i];
+        }
+        var order = immutableEntries is null ? PlanOrder(systems) : TopologicalSort(systems);
         if (order.IsEmpty) {
             return new ExecutionPlan(ImmutableArray<SystemChain.Entry>.Empty);
         }
@@ -34,24 +38,23 @@ public static class Planner
     }
 
     internal static ImmutableArray<int> PlanOrder(
-        IReadOnlyList<SystemChain.Entry> entries)
-    {
-        ArgumentNullException.ThrowIfNull(entries);
-        var systems = new SystemChain.Entry?[entries.Count];
-        for (var i = 0; i < entries.Count; i++) {
-            systems[i] = entries[i];
-        }
-        return PlanOrder(systems);
-    }
-
-    internal static ImmutableArray<int> PlanOrder(
         IReadOnlyList<SystemChain.Entry?> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        if (!HasConstraints(entries)) {
-            return Enumerable.Range(0, entries.Count).ToImmutableArray();
+        for (var i = 0; i < entries.Count; i++) {
+            if (entries[i] is not { } entry) {
+                continue;
+            }
+            var descriptor = entry.Descriptor;
+            if (!descriptor.RunsBefore.IsEmpty || !descriptor.RunsAfter.IsEmpty) {
+                return TopologicalSort(entries);
+            }
         }
+        return Enumerable.Range(0, entries.Count).ToImmutableArray();
+    }
 
+    private static ImmutableArray<int> TopologicalSort(IReadOnlyList<SystemChain.Entry?> entries)
+    {
         var nodes = Enumerable.Range(0, entries.Count).ToArray();
         var result = DependencyGraph.Sort(nodes, CreateEdges(entries));
         if (result.HasCycle) {
@@ -59,20 +62,6 @@ public static class Planner
                 result.Cycle.Select(index => entries[index]!.Value.Id).ToArray());
         }
         return result.Order;
-    }
-
-    private static bool HasConstraints(IReadOnlyList<SystemChain.Entry?> entries)
-    {
-        for (var i = 0; i < entries.Count; i++) {
-            if (entries[i] is not { } entry) {
-                continue;
-            }
-            var descriptor = entry.Descriptor;
-            if (!descriptor.RunsBefore.IsEmpty || !descriptor.RunsAfter.IsEmpty) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static HashSet<DependencyEdge> CreateEdges(
@@ -112,19 +101,19 @@ public static class Planner
         Dictionary<TKey, int> index, TKey key, int entryIndex, ref List<List<int>>? duplicateGroups)
         where TKey : notnull
     {
-        ref var registration = ref CollectionsMarshal.GetValueRefOrAddDefault(index, key, out var exists);
+        ref var entryOrGroupIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(index, key, out var exists);
         if (!exists) {
-            registration = entryIndex;
+            entryOrGroupIndex = entryIndex;
         }
-        else if (registration >= 0) {
+        else if (entryOrGroupIndex >= 0) {
             // Nonnegative values are entry indices. Negative values encode a slot in duplicateGroups.
             var groups = duplicateGroups ??= [];
             var groupIndex = groups.Count;
-            groups.Add([registration, entryIndex]);
-            registration = ~groupIndex;
+            groups.Add([entryOrGroupIndex, entryIndex]);
+            entryOrGroupIndex = ~groupIndex;
         }
         else {
-            duplicateGroups![~registration].Add(entryIndex);
+            duplicateGroups![~entryOrGroupIndex].Add(entryIndex);
         }
     }
 
@@ -137,20 +126,20 @@ public static class Planner
         List<List<int>>? duplicateGroups,
         bool before)
     {
-        var registration = 0;
+        var entryOrGroupIndex = 0;
         var found = target.Kind switch {
-            SystemDependencyTargetKind.System => systemIndex.TryGetValue(target.System, out registration),
-            SystemDependencyTargetKind.Set => setIndex.TryGetValue(target.Set, out registration),
+            SystemDependencyTargetKind.System => systemIndex.TryGetValue(target.System, out entryOrGroupIndex),
+            SystemDependencyTargetKind.Set => setIndex.TryGetValue(target.Set, out entryOrGroupIndex),
             _ => false
         };
         if (!found) {
             return;
         }
-        if (registration >= 0) {
-            AddEdge(edges, nodeIndex, registration, before);
+        if (entryOrGroupIndex >= 0) {
+            AddEdge(edges, nodeIndex, entryOrGroupIndex, before);
             return;
         }
-        foreach (var targetIndex in CollectionsMarshal.AsSpan(duplicateGroups![~registration])) {
+        foreach (var targetIndex in CollectionsMarshal.AsSpan(duplicateGroups![~entryOrGroupIndex])) {
             AddEdge(edges, nodeIndex, targetIndex, before);
         }
     }

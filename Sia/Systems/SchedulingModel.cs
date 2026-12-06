@@ -45,16 +45,15 @@ public interface ISystemSet;
 
 public readonly struct SystemId : IEquatable<SystemId>
 {
-    private readonly Type? _type;
-    private readonly string? _name;
+    public string Name => _name ?? Type?.FullName ?? string.Empty;
+    public Type? Type { get; }
+    public bool IsType => Type is not null;
 
-    public string Name => _name ?? _type?.FullName ?? string.Empty;
-    public Type? Type => _type;
-    public bool IsType => _type is not null;
+    private readonly string? _name;
 
     private SystemId(Type? type, string? name)
     {
-        _type = type;
+        Type = type;
         _name = name;
     }
 
@@ -77,8 +76,8 @@ public readonly struct SystemId : IEquatable<SystemId>
 
     public bool Equals(SystemId other)
     {
-        if (_type is not null || other._type is not null) {
-            return ReferenceEquals(_type, other._type);
+        if (Type is not null || other.Type is not null) {
+            return ReferenceEquals(Type, other.Type);
         }
         return string.Equals(_name, other._name, StringComparison.Ordinal);
     }
@@ -87,7 +86,7 @@ public readonly struct SystemId : IEquatable<SystemId>
         => obj is SystemId other && Equals(other);
 
     public override int GetHashCode()
-        => _type?.GetHashCode()
+        => Type?.GetHashCode()
             ?? (_name is null ? 0 : StringComparer.Ordinal.GetHashCode(_name));
 
     public static bool operator ==(SystemId left, SystemId right)
@@ -96,7 +95,7 @@ public readonly struct SystemId : IEquatable<SystemId>
     public static bool operator !=(SystemId left, SystemId right)
         => !left.Equals(right);
 
-    public override string ToString() => _type?.FullName ?? _name ?? "<default>";
+    public override string ToString() => Type?.FullName ?? _name ?? "<default>";
 }
 
 public enum SystemDependencyTargetKind
@@ -209,13 +208,16 @@ public static class SystemDescriptorProvider
     private static readonly object ProviderGate = new();
 
     public static SystemDescriptor GetOrDefault(Type systemType)
+        => GetOrDefault(systemType, SystemId.ForType(systemType));
+
+    internal static SystemDescriptor GetOrDefault(Type systemType, SystemId fallbackId)
     {
         foreach (var provider in GetProviders(systemType.Assembly)) {
             if (provider.TryGet(systemType, out var descriptor)) {
                 return descriptor;
             }
         }
-        return SystemDescriptor.ForId(SystemId.ForType(systemType));
+        return SystemDescriptor.ForId(fallbackId);
     }
 
     private static ISystemDescriptorProvider[] GetProviders(Assembly assembly)
