@@ -58,10 +58,12 @@ public sealed class SubWorld : IDisposable
     {
         if (IsDisposed) { return; }
 
-        if (World.Actor is { IsCompleted: false } actor) {
-            if (!disposing) { return; }
-            actor.CompleteAndDispose(_actorDrainTimeout);
-            return;
+        if (World.Actor is { } actor) {
+            if (disposing) {
+                actor.CompleteAndDispose(_actorDrainTimeout);
+                return;
+            }
+            if (!actor.IsCompleted) return;
         }
 
         World.Dispose();

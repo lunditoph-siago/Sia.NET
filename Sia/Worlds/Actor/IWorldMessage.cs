@@ -3,6 +3,8 @@ namespace Sia;
 public interface IWorldMessage
 {
     void Execute(in WorldContext context);
+
+    void Reject(Exception error) { }
 }
 
 public interface IAsyncWorldMessage : IWorldMessage
@@ -37,11 +39,14 @@ public sealed class TickMessage(SystemStage stage) : IWorldMessage
     public SystemStage Stage { get; } = stage;
     public Task Completion => _completion.Task;
 
-    internal void Reject(Exception error) => _completion.TrySetException(error);
+    void IWorldMessage.Reject(Exception error) => _completion.TrySetException(error);
 
     public void Execute(in WorldContext context)
     {
         try {
+            if (!ReferenceEquals(Stage.World, context.World)) {
+                throw new ArgumentException("The stage was created for a different world.", nameof(context));
+            }
             Stage.Tick(context.Cancellation);
             _completion.TrySetResult();
         }
@@ -62,11 +67,14 @@ public sealed class SchedulerTickMessage(Scheduler scheduler, ScheduleLabel? lab
     public ScheduleLabel? Label { get; } = label;
     public Task Completion => _completion.Task;
 
-    internal void Reject(Exception error) => _completion.TrySetException(error);
+    void IWorldMessage.Reject(Exception error) => _completion.TrySetException(error);
 
     public void Execute(in WorldContext context)
     {
         try {
+            if (!ReferenceEquals(Scheduler.World, context.World)) {
+                throw new ArgumentException("The scheduler belongs to a different world.", nameof(context));
+            }
             if (Label is { } label) {
                 Scheduler.TickSchedule(label, context.Cancellation);
             }

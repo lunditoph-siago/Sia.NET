@@ -90,20 +90,24 @@ public sealed class ActorRuntime : IDisposable
         => _blocking.Post(() => {
             var previous = WorldActor.BlockingActor;
             WorldActor.BlockingActor = actor;
-            Exception? failure = null;
             try {
                 message.ExecuteBlocking(context);
             }
             catch (Exception error) {
-                failure = error;
+                actor.ResumeFromSuspension(error);
+                return;
             }
             finally {
                 WorldActor.BlockingActor = previous;
             }
-            actor.ResumeFromSuspension(failure);
+            actor.ResumeFromSuspension();
         });
 
 #if !BROWSER
+    internal bool WaitForActorCompletion(
+        WorldActor.BlockingExecution execution, WorldActor target, ManualResetEventSlim completion, int timeout, bool complete)
+        => _blocking.WaitForActorCompletion(execution, target, completion, timeout, complete);
+
     internal bool TryEnterWorkerWait()
     {
         lock (_gate) {
@@ -185,6 +189,10 @@ public sealed class ActorRuntime : IDisposable
     {
 #if !BROWSER
         private readonly BlockingQueue<Action> _work = new();
+        private readonly Lock _waitGate = new();
+        private readonly List<(WorldActor.BlockingExecution Execution, ManualResetEventSlim Interrupt)> _waits = [];
+        private readonly HashSet<WorldActor> _waitingActors = [];
+        private ManualResetEventSlim? _idleInterrupt;
         private readonly Task[] _workers;
 #endif
 
@@ -205,11 +213,71 @@ public sealed class ActorRuntime : IDisposable
 #if BROWSER
             _ = WorldActor.StartWorker(action, TaskCreationOptions.DenyChildAttach);
 #else
-            _work.Enqueue(action);
+            lock (_waitGate) {
+                _work.Enqueue(action);
+                InterruptWaitsIfSaturated();
+            }
 #endif
         }
 
 #if !BROWSER
+        private void InterruptWaitsIfSaturated(WorldActor? source = null)
+        {
+            if (_waits.Count < _workers.Length || !_work.TryPeek(out _)) return;
+            foreach (var wait in _waits) {
+                if (wait.Execution.IsActive) {
+                    source ??= wait.Execution.Actor;
+                    _waitingActors.Add(wait.Execution.Actor);
+                }
+            }
+            var saturated = _waitingActors.Count == _workers.Length;
+            _waitingActors.Clear();
+            if (!saturated) return;
+            foreach (var wait in _waits) {
+                if (ReferenceEquals(wait.Execution.Actor, source) && wait.Execution.IsActive) {
+                    wait.Interrupt.Set();
+                }
+            }
+        }
+
+        public bool WaitForActorCompletion(
+            WorldActor.BlockingExecution execution, WorldActor target, ManualResetEventSlim completion, int timeout, bool complete)
+        {
+            ManualResetEventSlim interrupt;
+            bool rejected;
+            lock (_waitGate) {
+                if (target.IsCompleted) return true;
+                interrupt = _idleInterrupt ?? new(false);
+                _idleInterrupt = null;
+                _waits.Add((execution, interrupt));
+                InterruptWaitsIfSaturated(execution.Actor);
+                rejected = interrupt.IsSet && execution.IsActive && !target.IsCompleted;
+            }
+            try {
+                if (rejected) {
+                    throw new InvalidOperationException("Waiting would leave no blocking worker to process queued messages.");
+                }
+                if (complete) target.Complete();
+                if (target.IsCompleted) return true;
+                var result = WaitHandle.WaitAny([completion.WaitHandle, interrupt.WaitHandle], timeout);
+                if (result == WaitHandle.WaitTimeout) return false;
+                if (result == 0 || target.IsCompleted) return true;
+                throw new InvalidOperationException("A blocking worker is needed to process queued messages.");
+            }
+            finally {
+                lock (_waitGate) {
+                    _waits.Remove((execution, interrupt));
+                    if (_idleInterrupt is null && !_work.IsCompleted) {
+                        if (interrupt.IsSet) interrupt.Reset();
+                        _idleInterrupt = interrupt;
+                    }
+                    else {
+                        interrupt.Dispose();
+                    }
+                }
+            }
+        }
+
         private void RunWorker()
         {
             while (_work.Dequeue(out var action)) {
@@ -217,7 +285,14 @@ public sealed class ActorRuntime : IDisposable
             }
         }
 
-        public void Complete() => _work.Complete();
+        public void Complete()
+        {
+            lock (_waitGate) {
+                _work.Complete();
+                _idleInterrupt?.Dispose();
+                _idleInterrupt = null;
+            }
+        }
 
         public void WaitForCompletion(TimeSpan timeout)
         {
