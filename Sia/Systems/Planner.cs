@@ -16,7 +16,7 @@ public static class Planner
         for (var i = 0; i < entries.Count; i++) {
             systems[i] = entries[i];
         }
-        var order = immutableEntries is null ? PlanOrder(systems) : PlanConstrainedOrder(systems);
+        var order = immutableEntries is null ? PlanOrder(systems) : TopologicalSort(systems);
         if (order.IsEmpty) {
             return new ExecutionPlan(ImmutableArray<SystemChain.Entry>.Empty);
         }
@@ -41,13 +41,19 @@ public static class Planner
         IReadOnlyList<SystemChain.Entry?> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        if (!HasConstraints(entries)) {
-            return Enumerable.Range(0, entries.Count).ToImmutableArray();
+        for (var i = 0; i < entries.Count; i++) {
+            if (entries[i] is not { } entry) {
+                continue;
+            }
+            var descriptor = entry.Descriptor;
+            if (!descriptor.RunsBefore.IsEmpty || !descriptor.RunsAfter.IsEmpty) {
+                return TopologicalSort(entries);
+            }
         }
-        return PlanConstrainedOrder(entries);
+        return Enumerable.Range(0, entries.Count).ToImmutableArray();
     }
 
-    private static ImmutableArray<int> PlanConstrainedOrder(IReadOnlyList<SystemChain.Entry?> entries)
+    private static ImmutableArray<int> TopologicalSort(IReadOnlyList<SystemChain.Entry?> entries)
     {
         var nodes = Enumerable.Range(0, entries.Count).ToArray();
         var result = DependencyGraph.Sort(nodes, CreateEdges(entries));
@@ -58,34 +64,20 @@ public static class Planner
         return result.Order;
     }
 
-    private static bool HasConstraints(IReadOnlyList<SystemChain.Entry?> entries)
-    {
-        for (var i = 0; i < entries.Count; i++) {
-            if (entries[i] is not { } entry) {
-                continue;
-            }
-            var descriptor = entry.Descriptor;
-            if (!descriptor.RunsBefore.IsEmpty || !descriptor.RunsAfter.IsEmpty) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static HashSet<DependencyEdge> CreateEdges(
         IReadOnlyList<SystemChain.Entry?> entries)
     {
         var systemIndex = new Dictionary<SystemId, int>(entries.Count);
         var setIndex = new Dictionary<SystemSetLabel, int>();
-        List<List<int>>? entryGroups = null;
+        List<List<int>>? duplicateGroups = null;
 
         for (var i = 0; i < entries.Count; i++) {
             if (entries[i] is not { } entry) {
                 continue;
             }
-            IndexEntry(systemIndex, entry.Id, i, ref entryGroups);
+            IndexEntry(systemIndex, entry.Id, i, ref duplicateGroups);
             foreach (var set in entry.Descriptor.MemberOf) {
-                IndexEntry(setIndex, set, i, ref entryGroups);
+                IndexEntry(setIndex, set, i, ref duplicateGroups);
             }
         }
 
@@ -95,10 +87,10 @@ public static class Planner
                 continue;
             }
             foreach (var target in entry.Descriptor.RunsBefore) {
-                AddTargetEdges(edges, i, target, systemIndex, setIndex, entryGroups, before: true);
+                AddTargetEdges(edges, i, target, systemIndex, setIndex, duplicateGroups, before: true);
             }
             foreach (var target in entry.Descriptor.RunsAfter) {
-                AddTargetEdges(edges, i, target, systemIndex, setIndex, entryGroups, before: false);
+                AddTargetEdges(edges, i, target, systemIndex, setIndex, duplicateGroups, before: false);
             }
         }
 
@@ -106,7 +98,7 @@ public static class Planner
     }
 
     private static void IndexEntry<TKey>(
-        Dictionary<TKey, int> index, TKey key, int entryIndex, ref List<List<int>>? entryGroups)
+        Dictionary<TKey, int> index, TKey key, int entryIndex, ref List<List<int>>? duplicateGroups)
         where TKey : notnull
     {
         ref var entryOrGroupIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(index, key, out var exists);
@@ -114,14 +106,14 @@ public static class Planner
             entryOrGroupIndex = entryIndex;
         }
         else if (entryOrGroupIndex >= 0) {
-            // Nonnegative values are entry indices. Negative values encode a slot in entryGroups.
-            var groups = entryGroups ??= [];
+            // Nonnegative values are entry indices. Negative values encode a slot in duplicateGroups.
+            var groups = duplicateGroups ??= [];
             var groupIndex = groups.Count;
             groups.Add([entryOrGroupIndex, entryIndex]);
             entryOrGroupIndex = ~groupIndex;
         }
         else {
-            entryGroups![~entryOrGroupIndex].Add(entryIndex);
+            duplicateGroups![~entryOrGroupIndex].Add(entryIndex);
         }
     }
 
@@ -131,7 +123,7 @@ public static class Planner
         SystemDependencyTarget target,
         Dictionary<SystemId, int> systemIndex,
         Dictionary<SystemSetLabel, int> setIndex,
-        List<List<int>>? entryGroups,
+        List<List<int>>? duplicateGroups,
         bool before)
     {
         var entryOrGroupIndex = 0;
@@ -147,7 +139,7 @@ public static class Planner
             AddEdge(edges, nodeIndex, entryOrGroupIndex, before);
             return;
         }
-        foreach (var targetIndex in CollectionsMarshal.AsSpan(entryGroups![~entryOrGroupIndex])) {
+        foreach (var targetIndex in CollectionsMarshal.AsSpan(duplicateGroups![~entryOrGroupIndex])) {
             AddEdge(edges, nodeIndex, targetIndex, before);
         }
     }

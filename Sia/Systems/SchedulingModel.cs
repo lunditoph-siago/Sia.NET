@@ -67,7 +67,6 @@ public readonly struct SystemId : IEquatable<SystemId>
     public static SystemId Func(string name)
         => new(null, name);
 
-    /// <summary>Uses the declaring type and method name as a logical ID shared by overloads.</summary>
     public static SystemId ForDelegate(Delegate handler)
     {
         var method = handler.Method;

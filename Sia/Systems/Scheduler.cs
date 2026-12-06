@@ -117,15 +117,13 @@ public sealed class Scheduler : IAddon, IDisposable
 
     void IAddon.OnInitialize(World world)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (Interlocked.CompareExchange(ref _world, world, null!) is not null) {
-            throw new InvalidOperationException("The scheduler is already attached to a world.");
+        if (IsDisposed || Interlocked.CompareExchange(ref _world, world, null!) is not null) {
+            throw new InvalidOperationException("The scheduler has already been attached or disposed.");
         }
     }
 
     void IAddon.OnUninitialize(World world) => Dispose();
 
-    /// <summary>Sets the definition for a label. Replacing a definition invalidates the built stages.</summary>
     public Scheduler AddSchedule(Schedule schedule)
     {
         ArgumentNullException.ThrowIfNull(schedule);
@@ -248,7 +246,6 @@ public sealed class Scheduler : IAddon, IDisposable
     private void Build()
     {
         var sorted = TopologicalSort(_registrationOrder);
-        // Initializers may register new labels for the next automatic tick.
         _planValid = true;
         try {
             foreach (var slot in sorted) {
@@ -555,7 +552,6 @@ public sealed class Scheduler : IAddon, IDisposable
     {
         List<SystemStage>? stagesToDispose = null;
 
-        // Uninitialize callbacks can register new slots while releasing a stage.
         foreach (var slot in _registrationOrder) {
             if (slot.Stage is { } stage) {
                 (stagesToDispose ??= []).Add(stage);
