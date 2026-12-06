@@ -45,7 +45,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
         };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetCommandPriority<UEvent>(in UEvent e)
+    private static int GetEventPriority<UEvent>(in UEvent e)
         where UEvent : IEvent
         => e is ISortableEvent sortable ? sortable.Priority : 0;
 
@@ -74,7 +74,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
         }
         else {
             var receivingEvents = _swapTag == 0 ? _events1 : _events2;
-            receivingEvents.Add(new(receivingEvents.Count, GetCommandPriority(e), sender));
+            receivingEvents.Add(new(receivingEvents.Count, GetEventPriority(e), sender));
         }
     }
 
@@ -100,7 +100,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
 
             if (!e.ShouldDefer(sender.Target)) {
                 relayingEvents.Add(
-                    new(relayingEvents.Count, GetCommandPriority(e), sender));
+                    new(relayingEvents.Count, GetEventPriority(e), sender));
                 _deferredEvents.Remove(deferredEventNode);
             }
 
@@ -115,7 +115,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
                 }
                 else {
                     relayingEvents.Add(
-                        new(relayingEvents.Count, GetCommandPriority(e), sender));
+                        new(relayingEvents.Count, GetEventPriority(e), sender));
                 }
             }
             deferrableEventsToAdd.Clear();
