@@ -209,13 +209,16 @@ public static class SystemDescriptorProvider
     private static readonly object ProviderGate = new();
 
     public static SystemDescriptor GetOrDefault(Type systemType)
+        => GetOrDefault(systemType, SystemId.ForType(systemType));
+
+    internal static SystemDescriptor GetOrDefault(Type systemType, SystemId fallbackId)
     {
         foreach (var provider in GetProviders(systemType.Assembly)) {
             if (provider.TryGet(systemType, out var descriptor)) {
                 return descriptor;
             }
         }
-        return SystemDescriptor.ForId(SystemId.ForType(systemType));
+        return SystemDescriptor.ForId(fallbackId);
     }
 
     private static ISystemDescriptorProvider[] GetProviders(Assembly assembly)

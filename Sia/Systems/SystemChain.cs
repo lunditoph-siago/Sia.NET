@@ -38,7 +38,10 @@ public sealed record SystemChain
 
     public SystemChain Add<TSystem>()
         where TSystem : ISystem, new()
-        => Add(SystemId.For<TSystem>(), static () => new TSystem());
+        => Add(
+            SystemId.For<TSystem>(),
+            static () => new TSystem(),
+            SystemDescriptorProvider.GetOrDefault(typeof(TSystem)));
 
     public SystemChain Add<TSystem>(Func<TSystem> creator)
         where TSystem : ISystem
@@ -46,7 +49,7 @@ public sealed record SystemChain
 
     public SystemChain Add<TSystem>(SystemId id, Func<TSystem> creator)
         where TSystem : ISystem
-        => Add(id, () => creator(), SystemDescriptorProvider.GetOrDefault(typeof(TSystem)));
+        => Add(id, () => creator(), SystemDescriptorProvider.GetOrDefault(typeof(TSystem), id));
 
     public SystemChain Add(SystemId id, Func<ISystem> creator)
         => Add(id, creator, SystemDescriptor.ForId(id));
