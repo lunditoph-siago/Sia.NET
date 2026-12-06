@@ -15,20 +15,20 @@ public abstract class EventSystemBase(SystemChain? children = null)
     private class EventCache<TEvent> : IEventCache
         where TEvent : IEvent
     {
-        public readonly List<TEvent> Events = [];
+        public readonly List<TEvent> List = [];
 
         public void Handle(EventSystemBase system, int index, Entity entity)
         {
-            ref var e = ref Events.AsSpan()[index];
+            ref var evt = ref List.AsSpan()[index];
             try {
-                system.HandleEvent(entity, e);
+                system.HandleEvent(entity, evt);
             }
             catch (Exception exception) {
-                system.HandleException(entity, e, exception);
+                system.HandleException(entity, evt, exception);
             }
         }
 
-        public void Clear() => Events.Clear();
+        public void Clear() => List.Clear();
     }
 
     private readonly struct EventRecorder(EventSystemBase sys)
@@ -94,8 +94,8 @@ public abstract class EventSystemBase(SystemChain? children = null)
                 _eventCachesBack.Add(eventType, rawCache);
             }
             var eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
-            var eventIndex = eventCache.Events.Count;
-            eventCache.Events.Add(e);
+            var eventIndex = eventCache.List.Count;
+            eventCache.List.Add(e);
             _eventsBack.Add((entity, eventCache, eventIndex));
             return false;
         }
@@ -154,11 +154,11 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
     private class EventCache<TEvent> : IEventCache
         where TEvent : IEvent
     {
-        public readonly List<(TSnapshot Snapshot, TEvent Event)> Events = [];
+        public readonly List<(TSnapshot Snapshot, TEvent Event)> List = [];
 
         public void Handle(SnapshotEventSystemBase<TSnapshot> system, int index, Entity entity)
         {
-            ref var entry = ref Events.AsSpan()[index];
+            ref var entry = ref List.AsSpan()[index];
             try {
                 system.HandleEvent(entity, entry.Snapshot, entry.Event);
             }
@@ -167,7 +167,7 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
             }
         }
 
-        public void Clear() => Events.Clear();
+        public void Clear() => List.Clear();
     }
 
     protected event Action? OnUninitialize;
@@ -236,9 +236,9 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
             if (version != _subscriptionVersion) {
                 return false;
             }
-            var hadSnapshot = _snapshots.TryGetValue(entity.Id, out var previous);
+            var hadSnapshot = _snapshots.TryGetValue(entity.Id, out var lastSnapshot);
             _snapshots[entity.Id] = snapshot;
-            EnqueueEvent(entity, hadSnapshot ? previous! : snapshot, e);
+            EnqueueEvent(entity, hadSnapshot ? lastSnapshot! : snapshot, e);
             return false;
         }
     }
@@ -281,8 +281,8 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
             _eventCachesBack.Add(eventType, rawCache);
         }
         var eventCache = Unsafe.As<EventCache<TEvent>>(rawCache);
-        var eventIndex = eventCache.Events.Count;
-        eventCache.Events.Add((snapshot, e));
+        var eventIndex = eventCache.List.Count;
+        eventCache.List.Add((snapshot, e));
         _eventsBack.Add((entity, eventCache, eventIndex));
     }
 
