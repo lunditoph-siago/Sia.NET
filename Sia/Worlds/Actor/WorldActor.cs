@@ -56,20 +56,20 @@ public sealed class WorldActor : IDisposable
     private static readonly AsyncLocal<AsyncExecution?> s_asyncExecution = new();
 
 #if !BROWSER
-    internal readonly struct BlockingWorker
+    internal readonly struct BlockingExecution
     {
         public WorldActor Actor { get; }
-        public bool IsActive => _execution?.IsActive != false;
+        public bool IsActive => _asyncExecution?.IsActive != false;
 
-        private readonly AsyncExecution? _execution;
+        private readonly AsyncExecution? _asyncExecution;
 
-        private BlockingWorker(WorldActor actor, AsyncExecution? execution)
+        private BlockingExecution(WorldActor actor, AsyncExecution? asyncExecution)
         {
             Actor = actor;
-            _execution = execution;
+            _asyncExecution = asyncExecution;
         }
 
-        public static BlockingWorker? Find(ActorRuntime runtime)
+        public static BlockingExecution? FindCurrent(ActorRuntime runtime)
         {
             if (BlockingActor is { } actor && ReferenceEquals(actor._runtime, runtime)) return new(actor, null);
             for (var execution = s_asyncExecution.Value; execution is not null; execution = execution.Previous) {
@@ -477,8 +477,9 @@ public sealed class WorldActor : IDisposable
         }
 
 #if !BROWSER
-        if (canBlock && !IsCompleted && _runtime is { } blockingRuntime && BlockingWorker.Find(blockingRuntime) is { } worker) {
-            return blockingRuntime.WaitForCompletionFromBlockingWorker(worker, this, _completion.WaitHandle, timeout, complete);
+        if (canBlock && !IsCompleted && _runtime is { } blockingRuntime
+            && BlockingExecution.FindCurrent(blockingRuntime) is { } execution) {
+            return blockingRuntime.WaitForActorCompletion(execution, this, _completion, timeout, complete);
         }
         var runtime = holdsRuntimeWorker && canBlock && !IsCompleted ? _runtime : null;
         if (runtime is not null && !runtime.TryEnterWorkerWait()) {
