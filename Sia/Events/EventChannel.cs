@@ -38,11 +38,11 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
     private int _swapTag;
     private readonly object _relayLock = new();
 
-    private static int CompareByPriorityThenIndex(EventEntry first, EventEntry second)
-    {
-        var priority = first.Priority.CompareTo(second.Priority);
-        return priority == 0 ? first.Index.CompareTo(second.Index) : priority;
-    }
+    private static readonly Comparison<EventEntry> CompareEntries
+        = static (first, second) => {
+            var priority = first.Priority.CompareTo(second.Priority);
+            return priority == 0 ? first.Index.CompareTo(second.Index) : priority;
+        };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetEventPriority<UEvent>(in UEvent e)
@@ -126,8 +126,9 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
             for (var i = 1; i < span.Length; i++) {
                 ref readonly var previous = ref span[i - 1];
                 ref readonly var current = ref span[i];
-                if (CompareByPriorityThenIndex(previous, current) >= 0) {
-                    relayingEvents.Sort(CompareByPriorityThenIndex);
+                if (previous.Priority > current.Priority
+                    || (previous.Priority == current.Priority && previous.Index >= current.Index)) {
+                    relayingEvents.Sort(CompareEntries);
                     break;
                 }
             }
