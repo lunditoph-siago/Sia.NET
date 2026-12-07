@@ -93,9 +93,6 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         public void ClearCollected()
         {
             Version++;
-            foreach (var entity in _entities) {
-                _collectedSlots.Remove(entity.Id);
-            }
             _entities.Clear();
         }
 
@@ -112,6 +109,9 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 Host.OnEntityReleased -= OnEntityReleased;
             }
             finally {
+                foreach (var entity in _entities) {
+                    _collectedSlots.Remove(entity.Id);
+                }
                 ClearCollected();
             }
         }
@@ -326,17 +326,12 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
         public void EndExecution()
         {
-            List<Exception>? errors = null;
-            var hosts = _hosts;
-            for (var i = 0; i < hosts.Count; i++) {
-                try {
-                    hosts[i].ClearCollected();
-                }
-                catch (Exception error) {
-                    (errors ??= []).Add(error);
-                }
+            _collectedSlots.Clear();
+            foreach (var host in _hosts) {
+                host.ClearCollected();
             }
             Executing = false;
+            List<Exception>? errors = null;
             var deferredOps = _deferredOps;
             for (var i = 0; i < deferredOps.Count; i++) {
                 var op = deferredOps[i];
