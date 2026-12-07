@@ -181,6 +181,7 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
     private List<(Entity, IEventCache, int)> _eventsBack = [];
 
     private readonly Dictionary<EntityId, TSnapshot> _snapshots = [];
+    private readonly List<EntityId?> _pendingSnapshots = [];
 
     public override void Initialize(World world)
         => World = world;
@@ -231,13 +232,27 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
             if (version != _subscriptionVersion) {
                 return false;
             }
-            var snapshot = Snapshot(entity, e);
+            var id = entity.Id;
+            var hadSnapshot = _snapshots.TryGetValue(id, out var lastSnapshot);
+            var index = _pendingSnapshots.Count;
+            _pendingSnapshots.Add(id);
+            TSnapshot snapshot;
+            bool current;
+            try {
+                snapshot = Snapshot(entity, e);
+                current = _pendingSnapshots[index].HasValue;
+            }
+            finally {
+                _pendingSnapshots.RemoveAt(index);
+            }
             // Snapshot may dispose the stage and remount this system.
             if (version != _subscriptionVersion) {
                 return false;
             }
-            var hadSnapshot = _snapshots.TryGetValue(entity.Id, out var lastSnapshot);
-            _snapshots[entity.Id] = snapshot;
+            if (current) {
+                _snapshots[id] = snapshot;
+                InvalidatePendingSnapshots(id);
+            }
             EnqueueEvent(entity, hadSnapshot ? lastSnapshot! : snapshot, e);
             return false;
         }
@@ -265,10 +280,23 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
 
         bool EventListener(Entity entity, in TEvent e)
         {
-            if (version == _subscriptionVersion && _snapshots.Remove(entity.Id, out var snapshot)) {
+            if (version != _subscriptionVersion) {
+                return false;
+            }
+            InvalidatePendingSnapshots(entity.Id);
+            if (_snapshots.Remove(entity.Id, out var snapshot)) {
                 EnqueueEvent(entity, snapshot, e);
             }
             return false;
+        }
+    }
+
+    private void InvalidatePendingSnapshots(EntityId id)
+    {
+        for (var i = 0; i < _pendingSnapshots.Count; i++) {
+            if (_pendingSnapshots[i] == id) {
+                _pendingSnapshots[i] = null;
+            }
         }
     }
 
@@ -336,7 +364,18 @@ public abstract class TemplateEventSystemBase<TComponent, TTemplate, TSnapshot>(
     : ComponentEventSystemBase<TSnapshot>(children)
     where TComponent : IGeneratedByTemplate<TComponent, TTemplate>
 {
-    private protected override void RecordComponentEvents() => RecordFor<TComponent>();
+    private protected override void RecordComponentEvents()
+    {
+        if (typeof(TSnapshot) != typeof(TComponent)) {
+            var inherited = base.Snapshot<WorldEvents.Add<TComponent>>;
+            var current = Snapshot<WorldEvents.Add<TComponent>>;
+            if (current == inherited) {
+                base.RecordComponentEvents();
+                return;
+            }
+        }
+        RecordFor<TComponent>();
+    }
 
     private readonly struct CommandRecorder(
         TemplateEventSystemBase<TComponent, TTemplate, TSnapshot> sys)

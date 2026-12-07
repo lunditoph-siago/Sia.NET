@@ -34,7 +34,6 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
         private readonly List<Entity> _entities = [];
         private readonly Dictionary<EntityId, CollectedSlot> _collectedSlots;
-        private int _checkedHostVersion;
         private bool _disposed;
 
         public CollectedEntityHost(IReactiveEntityHost host, Dictionary<EntityId, CollectedSlot> collectedSlots)
@@ -78,10 +77,6 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
         public void RefreshOwnership(Dictionary<IEntityHost, HostEntry> hosts)
         {
-            if (_checkedHostVersion == Host.Version) {
-                return;
-            }
-            _checkedHostVersion = Host.Version;
             for (var index = _entities.Count - 1; index >= 0; index--) {
                 var entity = _entities[index];
                 var currentHost = entity.Host;
@@ -113,15 +108,27 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 return;
             }
             _disposed = true;
-            Host.OnEntityReleased -= OnEntityReleased;
-            ClearCollected();
+            try {
+                Host.OnEntityReleased -= OnEntityReleased;
+            }
+            finally {
+                ClearCollected();
+            }
         }
 
         public Entity Create() => Host.Create();
         public void Release(Entity entity) => Host.Release(entity);
 
-        public Entity GetEntity(int slot)
-            => Host.GetEntity(_entities[slot].Slot);
+        public Entity GetEntity(int slot) => _entities[slot];
+
+        private int GetHostSlot(int slot)
+        {
+            var state = _entities[slot].GetState();
+            if (!ReferenceEquals(state.Host, Host)) {
+                throw new InvalidOperationException("Entity belongs to another host.");
+            }
+            return state.Slot;
+        }
 
         public void MoveOut(Entity entity, IEntityHost destination)
             => Host.MoveOut(entity, destination);
@@ -144,14 +151,14 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             => Host.RemoveMany<TList>(entity);
 
         public ref byte GetByteRef(int slot)
-            => ref Host.GetByteRef(_entities[slot].Slot);
+            => ref Host.GetByteRef(GetHostSlot(slot));
 
         public void GetHList<THandler>(int slot, in THandler handler)
             where THandler : IRefGenericHandler<IHList>
-            => Host.GetHList(_entities[slot].Slot, handler);
+            => Host.GetHList(GetHostSlot(slot), handler);
 
         public object Box(int slot)
-            => Host.Box(_entities[slot].Slot);
+            => Host.Box(GetHostSlot(slot));
 
         public IEntityHost<UEntity> GetSiblingHost<UEntity>()
             where UEntity : struct, IHList
@@ -205,6 +212,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         private readonly Dictionary<IEntityHost, HostEntry> _hostMap = [];
         private readonly Dictionary<EntityId, CollectedSlot> _collectedSlots = [];
         private readonly List<DeferredOp> _deferredOps = [];
+        private HashSet<EntityId>? _pendingCollections;
         private readonly List<Action> _unlisteners = [];
 
         private readonly IReactiveEntityQuery _query;
@@ -287,10 +295,13 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             where TEvent : IEvent
         {
             if (Executing) {
-                _deferredOps.Add(new(target, Collect: false));
-                return false;
+                if (_pendingCollections?.Remove(target.Id) == true) {
+                    _deferredOps.Add(new(target, Collect: false));
+                }
             }
-            RemoveCollected(target.Id);
+            else {
+                RemoveCollected(target.Id);
+            }
             return false;
         }
 
@@ -303,10 +314,13 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
         public bool TryBeginExecution()
         {
+            if (_collectedSlots.Count == 0) {
+                return false;
+            }
             foreach (var host in _hosts) {
                 host.RefreshOwnership(_hostMap);
             }
-            Executing = Count != 0;
+            Executing = _collectedSlots.Count != 0;
             return Executing;
         }
 
@@ -341,6 +355,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 }
             }
             deferredOps.Clear();
+            _pendingCollections?.Clear();
             if (errors != null) {
                 ThrowCollected(errors);
             }
@@ -358,6 +373,9 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         private void Collect(CollectedEntityHost host, Entity entity)
         {
             if (Executing) {
+                if (_filterTypes.Count != 0) {
+                    (_pendingCollections ??= []).Add(entity.Id);
+                }
                 _deferredOps.Add(new(entity, Collect: true));
             }
             else {
@@ -409,7 +427,13 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             }
             Version++;
             _hosts.Remove(entry.CollectedHost);
-            DetachHost(entry);
+            var result = Outcome<Exception>.Success;
+            if (!Executing) {
+                result = result.Attempt(
+                    (Host: entry.CollectedHost, Hosts: _hostMap),
+                    static (in state) => state.Host.RefreshOwnership(state.Hosts));
+            }
+            result.Attempt(entry, DetachHost).ThrowIfFailed();
         }
 
         public void Dispose()
@@ -431,6 +455,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             _hostMap.Clear();
             _hosts.Clear();
             _deferredOps.Clear();
+            _pendingCollections?.Clear();
             result.ThrowIfFailed();
         }
 
