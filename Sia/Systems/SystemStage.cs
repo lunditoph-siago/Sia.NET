@@ -90,8 +90,13 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             }
         }
 
-        public void ClearCollected()
+        public void ClearCollected(bool removeSlots)
         {
+            if (removeSlots) {
+                foreach (var entity in _entities) {
+                    _collectedSlots.Remove(entity.Id);
+                }
+            }
             Version++;
             _entities.Clear();
         }
@@ -109,10 +114,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 Host.OnEntityReleased -= OnEntityReleased;
             }
             finally {
-                foreach (var entity in _entities) {
-                    _collectedSlots.Remove(entity.Id);
-                }
-                ClearCollected();
+                ClearCollected(removeSlots: true);
             }
         }
 
@@ -326,9 +328,12 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
         public void EndExecution()
         {
-            _collectedSlots.Clear();
+            var sparse = _collectedSlots.Count < _collectedSlots.Capacity / 16;
+            if (!sparse) {
+                _collectedSlots.Clear();
+            }
             foreach (var host in _hosts) {
-                host.ClearCollected();
+                host.ClearCollected(removeSlots: sparse);
             }
             Executing = false;
             List<Exception>? errors = null;
