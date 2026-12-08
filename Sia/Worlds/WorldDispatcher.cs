@@ -110,29 +110,70 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         }
     }
 
-    internal void DetachHostListeners(IEntityHost host)
+    internal void DetachHostListeners<TEntity, TInnerHost>(WorldEntityHost<TEntity, TInnerHost> host, out HashSet<Entity>? candidates)
+        where TEntity : struct, IHList
+        where TInnerHost : IEntityHost<TEntity>, new()
     {
+        candidates = null;
         var targets = TargetListeners;
         if (targets is null && _eventSinks is null) return;
-        if (host is IWorldBatchHost { IsExactArrayHost: true }) {
+        var storage = host.InnerHost.GetType();
+        if (storage == typeof(ArrayEntityHost<TEntity>) || storage == typeof(UnmanagedArrayEntityHost<TEntity>)) {
             var count = host.Count;
-            if (count == 0 || count <= targets?.Count) {
-                for (var i = 0; i < count; i++) DetachEntityListeners(host.GetEntity(i));
-                return;
+            if (targets != null && _eventSinks is null && targets.Count < count) {
+                foreach (EntityListeners listeners in targets) {
+                    var entity = listeners.Target;
+                    if (ReferenceEquals(entity.Host, host) && entity.Slot >= 0) DetachEntityListeners(entity);
+                }
             }
+            else {
+                for (var i = 0; i < count; i++) DetachEntityListeners(host.GetEntity(i));
+            }
+            return;
         }
         if (targets != null) {
             foreach (EntityListeners listeners in targets) {
                 var entity = listeners.Target;
-                if (ReferenceEquals(entity.Host, host)) DetachEntityListeners(entity);
+                if (ReferenceEquals(entity.Host, host)) (candidates ??= []).Add(entity);
             }
         }
         if (_eventSinks is { } sinks) {
             foreach (var (state, token) in sinks) {
                 if (ReferenceEquals(state.Host, host) && state.Token == token.Value) {
-                    state.EventSink = null;
-                    sinks.Remove(state);
+                    (candidates ??= []).Add(new(state));
                 }
+            }
+        }
+        if (candidates is null) return;
+        var result = Outcome<Exception>.Success;
+        foreach (var entity in candidates) {
+            result = result.Attempt((dispatcher: this, host, entity), static (in item) =>
+                item.dispatcher.DetachEntityListeners(item.host, item.entity));
+        }
+        result.ThrowIfFailed();
+        candidates = null;
+    }
+
+    private void DetachEntityListeners(IEntityHost host, Entity entity)
+    {
+        for (var attempt = 0; ReferenceEquals(entity.Host, host); attempt++) {
+            var slot = entity.Slot;
+            if (slot < 0) return;
+            var version = host.Version;
+            Entity current;
+            try {
+                current = host.GetEntity(slot);
+            }
+            catch (Exception error) when (error is ArgumentOutOfRangeException or IndexOutOfRangeException or KeyNotFoundException) {
+                current = default;
+            }
+            if (!ReferenceEquals(entity.Host, host)) return;
+            if (host.Version == version && entity.Slot == slot) {
+                if (current == entity) DetachEntityListeners(entity);
+                return;
+            }
+            if (attempt != 0) {
+                throw new InvalidOperationException("The host changed while detaching entity listeners.");
             }
         }
     }

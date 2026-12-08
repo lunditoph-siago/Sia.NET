@@ -123,10 +123,22 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             throw new InvalidOperationException("Cannot remove a host during entity callbacks or event dispatch.");
         }
         IsDisposed = true;
-        var result = Outcome<Exception>.Success
-            .Attempt(this, static (in host) => host.World.Dispatcher.DetachHostListeners(host))
+        HashSet<Entity>? candidates = null;
+        var result = Outcome<Exception>.Success;
+        try {
+            World.Dispatcher.DetachHostListeners(this, out candidates);
+        }
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
+        }
+        result = result
             .Attempt(this, static (in host) => host.World.Count -= host.InnerHost.Count)
             .Attempt(InnerHost, static (in host) => host.Dispose());
+        if (candidates != null) {
+            foreach (var entity in candidates) {
+                if (!entity.IsValid) World.Dispatcher.DetachEntityListeners(entity);
+            }
+        }
         foreach (var observer in Delegate.EnumerateInvocationList(OnDisposed)) {
             result = result.Attempt((observer, host: this), static (in item) => item.observer(item.host));
         }
