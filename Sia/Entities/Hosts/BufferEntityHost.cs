@@ -114,6 +114,13 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         return AddRow(value);
     }
 
+    internal void CreateReserved(Entity entity)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var slot = ReserveRow();
+        AddRowWithinCapacity(entity, default, slot);
+    }
+
     public virtual void Release(Entity entity)
     {
         var state = GetEntityState(entity, out _);
