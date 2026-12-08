@@ -23,16 +23,38 @@ internal sealed class EntityState
 
     public bool IsTransitioning => Releasing || NotifyingMigration;
 
-    public MoveStatus BeginMoveIn()
+    public MoveStatus BeginMove()
     {
         var previous = Move;
         Move = MoveStatus.Pending;
         return previous;
     }
 
-    public void EndMoveIn(MoveStatus previous)
+    public void EndMove(Entity entity, MoveStatus previous)
     {
-        if (Move == MoveStatus.Pending) Move = previous;
+        if (Move == MoveStatus.Pending && entity.References(this)) Move = previous;
+    }
+
+    public void EnsureMovePending(Entity entity)
+    {
+        if (Move != MoveStatus.Pending || !entity.References(this)) {
+            throw new InvalidOperationException("The entity changed during migration.");
+        }
+    }
+
+    public void ValidateDestination(Entity entity, IEntityHost destination, World? world)
+    {
+        var previous = BeginMove();
+        try {
+            if (!ReferenceEquals(destination.World, world)) {
+                throw new InvalidOperationException("Migration destination belongs to another world.");
+            }
+            ObjectDisposedException.ThrowIf(destination.IsClosed, destination);
+            EnsureMovePending(entity);
+        }
+        finally {
+            EndMove(entity, previous);
+        }
     }
 }
 

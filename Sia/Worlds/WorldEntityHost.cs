@@ -16,7 +16,7 @@ internal interface IWorldBatchHost
 }
 
 public sealed class WorldEntityHost<TEntity, TInnerHost>
-    : IEntityHost<TEntity>, IReactiveEntityHost, IWorldBatchHost
+    : IEntityHost<TEntity>, IReactiveEntityHost, IWorldBatchHost, IEntityHost.IMembership
     where TEntity : struct, IHList
     where TInnerHost : IEntityHost<TEntity>, new()
 {
@@ -52,6 +52,8 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     bool IWorldBatchHost.IsExactArrayHost => typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
         && InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>);
     bool IWorldBatchHost.HasMigrationObservers => HasMigrationObservers;
+
+    bool IEntityHost.IMembership.Contains(Entity entity) => InnerHost.ContainsEntity(entity);
 
     public World World { get; }
     public TInnerHost InnerHost { get; }
@@ -452,17 +454,46 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     private void MoveInCore(Entity entity, TEntity data, IEntityHost source)
     {
         World.EnsureOwnerThread();
-        ObjectDisposedException.ThrowIf(IsClosed, this);
         var state = entity.GetCurrentState();
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
-        if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
-            throw new InvalidOperationException("Migration source does not own the entity or belongs to another world.");
+        var previous = state.BeginMove();
+        try {
+            ObjectDisposedException.ThrowIf(IsClosed, this);
+            if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
+                throw new InvalidOperationException("Migration source does not own the entity or belongs to another world.");
+            }
+            state.EnsureMovePending(entity);
+            InnerHost.MoveIn(entity, data, source);
+            var owner = entity.Host;
+            var adopted = state.Move != EntityState.MoveStatus.MovedOut
+                && (ReferenceEquals(owner, InnerHost) || ReferenceEquals(owner, this));
+            if (!adopted && !CanCompleteMoveIn(entity, state, source)) {
+                throw new InvalidOperationException("The entity changed during migration.");
+            }
+            ObjectDisposedException.ThrowIf(IsDisposed || World.IsClosingHost(this), this);
+            state.Host = this;
+            if (source is IReactiveEntityHost reactive) NotifyMigration(entity, state, reactive, incoming: true);
         }
-        InnerHost.MoveIn(entity, data, source);
-        state.Host = this;
-        if (source is IReactiveEntityHost reactive) NotifyMigration(entity, state, reactive, incoming: true);
+        catch {
+            state.EndMove(entity, previous);
+            throw;
+        }
+    }
+
+    private bool CanCompleteMoveIn(Entity entity, EntityState state, IEntityHost source)
+    {
+        var owner = entity.Host;
+        if (owner == null) return false;
+        if (state.Move == EntityState.MoveStatus.Pending && ReferenceEquals(owner, source)) return true;
+        var previous = state.BeginMove();
+        try {
+            return InnerHost.ContainsEntity(entity) && state.Move == EntityState.MoveStatus.Pending;
+        }
+        finally {
+            state.EndMove(entity, previous);
+        }
     }
 
     public void MoveOut(Entity entity, IEntityHost destination)
@@ -472,11 +503,10 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
-        if (!ReferenceEquals(destination.World, World)) {
-            throw new InvalidOperationException("Migration destination belongs to another world.");
+        state.ValidateDestination(entity, destination, World);
+        if (destination is IReactiveEntityHost reactive && NotifyMigration(entity, state, reactive, incoming: false)) {
+            state.ValidateDestination(entity, destination, World);
         }
-        ObjectDisposedException.ThrowIf(destination.IsClosed, destination);
-        if (destination is IReactiveEntityHost reactive) NotifyMigration(entity, state, reactive, incoming: false);
         InnerHost.MoveOut(entity, destination);
     }
 

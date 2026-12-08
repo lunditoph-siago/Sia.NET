@@ -13,7 +13,7 @@ public static class BufferEntityHost<TEntity>
 }
 
 public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
-    : IEntityHost<TEntity>
+    : IEntityHost<TEntity>, IEntityHost.IMembership
     where TEntity : struct, IHList
     where TBuffer : IBuffer<TEntity>
 {
@@ -71,6 +71,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     private bool _ownsEntityStates = true;
     private bool _disposed;
     private bool _growingRows;
+    private bool? _useSlotLookup;
 
     public bool IsClosed => _disposed;
 
@@ -129,16 +130,31 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     public Entity GetEntity(int slot)
         => _entities[slot];
 
+    bool IEntityHost.IMembership.Contains(Entity entity)
+    {
+        if (!(_useSlotLookup ??= CanUseSlotLookup())) return Enumerable.Contains(this, entity);
+        var slot = entity.Slot;
+        return (uint)slot < (uint)_entities.Count && _entities[slot] == entity;
+    }
+
+    private bool CanUseSlotLookup()
+    {
+        if (!_usesBuiltInStorage || this is ICollection<Entity>) return false;
+        var type = GetType();
+        if (type == typeof(ArrayEntityHost<TEntity>) || type == typeof(UnmanagedArrayEntityHost<TEntity>)
+            || type == typeof(BufferEntityHost<TEntity, TBuffer>)) return true;
+        Func<int, Entity> getEntity = GetEntity;
+        Func<IEnumerator<Entity>> getEnumerator = GetEnumerator;
+        return getEntity == ((IEntityHost)this).GetEntity && getEnumerator == ((IEnumerable<Entity>)this).GetEnumerator;
+    }
+
     public void MoveOut(Entity entity, IEntityHost destination)
     {
         var state = GetEntityState(entity, out _);
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
-        if (!ReferenceEquals(destination.World, World)) {
-            throw new InvalidOperationException("Migration destination belongs to another world.");
-        }
-        ObjectDisposedException.ThrowIf(destination.IsClosed, destination);
+        state.ValidateDestination(entity, destination, World);
         MoveOut(state);
     }
 
@@ -157,22 +173,52 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
 
     private void MoveOut(EntityState state)
     {
-        Version++;
-
         var slot = state.Slot;
-        var lastSlot = Storage.Count - 1;
-
+        var lastSlot = _entities.Count - 1;
+        if (_usesBuiltInStorage) {
+            if (slot != lastSlot) GetOwnedRef(slot) = GetOwnedRef(lastSlot);
+            GetOwnedRef(lastSlot) = default!;
+            Storage.Count = lastSlot;
+        }
+        else RemoveBufferRow(slot, lastSlot);
+        Version++;
         if (slot != lastSlot) {
-            GetOwnedRef(slot) = GetOwnedRef(lastSlot);
             var lastEntity = _entities[lastSlot];
             lastEntity.GetStateUnchecked().Slot = slot;
             _entities[slot] = lastEntity;
         }
-        GetOwnedRef(lastSlot) = default!;
         _entities.RemoveAt(lastSlot);
         state.Slot = -1;
         state.Move = EntityState.MoveStatus.MovedOut;
-        Storage.Count--;
+    }
+
+    private void RemoveBufferRow(int slot, int lastSlot)
+    {
+        var world = World;
+        _growingRows = true;
+        if (world != null) world.HostCallbackDepth++;
+        try {
+            if (Storage.Count != lastSlot + 1) {
+                throw new InvalidOperationException("The buffer count does not match the published entities.");
+            }
+            ref var tail = ref Storage.GetRef(lastSlot);
+            var last = tail;
+            try {
+                if (RuntimeHelpers.IsReferenceOrContainsReferences<TEntity>()) tail = default!;
+                Storage.Count = lastSlot;
+                if (slot != lastSlot) Storage.GetRef(slot) = last;
+            }
+            catch (Exception error) {
+                Outcome<Exception>.Failure(error)
+                    .Attempt((host: this, count: lastSlot + 1), static (in item) => item.host.Storage.Count = item.count)
+                    .Attempt((host: this, slot: lastSlot, value: last), static (in item) => item.host.Storage.GetRef(item.slot) = item.value)
+                    .ThrowIfFailed();
+            }
+        }
+        finally {
+            _growingRows = false;
+            if (world != null) world.HostCallbackDepth--;
+        }
     }
 
     public void MoveIn(Entity entity, in TEntity data, IEntityHost source)
@@ -183,13 +229,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
         var value = data;
-        var previous = state.BeginMoveIn();
+        var previous = state.BeginMove();
         try {
-            if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
-                throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
-            }
-            var entities = source.UnsafeGetEntitySpan();
-            if ((uint)state.Slot < (uint)entities.Length && entities[state.Slot] == entity) {
+            if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World) || source.ContainsEntity(entity)) {
                 throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
             }
             var slot = ReserveRow();
@@ -198,7 +240,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             else AddBufferRow(entity, value, slot);
         }
         catch {
-            state.EndMoveIn(previous);
+            state.EndMove(entity, previous);
             throw;
         }
     }
