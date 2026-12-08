@@ -186,23 +186,17 @@ public readonly partial struct Entity : IEquatable<Entity>
         }
         var slot = state.Slot;
         if (host is IWorldBatchHost { IsExactArrayHost: true }) return ref host.GetByteRef(slot);
-        return ref GetPublishedRowRef(host, state, slot);
-    }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private ref byte GetPublishedRowRef(IEntityHost host, EntityState state, int slot)
-    {
         var version = host.Version;
-        if (host.GetEntity(slot) == this && MatchesRow(host, state, slot, version)) {
+        if (host.GetEntity(slot) == this && host.Version == version
+            && state.Slot == slot && ReferenceEquals(Host, host)) {
             ref var row = ref host.GetByteRef(slot);
-            if (MatchesRow(host, state, slot, version)) return ref row;
+            if (host.Version == version && state.Slot == slot && ReferenceEquals(Host, host)) {
+                return ref row;
+            }
         }
         throw new InvalidOperationException("The entity changed rows during component access.");
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool MatchesRow(IEntityHost host, EntityState state, int slot, int version)
-        => host.Version == version && state.Slot == slot && ReferenceEquals(Host, host);
 
     public Entity Add<TComponent>()
     {
