@@ -55,6 +55,15 @@ public partial class World
     private bool _clearingHosts;
     private bool? _hasNoBatchObservers;
 
+    private bool HostsInUse => HostCallbackDepth != 0 || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0;
+
+    private void EnsureHostsCanBeReleased()
+    {
+        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
+            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
+        }
+    }
+
     internal void InvalidateBatchObservers()
     {
         lock (HostState) _hasNoBatchObservers = null;
@@ -141,13 +150,18 @@ public partial class World
         EnsureOwnerThread();
         var hostIndex = WorldEntityHostIndexer<THost>.Index;
         if (!_hosts.TryGetValue(hostIndex, out var host)) return false;
-        if (HostCallbackDepth != 0 || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-            || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0) {
-            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
-        }
-        var entities = host.UnsafeGetEntitySpan().ToArray();
-        _closingHost = host;
+        EnsureHostsCanBeReleased();
         try {
+            Entity[] entities;
+            HostState.CallbackDepth++;
+            try {
+                entities = host is IWorldBatchHost { IsExactArrayHost: true }
+                    ? host.UnsafeGetEntitySpan().ToArray() : host.ToArray();
+            }
+            finally {
+                HostState.CallbackDepth--;
+            }
+            _closingHost = host;
             var result = Outcome<Exception>.Success;
             foreach (var entity in entities) {
                 if (ReferenceEquals(entity.Host, host)) {
@@ -186,15 +200,14 @@ public partial class World
         where THost : IEntityHost
         => _hosts.ContainsKey(WorldEntityHostIndexer<THost>.Index);
 
+    /// <summary>Detaches and disposes all hosts. Observers receive one host-removal notification per host.
+    /// Use <see cref="ReleaseHost{THost}()"/> to also dispatch individual entity removals.</summary>
     public void ClearHosts()
     {
         if (!IsDisposed) {
             EnsureOwnerThread();
         }
-        if (HostCallbackDepth != 0 || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-            || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0) {
-            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
-        }
+        EnsureHostsCanBeReleased();
 
         var hosts = _hosts.UnsafeRawValues.ToArray();
         _clearingHosts = true;
@@ -221,49 +234,65 @@ public partial class World
     public int ClearEmptyHosts()
     {
         EnsureOwnerThread();
-        if (HostCallbackDepth != 0 || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-            || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0) {
-            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
-        }
-        int[]? hostsToRemove = null;
-        var count = 0;
-
-        var keys = _hosts.UnsafeRawKeys;
-        var hosts = _hosts.UnsafeRawValues;
-        for (var i = 0; i < hosts.Count; i++) {
-            var key = keys[i];
-            var host = hosts[i];
-            if (host.Count == 0) {
-                hostsToRemove ??= ArrayPool<int>.Shared.Rent(_hosts.Count);
-                hostsToRemove[count] = key;
-                count++;
-            }
+        EnsureHostsCanBeReleased();
+        var hosts = _hosts.ValueSpan;
+        if (hosts.IsEmpty) return 0;
+        var keys = _hosts.KeySpan;
+        if (hosts.Length == 1) {
+            var host = hosts[0];
+            var key = keys[0];
+            return host.Count == 0 ? ReleaseEmptyHosts([(key, host)]) : 0;
         }
 
-        if (hostsToRemove != null) {
-            var removed = 0;
-            var result = Outcome<Exception>.Success;
-            try {
-                for (var i = 0; i != count; ++i) {
-                    var index = hostsToRemove[i];
-                    if (!_hosts.TryGetValue(index, out var host) || host.Count != 0) continue;
-                    _closingHost = host;
-                    _hosts.Remove(index);
-                    Version++;
-                    InvalidateBatchObservers();
-                    result = NotifyObservers(OnEntityHostRemoved, host, result);
-                    result = result.Attempt(host, static (in detached) => detached.Dispose());
-                    removed++;
+        Span<(int, IReactiveEntityHost)> buffer = [default, default, default, default];
+        var rented = hosts.Length <= buffer.Length ? null : ArrayPool<(int, IReactiveEntityHost)>.Shared.Rent(hosts.Length);
+        var snapshot = rented is null ? buffer[..hosts.Length] : rented.AsSpan(0, hosts.Length);
+        try {
+            for (var i = 0; i < hosts.Length; i++) snapshot[i] = (keys[i], hosts[i]);
+            var version = Version;
+            var count = 0;
+            foreach (var (index, host) in snapshot) {
+                if ((version == Version || IsRegisteredHost(index, host)) && host.Count == 0) {
+                    snapshot[count++] = (index, host);
                 }
-                result.ThrowIfFailed();
-                return removed;
             }
-            finally {
-                _closingHost = null;
-                ArrayPool<int>.Shared.Return(hostsToRemove);
+            return count == 0 ? 0 : ReleaseEmptyHosts(snapshot[..count]);
+        }
+        finally {
+            if (rented != null) {
+                snapshot.Clear();
+                ArrayPool<(int, IReactiveEntityHost)>.Shared.Return(rented);
             }
         }
+    }
 
-        return 0;
+    private bool IsRegisteredHost(int index, IReactiveEntityHost host)
+        => _hosts.TryGetValue(index, out var current) && ReferenceEquals(current, host);
+
+    private int ReleaseEmptyHosts(ReadOnlySpan<(int Index, IReactiveEntityHost Host)> hosts)
+    {
+        var result = Outcome<Exception>.Success;
+        var removed = 0;
+        try {
+            foreach (var (index, host) in hosts) {
+                if (!IsRegisteredHost(index, host) || host.Count != 0 || !IsRegisteredHost(index, host)) continue;
+                _closingHost = host;
+                _hosts.Remove(index);
+                Version++;
+                InvalidateBatchObservers();
+                result = NotifyObservers(OnEntityHostRemoved, host, result);
+                result = result.Attempt(host, static (in detached) => detached.Dispose());
+                _closingHost = null;
+                removed++;
+            }
+        }
+        catch (Exception error) when (!result.IsSuccess) {
+            result.Combine(Outcome<Exception>.Failure(error)).ThrowFailure();
+        }
+        finally {
+            _closingHost = null;
+        }
+        result.ThrowIfFailed();
+        return removed;
     }
 }
