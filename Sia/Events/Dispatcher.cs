@@ -142,8 +142,18 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     public virtual void UnlistenAll(TTarget target)
     {
         GuardNotSending();
+        RetireTargetListeners(target);
+    }
 
-        if (_targetListeners.Remove(GetKey(target), out var listeners)) {
+    internal void RetireTargetListeners(TTarget target)
+    {
+        var key = GetKey(target);
+        if (IsSending) {
+            if (_targetListeners.TryGetValue(key, out var active)) {
+                for (var i = 0; i < active.Count; i++) MarkListenerForRemoval(active, i);
+            }
+        }
+        else if (_targetListeners.Remove(key, out var listeners)) {
             listeners.Clear();
             listeners.Key = default!;
             _targetListenersPool.Push(listeners);

@@ -20,6 +20,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     }
 
     public World World { get; }
+    private List<Dictionary<Entity, bool>>? _closingTargets;
     private ConditionalWeakTable<EntityState, StrongBox<ulong>>? _eventSinks;
 
     internal WorldDispatcher(World world)
@@ -132,12 +133,14 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
             }
             return;
         }
-        candidates = SnapshotHostListenerTargets(host);
-        if (candidates is null) return;
+        var pending = SnapshotHostListenerTargets(host);
+        if (pending is null) return;
+        (_closingTargets ??= []).Add(pending);
+        candidates = pending;
         var result = Outcome<Exception>.Success;
         foreach (var entity in candidates.Keys) {
             try {
-                candidates[entity] = IsHostMember(host, entity);
+                if (IsHostMember(host, entity)) candidates[entity] = true;
             }
             catch (Exception error) {
                 result = result.Combine(Outcome<Exception>.Failure(error));
@@ -145,6 +148,21 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         }
         result.ThrowIfFailed();
     }
+
+    internal void DetachClosingTarget(EntityState state)
+    {
+        if (_closingTargets is not { Count: > 0 } scopes) return;
+        var entity = new Entity(state);
+        foreach (var targets in scopes) {
+            if (targets.Remove(entity)) {
+                RetireTargetListeners(entity);
+                if (_eventSinks?.Remove(state) == true) state.EventSink = null;
+            }
+        }
+    }
+
+    internal void EndHostListenerCleanup()
+        => _closingTargets!.RemoveAt(_closingTargets.Count - 1);
 
     private Dictionary<Entity, bool>? SnapshotHostListenerTargets(IEntityHost host)
     {
@@ -174,7 +192,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         catch (ObjectDisposedException) {
             member = ReferenceEquals(entity.Host, host) && entity.Slot >= 0;
         }
-        if (member || !entity.IsValid) DetachEntityListeners(entity);
+        if (member) DetachEntityListeners(entity);
     }
 
     private static bool IsHostMember(IEntityHost host, Entity entity)

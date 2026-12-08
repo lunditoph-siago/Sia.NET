@@ -9,6 +9,7 @@ namespace Sia;
 
 internal interface IWorldBatchHost
 {
+    World World { get; }
     bool IsExactArrayHost { get; }
     bool HasMigrationObservers { get; }
     void Create(out Entity entity);
@@ -137,14 +138,19 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             .Attempt(this, static (in host) => host.World.Count -= host.InnerHost.Count)
             .Attempt(InnerHost, static (in host) => host.Dispose());
         if (candidates != null) {
-            foreach (var (entity, member) in candidates) {
-                if (!entity.IsValid) {
-                    dispatcher.DetachEntityListeners(entity);
+            try {
+                foreach (var (entity, member) in candidates) {
+                    if (!entity.IsValid) {
+                        dispatcher.DetachEntityListeners(entity);
+                    }
+                    else if (member && ReferenceEquals(entity.Host, this)) {
+                        result = result.Attempt((dispatcher, host: this, entity), static (in item) =>
+                            item.dispatcher.DetachRemainingHostMember(item.host, item.entity));
+                    }
                 }
-                else if (member && ReferenceEquals(entity.Host, this)) {
-                    result = result.Attempt((dispatcher, host: this, entity), static (in item) =>
-                        item.dispatcher.DetachRemainingHostMember(item.host, item.entity));
-                }
+            }
+            finally {
+                dispatcher.EndHostListenerCleanup();
             }
         }
         foreach (var observer in Delegate.EnumerateInvocationList(OnDisposed)) {
