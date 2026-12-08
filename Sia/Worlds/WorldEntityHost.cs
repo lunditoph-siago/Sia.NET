@@ -32,7 +32,6 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public event EntityHandler? OnEntityReleased;
     private EntityMigrationHandler? _onEntityMovedOut;
     private EntityMigrationHandler? _onEntityMovedIn;
-    private bool _disposed;
     private Outcome<Exception> _releaseResult;
 
     public event EntityMigrationHandler? OnEntityMovedOut {
@@ -55,8 +54,8 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public World World { get; }
     public TInnerHost InnerHost { get; }
 
-    public bool IsClosed => _disposed || InnerHost.IsClosed || World.IsClosingHost(this);
-    internal bool IsDisposed => _disposed;
+    public bool IsClosed => IsDisposed || InnerHost.IsClosed || World.IsClosingHost(this);
+    internal bool IsDisposed { get; private set; }
 
     public Type EntityType => InnerHost.EntityType;
     public EntityDescriptor Descriptor => InnerHost.Descriptor;
@@ -116,22 +115,16 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
 
     public void Dispose()
     {
-        if (_disposed) return;
+        if (IsDisposed) return;
         if (!World.IsDisposed && World.Actor is not { IsCompleted: true }) {
             World.EnsureOwnerThread();
         }
         if (World.HostCallbackDepth != 0 || World.Dispatcher.IsSending) {
             throw new InvalidOperationException("Cannot remove a host during entity callbacks or event dispatch.");
         }
-        _disposed = true;
+        IsDisposed = true;
         var result = Outcome<Exception>.Success
-            .Attempt(this, static (in host) => {
-                var dispatcher = host.World.Dispatcher;
-                foreach (var entity in host.InnerHost.UnsafeGetEntitySpan()) {
-                    if (dispatcher.HasNoUntypedListeners) break;
-                    dispatcher.DetachEntityListeners(entity);
-                }
-            })
+            .Attempt(this, static (in host) => host.World.Dispatcher.DetachHostListeners(host))
             .Attempt(this, static (in host) => host.World.Count -= host.InnerHost.Count)
             .Attempt(InnerHost, static (in host) => host.Dispose());
         foreach (var observer in Delegate.EnumerateInvocationList(OnDisposed)) {
