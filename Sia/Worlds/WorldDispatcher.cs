@@ -138,7 +138,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         (_closingTargets ??= []).Add(pending);
         candidates = pending;
         var result = Outcome<Exception>.Success;
-        foreach (var entity in candidates.Keys) {
+        foreach (var (entity, _) in candidates) {
             try {
                 if (IsHostMember(host, entity)) candidates[entity] = true;
             }
@@ -162,7 +162,13 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     }
 
     internal void EndHostListenerCleanup()
-        => _closingTargets!.RemoveAt(_closingTargets.Count - 1);
+    {
+        var scopes = _closingTargets!;
+        foreach (var (entity, _) in scopes[^1]) {
+            if (entity.IsValid) entity.GetStateUnchecked().ListenerCleanupDepth--;
+        }
+        scopes.RemoveAt(scopes.Count - 1);
+    }
 
     private Dictionary<Entity, bool>? SnapshotHostListenerTargets(IEntityHost host)
     {
@@ -170,13 +176,16 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         if (TargetListeners is { } targets) {
             foreach (EntityListeners listeners in targets) {
                 var entity = listeners.Target;
-                if (ReferenceEquals(entity.Host, host)) (candidates ??= []).TryAdd(entity, false);
+                if (ReferenceEquals(entity.Host, host) && (candidates ??= []).TryAdd(entity, false)) {
+                    entity.GetStateUnchecked().ListenerCleanupDepth++;
+                }
             }
         }
         if (_eventSinks is { } sinks) {
             foreach (var (state, token) in sinks) {
-                if (ReferenceEquals(state.Host, host) && state.Token == token.Value) {
-                    (candidates ??= []).TryAdd(new(state), false);
+                if (ReferenceEquals(state.Host, host) && state.Token == token.Value
+                    && (candidates ??= []).TryAdd(new(state), false)) {
+                    state.ListenerCleanupDepth++;
                 }
             }
         }
