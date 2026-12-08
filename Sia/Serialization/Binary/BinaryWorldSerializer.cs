@@ -3,6 +3,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using CommunityToolkit.HighPerformance;
 
 namespace Sia.Serialization.Binary;
@@ -64,6 +65,17 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
     }
 
+    private struct RowDeserializer(Entity entity, IEntityHost host, EntityDeserializationHandler components)
+        : IGenericStructTypeHandler<IHList>
+    {
+        public void Handle<T>() where T : struct, IHList
+        {
+            var row = Unsafe.As<byte, T>(ref entity.GetRowRef(host));
+            components.Handle(ref row);
+            Unsafe.As<byte, T>(ref entity.GetRowRef(host)) = row;
+        }
+    }
+
     [RequiresUnreferencedCode(
         "Calls THostHeaderSerializer.Serialize, which may resolve serialized types by name.")]
     [RequiresDynamicCode(
@@ -73,6 +85,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     {
         var serializer = new TComponentSerializer();
         Span<byte> intSpan = stackalloc byte[4];
+        var result = Outcome<Exception>.Success;
 
         try {
             fixed (TBufferWriter* writerPtr = &writer) {
@@ -99,9 +112,13 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                 }
             }
         }
-        finally {
-            serializer.Dispose();
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
         }
+        finally {
+            result = DisposeSerializer(ref serializer, result);
+        }
+        result.ThrowIfFailed();
     }
 
     [RequiresUnreferencedCode(
@@ -113,14 +130,23 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         var entities = new List<(EntityId Id, Entity Entity)>();
         var entityMap = new Dictionary<EntityId, Entity>();
         var serializer = new TComponentSerializer();
+        Action? pendingHostRelease = null;
+        var result = Outcome<Exception>.Success;
 
         try {
             while (true) {
                 var block = buffer;
-                var host = THostHeaderSerializer.Deserialize(ref block, world);
+                IEntityHost? host;
+                if (typeof(THostHeaderSerializer) == typeof(ReflectionHostHeaderSerializer)) {
+                    host = ReflectionHostHeaderSerializer.Deserialize(ref block, world, out var releaseEmptyHost);
+                    pendingHostRelease = releaseEmptyHost;
+                }
+                else {
+                    host = THostHeaderSerializer.Deserialize(ref block, world);
+                }
                 if (host == null) {
                     buffer = block;
-                    return;
+                    break;
                 }
 
                 var reader = new SequenceReader<byte>(block);
@@ -141,42 +167,54 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                     entities.Add((id, default));
                 }
 
-                try {
-                    foreach (ref var row in entities.AsSpan()) {
-                        if (host is IWorldBatchHost worldHost) {
-                            worldHost.Create(out row.Entity);
-                        }
-                        else {
-                            row.Entity = host.Create();
-                        }
-                        if (!ReferenceEquals(row.Entity.Host, host)) {
-                            throw new InvalidOperationException("The entity was released or moved during deserialization.");
-                        }
-                        entityMap[row.Id] = row.Entity;
+                foreach (ref var row in entities.AsSpan()) {
+                    if (host is IWorldBatchHost worldHost) {
+                        worldHost.Create(out row.Entity);
                     }
-
-                    var entityDeserializer = new EntityDeserializationHandler(&serializer, &block, entityMap);
-                    foreach (var (_, entity) in entities.AsSpan()) {
-                        if (!ReferenceEquals(entity.Host, host)) {
-                            throw new InvalidOperationException("The entity was released or moved during deserialization.");
-                        }
-                        entity.GetHList(entityDeserializer);
+                    else {
+                        row.Entity = host.Create();
                     }
+                    if (!ReferenceEquals(row.Entity.Host, host)) {
+                        throw new InvalidOperationException("The entity was released or moved during deserialization.");
+                    }
+                    entityMap[row.Id] = row.Entity;
                 }
-                catch (Exception error) {
-                    var result = Outcome<Exception>.Failure(error);
-                    for (var i = entities.Count - 1; i >= 0; --i) {
-                        result = result.Attempt(entities[i].Entity, static (in entity) => entity.Host?.Release(entity));
+
+                var entityDeserializer = new EntityDeserializationHandler(&serializer, &block, entityMap);
+                foreach (var (_, entity) in entities.AsSpan()) {
+                    if (!ReferenceEquals(entity.Host, host)) {
+                        throw new InvalidOperationException("The entity was released or moved during deserialization.");
                     }
-                    result.ThrowIfFailed();
+                    var row = new RowDeserializer(entity, host, entityDeserializer);
+                    host.Descriptor.HandleType(ref row);
                 }
 
                 buffer = block;
                 entities.Clear();
+                pendingHostRelease = null;
             }
         }
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
+            for (var i = entities.Count - 1; i >= 0; --i) {
+                result = result.Attempt(entities[i].Entity, static (in entity) => entity.Host?.Release(entity));
+            }
+            if (pendingHostRelease != null) result = result.Attempt(pendingHostRelease);
+        }
         finally {
+            result = DisposeSerializer(ref serializer, result);
+        }
+        result.ThrowIfFailed();
+    }
+
+    private static Outcome<Exception> DisposeSerializer(ref TComponentSerializer serializer, Outcome<Exception> result)
+    {
+        try {
             serializer.Dispose();
+            return result;
+        }
+        catch (Exception error) {
+            return result.Combine(Outcome<Exception>.Failure(error));
         }
     }
 }

@@ -25,6 +25,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     public bool IsSending => _sendDepth != 0;
 
     public int PendingAfterSendActionCount => (_afterSendActions?.Count ?? 0) - _afterSendActionIndex;
+    internal bool IsFlushingAfterSendActions => _flushingAfterSendActions;
 
     private readonly ListenerList _globalListeners = [];
     private readonly ArrayBuffer<ListenerList?> _eventListeners = new();
