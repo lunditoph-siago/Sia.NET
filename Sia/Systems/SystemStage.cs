@@ -162,7 +162,11 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         }
 
         private bool MatchesHostSlot(Entity entity, EntityState state, int slot)
-            => Host.GetEntity(slot) == entity && state.Slot == slot && ReferenceEquals(entity.Host, Host);
+        {
+            var version = Host.Version;
+            return Host.GetEntity(slot) == entity && Host.Version == version
+                && state.Slot == slot && ReferenceEquals(entity.Host, Host);
+        }
 
         public void MoveOut(Entity entity, IEntityHost destination)
             => Host.MoveOut(entity, destination);
