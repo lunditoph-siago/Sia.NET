@@ -154,10 +154,9 @@ public readonly partial struct Entity : IEquatable<Entity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TComponent Get<TComponent>()
     {
-        var state = GetState();
-        var host = state.Host!;
-        ref var byteRef = ref host.GetByteRef(state.Slot);
+        var host = GetState().Host!;
         nint offset = host.Descriptor.GetOffset<TComponent>();
+        ref var byteRef = ref GetRowRef(host);
         return ref Unsafe.As<byte, TComponent>(
             ref Unsafe.AddByteOffset(ref byteRef, offset));
     }
@@ -165,17 +164,32 @@ public readonly partial struct Entity : IEquatable<Entity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TComponent GetOrNullRef<TComponent>()
     {
-        var state = GetState();
-        var host = state.Host!;
-        ref var byteRef = ref host.GetByteRef(state.Slot);
+        var host = GetState().Host!;
+        nint offset;
         try {
-            if (!host.Descriptor.TryGetOffset<TComponent>(out var offset)) return ref Unsafe.NullRef<TComponent>();
-            return ref Unsafe.As<byte, TComponent>(
-                ref Unsafe.AddByteOffset(ref byteRef, offset));
+            if (!host.Descriptor.TryGetOffset<TComponent>(out offset)) return ref Unsafe.NullRef<TComponent>();
         }
         catch {
             return ref Unsafe.NullRef<TComponent>();
         }
+        ref var byteRef = ref GetRowRef(host);
+        return ref Unsafe.As<byte, TComponent>(
+            ref Unsafe.AddByteOffset(ref byteRef, offset));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte GetRowRef(IEntityHost host)
+    {
+        var state = GetState();
+        if (!ReferenceEquals(state.Host, host)) {
+            throw new InvalidOperationException("The entity changed hosts during component access.");
+        }
+        var slot = state.Slot;
+        ref var byteRef = ref host.GetByteRef(slot);
+        if (!ReferenceEquals(Host, host) || state.Slot != slot) {
+            throw new InvalidOperationException("The entity changed rows during component access.");
+        }
+        return ref byteRef;
     }
 
     public Entity Add<TComponent>()
