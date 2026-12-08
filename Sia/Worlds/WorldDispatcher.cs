@@ -151,7 +151,6 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
                 item.dispatcher.DetachEntityListeners(item.host, item.entity));
         }
         result.ThrowIfFailed();
-        candidates = null;
     }
 
     private void DetachEntityListeners(IEntityHost host, Entity entity)
