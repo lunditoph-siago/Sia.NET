@@ -5,6 +5,9 @@ namespace Sia;
 
 public static partial class EntityHostExtensions
 {
+    internal static bool ContainsEntity(this IEntityHost host, Entity entity)
+        => host is IEntityHost.IMembership membership ? membership.Contains(entity) : host.Contains(entity);
+
     public ref struct Enumerator(IEntityHost host)
     {
         public readonly Entity Current {
