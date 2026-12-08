@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using CommunityToolkit.HighPerformance;
 
 namespace Sia;
@@ -10,6 +11,10 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 {
     public readonly record struct Entry(
         ISystem System, Action<WorldContext>? Action, IDisposable? Disposable);
+
+    private readonly record struct HostEntry(CollectedEntityHost CollectedHost, EntityHandler? OnEntityCreated);
+
+    private readonly record struct CollectedSlot(CollectedEntityHost CollectedHost, int Index);
 
     private sealed class CollectedEntityHost : IEntityHost
     {
@@ -29,52 +34,97 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         public int Version { get; private set; }
 
         private readonly List<Entity> _entities = [];
-        private readonly Dictionary<EntityId, int> _entityMap = [];
-        private readonly EntityHandler _onEntityReleased;
+        private readonly Dictionary<EntityId, CollectedSlot> _collectedSlots;
+        private readonly bool _isExactArrayHost;
         private bool _disposed;
 
-        public CollectedEntityHost(IReactiveEntityHost host)
+        public CollectedEntityHost(IReactiveEntityHost host, Dictionary<EntityId, CollectedSlot> collectedSlots)
         {
             Host = host;
-            _onEntityReleased = entity => Remove(entity);
-            Host.OnEntityReleased += _onEntityReleased;
+            _collectedSlots = collectedSlots;
+            _isExactArrayHost = host is IWorldBatchHost { IsExactArrayHost: true };
+            Host.OnEntityReleased += OnEntityReleased;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Add(Entity entity)
         {
-            var index = _entities.Count;
-            if (!_entityMap.TryAdd(entity.Id, index)) {
-                return;
+            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_collectedSlots, entity.Id, out var exists);
+            if (exists) {
+                if (ReferenceEquals(slot.CollectedHost, this)) return;
+                slot.CollectedHost.RemoveAt(slot.Index);
+                _collectedSlots.Add(entity.Id, new(this, _entities.Count));
+            }
+            else {
+                slot = new(this, _entities.Count);
             }
             Version++;
             _entities.Add(entity);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool Remove(Entity entity)
+        private void OnEntityReleased(Entity entity)
         {
-            if (!_entityMap.Remove(entity.Id, out var index)) {
-                return false;
+            if (_collectedSlots.TryGetValue(entity.Id, out var slot) && ReferenceEquals(slot.CollectedHost, this)) {
+                RemoveAt(slot.Index);
             }
-            Version++;
-            var lastIndex = _entities.Count - 1;
-            if (index == lastIndex) {
-                _entities.RemoveAt(lastIndex);
-            }
-            else {
-                var lastEntity = _entities[lastIndex];
-                _entities[index] = lastEntity;
-                _entityMap[lastEntity.Id] = index;
-            }
-            return true;
         }
 
-        public void ClearCollected()
+        public void RemoveAt(int index)
         {
+            _collectedSlots.Remove(_entities[index].Id);
+            Version++;
+            var lastIndex = _entities.Count - 1;
+            if (index != lastIndex) {
+                var lastEntity = _entities[lastIndex];
+                _entities[index] = lastEntity;
+                _collectedSlots[lastEntity.Id] = new(this, index);
+            }
+            _entities.RemoveAt(lastIndex);
+        }
+
+        public void RefreshOwnership(Dictionary<IEntityHost, HostEntry> hosts)
+        {
+            for (var index = _entities.Count - 1; index >= 0; index--) {
+                var entity = _entities[index];
+                var currentHost = entity.Host;
+                if (ReferenceEquals(currentHost, Host)) {
+                    continue;
+                }
+                if (currentHost is null) {
+                    RemoveAt(index);
+                    continue;
+                }
+                var version = Version;
+                var matched = hosts.TryGetValue(currentHost, out var destination);
+                if (!ReferenceEquals(entity.Host, currentHost)) {
+                    index = _entities.Count;
+                    continue;
+                }
+                var sourceIndex = index;
+                if (version != Version) {
+                    index = _entities.Count;
+                    if (!_collectedSlots.TryGetValue(entity.Id, out var slot) || !ReferenceEquals(slot.CollectedHost, this)) {
+                        continue;
+                    }
+                    sourceIndex = slot.Index;
+                }
+                RemoveAt(sourceIndex);
+                if (matched) {
+                    destination.CollectedHost.Add(entity);
+                }
+                index = Math.Min(index, _entities.Count);
+            }
+        }
+
+        public void ClearCollected(bool removeSlots)
+        {
+            if (removeSlots) {
+                foreach (var entity in _entities) {
+                    _collectedSlots.Remove(entity.Id);
+                }
+            }
             Version++;
             _entities.Clear();
-            _entityMap.Clear();
         }
 
         public IEnumerator<Entity> GetEnumerator() => _entities.GetEnumerator();
@@ -86,15 +136,37 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 return;
             }
             _disposed = true;
-            Host.OnEntityReleased -= _onEntityReleased;
-            ClearCollected();
+            try {
+                Host.OnEntityReleased -= OnEntityReleased;
+            }
+            finally {
+                ClearCollected(removeSlots: true);
+            }
         }
 
         public Entity Create() => Host.Create();
         public void Release(Entity entity) => Host.Release(entity);
 
-        public Entity GetEntity(int slot)
-            => Host.GetEntity(_entities[slot].Slot);
+        public Entity GetEntity(int slot) => _entities[slot];
+
+        private int GetHostSlot(int slot)
+        {
+            var entity = _entities[slot];
+            var state = entity.GetState();
+            var hostSlot = state.Slot;
+            if (ReferenceEquals(state.Host, Host) && hostSlot >= 0
+                && (_isExactArrayHost || MatchesHostSlot(entity, state, hostSlot))) {
+                return hostSlot;
+            }
+            throw new InvalidOperationException("Entity belongs to another host.");
+        }
+
+        private bool MatchesHostSlot(Entity entity, EntityState state, int slot)
+        {
+            var version = Host.Version;
+            return Host.GetEntity(slot) == entity && Host.Version == version
+                && state.Slot == slot && ReferenceEquals(entity.Host, Host);
+        }
 
         public void MoveOut(Entity entity, IEntityHost destination)
             => Host.MoveOut(entity, destination);
@@ -117,14 +189,14 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             => Host.RemoveMany<TList>(entity);
 
         public ref byte GetByteRef(int slot)
-            => ref Host.GetByteRef(_entities[slot].Slot);
+            => ref Host.GetByteRef(GetHostSlot(slot));
 
         public void GetHList<THandler>(int slot, in THandler handler)
             where THandler : IRefGenericHandler<IHList>
-            => Host.GetHList(_entities[slot].Slot, handler);
+            => Host.GetHList(GetHostSlot(slot), handler);
 
         public object Box(int slot)
-            => Host.Box(_entities[slot].Slot);
+            => Host.Box(GetHostSlot(slot));
 
         public IEntityHost<UEntity> GetSiblingHost<UEntity>()
             where UEntity : struct, IHList
@@ -141,11 +213,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
     private sealed class ReactiveQuery : IEntityQuery
     {
-        private readonly record struct HostEntry(
-            CollectedEntityHost Host, EntityHandler? OnEntityCreated);
-
-        private readonly record struct DeferredOp(
-            CollectedEntityHost Host, Entity Entity, bool Collect);
+        private readonly record struct DeferredOp(Entity Entity, bool Collect);
 
         private readonly struct TriggerRegistrar(ReactiveQuery query)
             : IGenericTypeHandler<IEvent>
@@ -180,7 +248,9 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         public IReadOnlyList<IEntityHost> Hosts => _hosts;
         private readonly List<CollectedEntityHost> _hosts = [];
         private readonly Dictionary<IEntityHost, HostEntry> _hostMap = [];
+        private readonly Dictionary<EntityId, CollectedSlot> _collectedSlots = [];
         private readonly List<DeferredOp> _deferredOps = [];
+        private HashSet<EntityId>? _pendingCollections;
         private readonly List<Action> _unlisteners = [];
 
         private readonly IReactiveEntityQuery _query;
@@ -254,7 +324,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         {
             if (!Executing && target.Host is { } host
                 && _hostMap.TryGetValue(host, out var entry)) {
-                entry.Host.Add(target);
+                entry.CollectedHost.Add(target);
             }
             return false;
         }
@@ -262,36 +332,58 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         private bool OnFilter<TEvent>(Entity target, in TEvent e)
             where TEvent : IEvent
         {
-            if (target.Host is { } host && _hostMap.TryGetValue(host, out var entry)) {
-                Uncollect(entry.Host, target);
+            if (Executing) {
+                if (_pendingCollections?.Remove(target.Id) == true) {
+                    _deferredOps.Add(new(target, Collect: false));
+                }
+            }
+            else {
+                RemoveCollected(target.Id);
             }
             return false;
         }
 
-        public void BeginExecution() => Executing = true;
+        private void RemoveCollected(EntityId id)
+        {
+            if (_collectedSlots.TryGetValue(id, out var slot)) {
+                slot.CollectedHost.RemoveAt(slot.Index);
+            }
+        }
+
+        public bool TryBeginExecution()
+        {
+            if (_collectedSlots.Count == 0) {
+                return false;
+            }
+            foreach (var host in _hosts) {
+                host.RefreshOwnership(_hostMap);
+            }
+            Executing = _collectedSlots.Count != 0;
+            return Executing;
+        }
 
         public void EndExecution()
         {
-            List<Exception>? errors = null;
-            var hosts = _hosts;
-            for (var i = 0; i < hosts.Count; i++) {
-                try {
-                    hosts[i].ClearCollected();
-                }
-                catch (Exception error) {
-                    (errors ??= []).Add(error);
-                }
+            var sparse = _collectedSlots.Count < _collectedSlots.Capacity / 16;
+            if (!sparse) {
+                _collectedSlots.Clear();
+            }
+            foreach (var host in _hosts) {
+                host.ClearCollected(removeSlots: sparse);
             }
             Executing = false;
+            List<Exception>? errors = null;
             var deferredOps = _deferredOps;
             for (var i = 0; i < deferredOps.Count; i++) {
                 var op = deferredOps[i];
                 try {
-                    if (!op.Collect) {
-                        op.Host.Remove(op.Entity);
+                    if (op.Collect) {
+                        if (op.Entity.Host is { } host && _hostMap.TryGetValue(host, out var entry)) {
+                            entry.CollectedHost.Add(op.Entity);
+                        }
                     }
-                    else if (op.Entity.IsValid) {
-                        op.Host.Add(op.Entity);
+                    else {
+                        RemoveCollected(op.Entity.Id);
                     }
                 }
                 catch (Exception error) {
@@ -299,6 +391,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 }
             }
             deferredOps.Clear();
+            _pendingCollections?.Clear();
             if (errors != null) {
                 ThrowCollected(errors);
             }
@@ -316,20 +409,13 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         private void Collect(CollectedEntityHost host, Entity entity)
         {
             if (Executing) {
-                _deferredOps.Add(new(host, entity, Collect: true));
+                if (_filterTypes.Count != 0) {
+                    (_pendingCollections ??= []).Add(entity.Id);
+                }
+                _deferredOps.Add(new(entity, Collect: true));
             }
             else {
                 host.Add(entity);
-            }
-        }
-
-        private void Uncollect(CollectedEntityHost host, Entity entity)
-        {
-            if (Executing) {
-                _deferredOps.Add(new(host, entity, Collect: false));
-            }
-            else {
-                host.Remove(entity);
             }
         }
 
@@ -339,7 +425,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 return;
             }
             Version++;
-            var collectedHost = new CollectedEntityHost(host);
+            var collectedHost = new CollectedEntityHost(host, _collectedSlots);
             _hosts.Add(collectedHost);
 
             EntityHandler? onEntityCreated = null;
@@ -376,8 +462,14 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 return;
             }
             Version++;
-            _hosts.Remove(entry.Host);
-            DetachHost(entry);
+            _hosts.Remove(entry.CollectedHost);
+            var result = Outcome<Exception>.Success;
+            if (!Executing) {
+                result = result.Attempt(
+                    (Host: entry.CollectedHost, Hosts: _hostMap),
+                    static (in state) => state.Host.RefreshOwnership(state.Hosts));
+            }
+            result.Attempt(entry, DetachHost).ThrowIfFailed();
         }
 
         public void Dispose()
@@ -386,10 +478,9 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 return;
             }
             _disposed = true;
-            _query.OnEntityHostAdded -= OnEntityHostAdded;
-            _query.OnEntityHostRemoved -= OnEntityHostRemoved;
-
-            var result = Outcome<Exception>.Success;
+            var result = Outcome<Exception>.Success
+                .Attempt(() => _query.OnEntityHostAdded -= OnEntityHostAdded)
+                .Attempt(() => _query.OnEntityHostRemoved -= OnEntityHostRemoved);
             foreach (var unlisten in _unlisteners) {
                 result = result.Attempt(unlisten);
             }
@@ -400,15 +491,17 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             _hostMap.Clear();
             _hosts.Clear();
             _deferredOps.Clear();
+            _pendingCollections?.Clear();
             result.ThrowIfFailed();
         }
 
         private static void DetachHost(in HostEntry entry)
         {
-            entry.Host.Dispose();
-            if (entry.OnEntityCreated is { } onEntityCreated) {
-                entry.Host.Host.OnEntityCreated -= onEntityCreated;
+            var result = Outcome<Exception>.Success.Attempt(entry.CollectedHost, static (in host) => host.Dispose());
+            if (entry.OnEntityCreated is not null) {
+                result = result.Attempt(entry, static (in item) => item.CollectedHost.Host.OnEntityCreated -= item.OnEntityCreated);
             }
+            result.ThrowIfFailed();
         }
     }
 
@@ -626,10 +719,9 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
             selfDisposable = reactiveQuery;
             selfAction = context => {
-                if (reactiveQuery.Count == 0) {
+                if (!reactiveQuery.TryBeginExecution()) {
                     return;
                 }
-                reactiveQuery.BeginExecution();
                 try {
                     system.Execute(context, reactiveQuery);
                 }

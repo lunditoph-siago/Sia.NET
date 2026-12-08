@@ -157,6 +157,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         }
         GetOwnedRef(lastSlot) = default!;
         _entities.RemoveAt(lastSlot);
+        state.Slot = -1;
         Storage.Count--;
     }
 
