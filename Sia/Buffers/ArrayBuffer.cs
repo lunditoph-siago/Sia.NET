@@ -29,14 +29,20 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
                 var world = activity?.GetWorld();
                 IsReservingRows = true;
                 activity?.BeginStorageGrowth();
+                Exception? failure = null;
                 try {
                     Resize(count);
                     field = count;
+                }
+                catch (Exception error) {
+                    failure = error;
+                    throw;
                 }
                 finally {
                     activity?.EndStorageGrowth();
                     IsReservingRows = false;
                     GC.KeepAlive(world);
+                    world?.FlushHostReleases(failure);
                 }
             }
         }

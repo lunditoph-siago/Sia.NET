@@ -133,7 +133,8 @@ public partial class World
     {
         EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        HostState.CallbackDepth++;
+        BeginHostCallback();
+        Exception? failure = null;
         try {
             foreach (var host in _hosts.ValueSpan) {
                 if (host.Count != 0 && matcher.Match(host)) {
@@ -143,8 +144,12 @@ public partial class World
                 }
             }
         }
+        catch (Exception error) {
+            failure = error;
+            throw;
+        }
         finally {
-            HostState.CallbackDepth--;
+            EndHostCallback(failure);
         }
     }
 

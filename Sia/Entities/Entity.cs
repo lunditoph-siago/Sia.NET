@@ -178,7 +178,7 @@ public readonly partial struct Entity : IEquatable<Entity>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ref byte GetRowRef(IEntityHost host)
+    internal ref byte GetRowRef(IEntityHost host)
     {
         var state = GetState();
         if (!ReferenceEquals(state.Host, host)) {
