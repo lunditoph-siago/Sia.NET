@@ -151,8 +151,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public Entity Create(in TEntity initial, out Entity acquired)
     {
         World.EnsureOwnerThread();
+        var value = initial;
         ObjectDisposedException.ThrowIf(IsClosed, this);
-        var entity = InnerHost.Create(initial);
+        var entity = InnerHost.Create(value);
         acquired = entity;
         entity.GetStateUnchecked().Host = this;
         World.Count++;
@@ -427,6 +428,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     }
 
     public void MoveIn(Entity entity, in TEntity data, IEntityHost source)
+        => MoveInCore(entity, data, source);
+
+    private void MoveInCore(Entity entity, TEntity data, IEntityHost source)
     {
         World.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsClosed, this);

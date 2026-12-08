@@ -6,14 +6,21 @@ namespace Sia;
 
 public partial class World
 {
-    internal sealed class HostActivity(World world)
+    internal sealed class HostActivity
     {
-        private readonly WeakReference<World> _world = new(world);
+        private WeakReference<World>? _world;
         internal int CallbackDepth;
         internal bool IsGrowingStorage { get; private set; }
 
+        internal void AttachWorld(World world)
+        {
+            if (Volatile.Read(ref _world) is null) {
+                Interlocked.CompareExchange(ref _world, new(world), null);
+            }
+        }
+
         // An escaped buffer borrows the world while growing storage.
-        internal World GetWorld() => _world.TryGetTarget(out var owner) ? owner
+        internal World GetWorld() => _world?.TryGetTarget(out var owner) == true ? owner
             : throw new InvalidOperationException("Cannot grow an entity buffer while its world is being finalized.");
 
         internal void BeginStorageGrowth()
@@ -35,7 +42,7 @@ public partial class World
     public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts.UnsafeRawValues;
     IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts.UnsafeRawValues;
 
-    internal readonly HostActivity HostState;
+    internal readonly HostActivity HostState = new();
     internal bool IsGrowingEntityStorage => HostState.IsGrowingStorage;
     internal int HostCallbackDepth {
         get => HostState.CallbackDepth;

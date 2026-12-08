@@ -62,9 +62,11 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
     public ArrayBuffer() : this(0) {}
 
-    internal void EnablePooling(World.HostActivity hostActivity)
+    internal void EnablePooling(World world)
     {
-        _hostActivity = hostActivity;
+        var activity = world.HostState;
+        activity.AttachWorld(world);
+        _hostActivity = activity;
         Interlocked.CompareExchange(ref _poolLock, new object(), null);
     }
 

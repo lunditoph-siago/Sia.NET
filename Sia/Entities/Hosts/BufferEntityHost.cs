@@ -66,6 +66,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     }
 
     private readonly EntityHandleList _entities = new();
+    private readonly bool _usesBuiltInStorage = buffer is ArrayBuffer<TEntity> or UnmanagedArrayBuffer<TEntity>;
     private EntityStatePool? _entityStates;
     private bool _ownsEntityStates = true;
     private bool _disposed;
@@ -93,7 +94,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         World = world;
         if (GetType() == typeof(ArrayEntityHost<TEntity>) && HListShape<TEntity>.IsStandard
             && Storage is ArrayBuffer<TEntity> arrayBuffer) {
-            arrayBuffer.EnablePooling(world.HostState);
+            arrayBuffer.EnablePooling(world);
         }
     }
 
@@ -101,18 +102,11 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     public virtual Entity Create(in TEntity initial)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (World is not null && (GetType() == typeof(ArrayEntityHost<TEntity>) || GetType() == typeof(UnmanagedArrayEntityHost<TEntity>))
-            && HasRowCapacity(checked(Storage.Count + 1))) {
-            ThrowIfGrowingRows();
-            return AddRowWithinCapacity(EntityStates.Rent(), initial);
-        }
-        if (Storage is not (ArrayBuffer<TEntity> or UnmanagedArrayBuffer<TEntity>)) {
-            var slot = GetAppendSlot();
-            EnsureRowCapacity(checked(slot + 1));
-            return AddBufferRow(default, initial, slot);
-        }
-        EnsureRowCapacity(checked(Storage.Count + 1));
-        return AddRowWithinCapacity(EntityStates.Rent(), initial);
+        var value = initial;
+        var slot = ReserveRow();
+        return _usesBuiltInStorage
+            ? AddRowWithinCapacity(EntityStates.Rent(), value, slot)
+            : AddBufferRow(default, value, slot);
     }
 
     public virtual void Release(Entity entity)
@@ -181,6 +175,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
+        var value = data;
         var previous = state.BeginMoveIn();
         try {
             if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
@@ -190,11 +185,10 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             if ((uint)state.Slot < (uint)entities.Length && entities[state.Slot] == entity) {
                 throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
             }
-            var slot = GetAppendSlot();
-            EnsureRowCapacity(checked(slot + 1));
+            var slot = ReserveRow();
             ValidateMoveIn(entity);
-            if (Storage is ArrayBuffer<TEntity> or UnmanagedArrayBuffer<TEntity>) AddRowWithinCapacity(entity, data);
-            else AddBufferRow(entity, data, slot);
+            if (_usesBuiltInStorage) AddRowWithinCapacity(entity, value, slot);
+            else AddBufferRow(entity, value, slot);
         }
         catch {
             state.EndMoveIn(previous);
@@ -202,7 +196,15 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         }
     }
 
-    private int GetAppendSlot()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int ReserveRow()
+    {
+        var slot = _usesBuiltInStorage ? Storage.Count : GetBufferAppendSlot();
+        EnsureRowCapacity(checked(slot + 1));
+        return slot;
+    }
+
+    private int GetBufferAppendSlot()
     {
         ThrowIfGrowingRows();
         var version = Version;
@@ -233,10 +235,16 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     private bool HasRowCapacity(int count)
         => count <= _entities.Capacity && (Storage is not ArrayBuffer<TEntity> array || count <= array.BackingLength);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnsureRowCapacity(int count)
     {
         ThrowIfGrowingRows();
-        if (HasRowCapacity(count)) return;
+        if (!HasRowCapacity(count)) GrowRows(count);
+    }
+
+    private void GrowRows(int count)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         var activity = World?.HostState;
         SetReservingRows(true);
         activity?.BeginStorageGrowth();
@@ -260,7 +268,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     private Entity AddBufferRow(Entity entity, in TEntity data, int slot)
     {
         var world = World;
-        var value = data;
         _growingRows = true;
         if (world != null) world.HostCallbackDepth++;
         try {
@@ -268,7 +275,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             ref var row = ref Storage.GetRef(slot);
             if (entity == default) entity = EntityStates.Rent();
             else ValidateMoveIn(entity);
-            row = value;
+            row = data;
             Version++;
             return PublishRow(entity, slot);
         }
@@ -284,12 +291,11 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity AddRowWithinCapacity(Entity entity, in TEntity data)
+    private Entity AddRowWithinCapacity(Entity entity, in TEntity data, int slot)
     {
         Version++;
-        var value = data;
-        var slot = Storage.Count++;
-        GetOwnedRef(slot) = value;
+        Storage.Count = slot + 1;
+        GetOwnedRef(slot) = data;
         return PublishRow(entity, slot);
     }
 
