@@ -4,15 +4,36 @@ namespace Sia;
 
 internal sealed class EntityState
 {
-    public IEntityHost? Host;
+    public enum MoveStatus : byte { None, Pending, MovedOut }
+
+    public IEntityHost? Host {
+        get;
+        set {
+            field = value;
+            Move = MoveStatus.None;
+        }
+    }
     public IEventSink<Entity>? EventSink;
     public int Slot = -1;
+    public MoveStatus Move;
     public bool Releasing;
     public bool NotifyingMigration;
     public bool HasPendingListenerCleanup;
     public ulong Token;
 
     public bool IsTransitioning => Releasing || NotifyingMigration;
+
+    public MoveStatus BeginMoveIn()
+    {
+        var previous = Move;
+        Move = MoveStatus.Pending;
+        return previous;
+    }
+
+    public void EndMoveIn(MoveStatus previous)
+    {
+        if (Move == MoveStatus.Pending) Move = previous;
+    }
 }
 
 internal sealed class EntityStatePool

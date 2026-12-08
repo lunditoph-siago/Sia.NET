@@ -170,8 +170,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public Entity Create(in TEntity initial, out Entity acquired)
     {
         World.EnsureOwnerThread();
+        var value = initial;
         ObjectDisposedException.ThrowIf(IsClosed, this);
-        var entity = InnerHost.Create(initial);
+        var entity = InnerHost.Create(value);
         acquired = entity;
         entity.GetStateUnchecked().Host = this;
         World.Count++;
@@ -188,10 +189,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public void Release(Entity entity)
     {
         World.EnsureOwnerThread();
-        var state = entity.GetState();
-        if (!ReferenceEquals(state.Host, this)) {
-            throw new InvalidOperationException("Entity belongs to another host.");
-        }
+        var state = GetEntityState(entity);
         if (state.NotifyingMigration) {
             throw new InvalidOperationException("Cannot release an entity during a migration callback.");
         }
@@ -219,6 +217,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             Release(entity, state);
         });
 
+    /// <summary>Gets a row reference after checking the owner thread and the entity's current host.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TEntity GetOwnedRef(Entity entity)
     {
@@ -448,6 +447,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     }
 
     public void MoveIn(Entity entity, in TEntity data, IEntityHost source)
+        => MoveInCore(entity, data, source);
+
+    private void MoveInCore(Entity entity, TEntity data, IEntityHost source)
     {
         World.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsClosed, this);
@@ -501,6 +503,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private EntityState GetEntityState(Entity entity)
     {
+        if (World.IsGrowingEntityStorage) throw new InvalidOperationException("Cannot modify an entity host during storage growth.");
         var state = entity.GetState();
         if (!ReferenceEquals(state.Host, this)) throw new InvalidOperationException("Entity belongs to another host.");
         return state;

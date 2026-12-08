@@ -6,28 +6,63 @@ namespace Sia;
 
 public partial class World
 {
+    internal sealed class HostActivity
+    {
+        private WeakReference<World>? _world;
+        internal int CallbackDepth;
+        internal bool IsGrowingStorage { get; private set; }
+
+        internal void AttachWorld(World world)
+        {
+            if (Volatile.Read(ref _world) is null) {
+                Interlocked.CompareExchange(ref _world, new(world), null);
+            }
+        }
+
+        // An escaped buffer borrows the world while growing storage.
+        internal World GetWorld() => _world?.TryGetTarget(out var owner) == true ? owner
+            : throw new InvalidOperationException("Cannot grow an entity buffer while its world is being finalized.");
+
+        internal void BeginStorageGrowth()
+        {
+            IsGrowingStorage = true;
+            CallbackDepth++;
+        }
+
+        internal void EndStorageGrowth()
+        {
+            CallbackDepth--;
+            IsGrowingStorage = false;
+        }
+    }
+
     public event Action<IReactiveEntityHost>? OnEntityHostAdded;
     public event Action<IReactiveEntityHost>? OnEntityHostRemoved;
 
     public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts.UnsafeRawValues;
     IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts.UnsafeRawValues;
 
+    internal readonly HostActivity HostState = new();
+    internal bool IsGrowingEntityStorage => HostState.IsGrowingStorage;
+    internal int HostCallbackDepth {
+        get => HostState.CallbackDepth;
+        set => HostState.CallbackDepth = value;
+    }
+
     private readonly SparseSet<IReactiveEntityHost> _hosts = [];
     private readonly HashSet<int> _initializingHosts = [];
     private IReactiveEntityHost? _closingHost;
     private bool _clearingHosts;
-    internal int HostCallbackDepth;
-    private readonly object _batchObserverLock = new();
     private bool? _hasNoBatchObservers;
 
     internal void InvalidateBatchObservers()
     {
-        lock (_batchObserverLock) _hasNoBatchObservers = null;
+        lock (HostState) _hasNoBatchObservers = null;
     }
 
     internal void UpdateBatchObservers(ref EntityMigrationHandler? handlers, EntityMigrationHandler? value, bool add)
     {
-        lock (_batchObserverLock) {
+        lock (HostState) {
             var updated = add
                 ? (EntityMigrationHandler?)Delegate.Combine(handlers, value)
                 : (EntityMigrationHandler?)Delegate.Remove(handlers, value);
@@ -39,7 +74,7 @@ public partial class World
     internal bool HasNoBatchObservers()
     {
         if (HostCallbackDepth != 0) return false;
-        lock (_batchObserverLock) {
+        lock (HostState) {
             if (_hasNoBatchObservers is { } cached) return cached;
             foreach (var host in Hosts) {
                 if (host is not IWorldBatchHost batch || batch.HasMigrationObservers) {

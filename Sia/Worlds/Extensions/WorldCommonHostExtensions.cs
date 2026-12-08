@@ -13,7 +13,8 @@ public static class WorldCommonHostExtensions
 
     public static Entity Create<TEntity>(this World world, in TEntity initial)
         where TEntity : struct, IHList
-        => world.GetArrayHost<TEntity>().Create(initial);
+        => world.TryGetHost<TEntity, ArrayEntityHost<TEntity>>(out var host)
+            ? host.Create(initial) : CreateInNewHost<TEntity, ArrayEntityHost<TEntity>>(world, initial);
 
     #endregion // ArrayHost
 
@@ -28,7 +29,13 @@ public static class WorldCommonHostExtensions
 
     public static Entity CreateUnmanaged<TEntity>(this World world, in TEntity initial)
         where TEntity : struct, IHList
-        => world.GetUnmanagedArrayHost<TEntity>().Create(initial);
+        => world.TryGetHost<TEntity, UnmanagedArrayEntityHost<TEntity>>(out var host)
+            ? host.Create(initial) : CreateInNewHost<TEntity, UnmanagedArrayEntityHost<TEntity>>(world, initial);
 
-    #endregion // ArrayHost
+    #endregion // UnmanagedArrayHost
+
+    private static Entity CreateInNewHost<TEntity, THost>(World world, TEntity initial)
+        where TEntity : struct, IHList
+        where THost : IEntityHost<TEntity>, new()
+        => world.AcquireHost<TEntity, THost>().Create(initial);
 }

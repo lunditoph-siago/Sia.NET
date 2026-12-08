@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -16,13 +17,35 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
         get;
         set {
             if (value == field) return;
-            if (value > _array.Length) Resize(value);
-            field = value;
+            if (IsReservingRows || _hostActivity is { IsGrowingStorage: true }) {
+                throw new InvalidOperationException("Cannot change the buffer count during entity storage growth.");
+            }
+            if (value > _array.Length) GrowToCount(value);
+            else field = value;
+
+            void GrowToCount(int count)
+            {
+                var activity = _hostActivity;
+                var world = activity?.GetWorld();
+                IsReservingRows = true;
+                activity?.BeginStorageGrowth();
+                try {
+                    Resize(count);
+                    field = count;
+                }
+                finally {
+                    activity?.EndStorageGrowth();
+                    IsReservingRows = false;
+                    GC.KeepAlive(world);
+                }
+            }
         }
     }
 
     private T[] _array;
     private object? _poolLock;
+    private World.HostActivity? _hostActivity;
+    internal bool IsReservingRows { get; set; }
 
     // A nonempty backing with a null marker has no escaped borrow.
     private T[]? _retainedArray;
@@ -39,8 +62,15 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
     public ArrayBuffer() : this(0) {}
 
-    internal void EnablePooling()
-        => Interlocked.CompareExchange(ref _poolLock, new object(), null);
+    internal void EnablePooling(World world)
+    {
+        var activity = world.HostState;
+        activity.AttachWorld(world);
+        _hostActivity = activity;
+        Interlocked.CompareExchange(ref _poolLock, new object(), null);
+    }
+
+    internal void DetachHost() => _hostActivity = null;
 
     internal void MarkExposed()
     {
@@ -163,49 +193,58 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
         }
     }
 
-    private void Resize(int requiredCapacity)
-    {
-        var capacity = 8;
-        while (capacity < requiredCapacity) { capacity *= 2; }
+    internal int BackingLength => _array.Length;
 
+    private static int CalculateArraySize(int requiredCapacity)
+    {
+        var powerOfTwo = BitOperations.RoundUpToPowerOf2((uint)requiredCapacity);
+        var capacity = (int)Math.Clamp(powerOfTwo, 8u, (uint)Array.MaxLength);
+        if (capacity < requiredCapacity) throw new OutOfMemoryException();
+        return capacity;
+    }
+
+    internal void Resize(int requiredCapacity)
+    {
+        var capacity = CalculateArraySize(requiredCapacity);
         var poolLock = Volatile.Read(ref _poolLock);
         if (poolLock is null) {
-            var next = _array;
-            Array.Resize(ref next, capacity);
-            PublishArray(next);
+            var resized = _array;
+            Array.Resize(ref resized, capacity);
+            PublishArray(resized);
             return;
         }
 
+        if (_detachedCapacity != 0) {
+            lock (poolLock) {
+                if (_detachedCapacity != 0) {
+                    PublishArray(new T[Math.Max(_detachedCapacity, capacity)]);
+                    return;
+                }
+                if (requiredCapacity <= _array.Length) return;
+            }
+        }
+
+        var clearOnReturn = RuntimeHelpers.IsReferenceOrContainsReferences<T>();
+        T[]? rental = null;
+        if (capacity is >= 1_024 and <= 131_072
+            && (long)capacity * Unsafe.SizeOf<T>() <= 2 * 1024 * 1024) {
+            var candidate = ArrayPool<T>.Shared.Rent(capacity);
+            if (candidate.Length == capacity) rental = candidate;
+            else ArrayPool<T>.Shared.Return(candidate, clearOnReturn);
+        }
+
+        var next = rental ?? new T[capacity];
+        T[]? previousRental;
         lock (poolLock) {
-            if (_detachedCapacity != 0) {
-                PublishArray(new T[Math.Max(_detachedCapacity, capacity)]);
-                return;
-            }
-
             var previous = _array;
-            var clearOnReturn = RuntimeHelpers.IsReferenceOrContainsReferences<T>();
-            T[]? rental = null;
-            if (capacity is >= 1_024 and <= 131_072
-                && (long)capacity * Unsafe.SizeOf<T>() <= 2 * 1024 * 1024) {
-                var candidate = ArrayPool<T>.Shared.Rent(capacity);
-                if (candidate.Length == capacity) {
-                    candidate.AsSpan(previous.Length).Clear();
-                    rental = candidate;
-                }
-                else {
-                    ArrayPool<T>.Shared.Return(candidate, clearOnReturn);
-                }
-            }
-
-            var next = rental ?? new T[capacity];
             // AsSpan exposes the full capacity, including rows past Count.
             previous.CopyTo(next, 0);
-            var previousRental = _rowBorrows == 0 && _retainedArray is null ? previous : null;
+            if (rental is not null) next.AsSpan(previous.Length).Clear();
+            previousRental = previous.Length != 0 && _rowBorrows == 0 && _retainedArray is null ? previous : null;
             _returnPending = false;
-
             PublishArray(next, retain: rental is null);
-            if (previousRental is not null) ArrayPool<T>.Shared.Return(previousRental, clearOnReturn);
         }
+        if (previousRental is not null) ArrayPool<T>.Shared.Return(previousRental, clearOnReturn);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
