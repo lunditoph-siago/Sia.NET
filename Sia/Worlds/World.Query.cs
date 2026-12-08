@@ -125,27 +125,26 @@ public partial class World
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Query(IEntityMatcher matcher, EntityHandler handler)
-    {
-        foreach (var host in _hosts.ValueSpan) {
-            if (host.Count != 0 && matcher.Match(host)) {
-                foreach (var entity in host) {
-                    handler(entity);
-                }
-            }
-        }
-    }
+        => Query(matcher, handler, static (in EntityHandler visit, Entity entity) => visit(entity));
 
+    /// <summary>Visits the hosts present at entry. Callbacks may register hosts for a later traversal.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Query<TData>(IEntityMatcher matcher, in TData data, EntityHandler<TData> handler)
     {
-        var hosts = _hosts.UnsafeRawValues;
-        for (var i = 0; i != hosts.Count; ++i) {
-            var host = hosts[i];
-            if (host.Count != 0 && matcher.Match(host)) {
-                foreach (var entity in host) {
-                    handler(data, entity);
+        EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        HostState.CallbackDepth++;
+        try {
+            foreach (var host in _hosts.ValueSpan) {
+                if (host.Count != 0 && matcher.Match(host)) {
+                    foreach (var entity in host) {
+                        handler(data, entity);
+                    }
                 }
             }
+        }
+        finally {
+            HostState.CallbackDepth--;
         }
     }
 
