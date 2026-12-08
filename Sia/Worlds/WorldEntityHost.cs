@@ -32,6 +32,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public event EntityHandler? OnEntityReleased;
     private EntityMigrationHandler? _onEntityMovedOut;
     private EntityMigrationHandler? _onEntityMovedIn;
+    private bool _disposed;
     private Outcome<Exception> _releaseResult;
 
     public event EntityMigrationHandler? OnEntityMovedOut {
@@ -54,8 +55,8 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public World World { get; }
     public TInnerHost InnerHost { get; }
 
-    public bool IsClosed => IsDisposed || InnerHost.IsClosed || World.IsClosingHost(this);
-    internal bool IsDisposed { get; private set; }
+    public bool IsClosed => _disposed || InnerHost.IsClosed || World.IsClosingHost(this);
+    internal bool IsDisposed => _disposed;
 
     public Type EntityType => InnerHost.EntityType;
     public EntityDescriptor Descriptor => InnerHost.Descriptor;
@@ -115,18 +116,19 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
 
     public void Dispose()
     {
-        if (IsDisposed) return;
+        if (_disposed) return;
         if (!World.IsDisposed && World.Actor is not { IsCompleted: true }) {
             World.EnsureOwnerThread();
         }
         if (World.HostCallbackDepth != 0 || World.Dispatcher.IsSending) {
             throw new InvalidOperationException("Cannot remove a host during entity callbacks or event dispatch.");
         }
-        IsDisposed = true;
+        _disposed = true;
+        var dispatcher = World.Dispatcher;
         HashSet<Entity>? candidates = null;
         var result = Outcome<Exception>.Success;
         try {
-            World.Dispatcher.DetachHostListeners(this, out candidates);
+            dispatcher.DetachHostListeners(this, out candidates);
         }
         catch (Exception error) {
             result = Outcome<Exception>.Failure(error);
@@ -136,7 +138,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             .Attempt(InnerHost, static (in host) => host.Dispose());
         if (candidates != null) {
             foreach (var entity in candidates) {
-                if (!entity.IsValid) World.Dispatcher.DetachEntityListeners(entity);
+                if (!entity.IsValid) dispatcher.DetachEntityListeners(entity);
             }
         }
         foreach (var observer in Delegate.EnumerateInvocationList(OnDisposed)) {

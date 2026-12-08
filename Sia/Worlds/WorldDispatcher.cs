@@ -131,7 +131,20 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
             }
             return;
         }
-        if (targets != null) {
+        candidates = SnapshotHostListenerTargets(host);
+        if (candidates is null) return;
+        var result = Outcome<Exception>.Success;
+        foreach (var entity in candidates) {
+            result = result.Attempt((dispatcher: this, host, entity), static (in item) =>
+                item.dispatcher.DetachHostMemberListeners(item.host, item.entity));
+        }
+        result.ThrowIfFailed();
+    }
+
+    private HashSet<Entity>? SnapshotHostListenerTargets(IEntityHost host)
+    {
+        HashSet<Entity>? candidates = null;
+        if (TargetListeners is { } targets) {
             foreach (EntityListeners listeners in targets) {
                 var entity = listeners.Target;
                 if (ReferenceEquals(entity.Host, host)) (candidates ??= []).Add(entity);
@@ -144,21 +157,18 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
                 }
             }
         }
-        if (candidates is null) return;
-        var result = Outcome<Exception>.Success;
-        foreach (var entity in candidates) {
-            result = result.Attempt((dispatcher: this, host, entity), static (in item) =>
-                item.dispatcher.DetachEntityListeners(item.host, item.entity));
-        }
-        result.ThrowIfFailed();
+        return candidates;
     }
 
-    private void DetachEntityListeners(IEntityHost host, Entity entity)
+    private void DetachHostMemberListeners(IEntityHost host, Entity entity)
     {
-        for (var attempt = 0; ReferenceEquals(entity.Host, host); attempt++) {
+        for (var attempt = 0; attempt < 2; attempt++) {
+            if (!ReferenceEquals(entity.Host, host) || entity.Slot < 0) return;
+            var versionBefore = host.Version;
+            if (!ReferenceEquals(entity.Host, host)) return;
             var slot = entity.Slot;
             if (slot < 0) return;
-            var version = host.Version;
+
             Entity current;
             try {
                 current = host.GetEntity(slot);
@@ -167,14 +177,14 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
                 current = default;
             }
             if (!ReferenceEquals(entity.Host, host)) return;
-            if (host.Version == version && entity.Slot == slot) {
-                if (current == entity) DetachEntityListeners(entity);
-                return;
-            }
-            if (attempt != 0) {
-                throw new InvalidOperationException("The host changed while detaching entity listeners.");
-            }
+            var versionAfter = host.Version;
+            if (!ReferenceEquals(entity.Host, host)) return;
+            if (versionAfter != versionBefore || entity.Slot != slot) continue;
+
+            if (current == entity) DetachEntityListeners(entity);
+            return;
         }
+        throw new InvalidOperationException("The host changed while detaching entity listeners.");
     }
 
     public override void Clear()
