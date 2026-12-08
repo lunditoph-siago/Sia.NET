@@ -104,13 +104,14 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     internal void DetachEntityListeners(Entity target)
     {
         if (IsSending || !HasNoUntypedListeners) base.UnlistenAll(target);
-        if (target.GetStateUnchecked() is { EventSink: not null } state && target.References(state)
-            && _eventSinks is { } sinks && sinks.Remove(state, out var token) && token.Value == state.Token) {
+        if (_eventSinks is { } sinks && target.GetStateUnchecked() is { } state
+            && (state.EventSink != null ? target.References(state) : !target.IsValid)
+            && sinks.Remove(state, out var token) && token.Value == state.Token) {
             state.EventSink = null;
         }
     }
 
-    internal void DetachHostListeners<TEntity, TInnerHost>(WorldEntityHost<TEntity, TInnerHost> host, out HashSet<Entity>? candidates)
+    internal void DetachHostListeners<TEntity, TInnerHost>(WorldEntityHost<TEntity, TInnerHost> host, out Dictionary<Entity, bool>? candidates)
         where TEntity : struct, IHList
         where TInnerHost : IEntityHost<TEntity>, new()
     {
@@ -134,40 +135,56 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         candidates = SnapshotHostListenerTargets(host);
         if (candidates is null) return;
         var result = Outcome<Exception>.Success;
-        foreach (var entity in candidates) {
-            result = result.Attempt((dispatcher: this, host, entity), static (in item) =>
-                item.dispatcher.DetachHostMemberListeners(item.host, item.entity));
+        foreach (var entity in candidates.Keys) {
+            try {
+                candidates[entity] = IsHostMember(host, entity);
+            }
+            catch (Exception error) {
+                result = result.Combine(Outcome<Exception>.Failure(error));
+            }
         }
         result.ThrowIfFailed();
     }
 
-    private HashSet<Entity>? SnapshotHostListenerTargets(IEntityHost host)
+    private Dictionary<Entity, bool>? SnapshotHostListenerTargets(IEntityHost host)
     {
-        HashSet<Entity>? candidates = null;
+        Dictionary<Entity, bool>? candidates = null;
         if (TargetListeners is { } targets) {
             foreach (EntityListeners listeners in targets) {
                 var entity = listeners.Target;
-                if (ReferenceEquals(entity.Host, host)) (candidates ??= []).Add(entity);
+                if (ReferenceEquals(entity.Host, host)) (candidates ??= []).TryAdd(entity, false);
             }
         }
         if (_eventSinks is { } sinks) {
             foreach (var (state, token) in sinks) {
                 if (ReferenceEquals(state.Host, host) && state.Token == token.Value) {
-                    (candidates ??= []).Add(new(state));
+                    (candidates ??= []).TryAdd(new(state), false);
                 }
             }
         }
         return candidates;
     }
 
-    private void DetachHostMemberListeners(IEntityHost host, Entity entity)
+    internal void DetachRemainingHostMember(IEntityHost host, Entity entity)
+    {
+        bool member;
+        try {
+            member = IsHostMember(host, entity);
+        }
+        catch (ObjectDisposedException) {
+            member = ReferenceEquals(entity.Host, host) && entity.Slot >= 0;
+        }
+        if (member || !entity.IsValid) DetachEntityListeners(entity);
+    }
+
+    private static bool IsHostMember(IEntityHost host, Entity entity)
     {
         for (var attempt = 0; attempt < 2; attempt++) {
-            if (!ReferenceEquals(entity.Host, host) || entity.Slot < 0) return;
+            if (!ReferenceEquals(entity.Host, host) || entity.Slot < 0) return false;
             var versionBefore = host.Version;
-            if (!ReferenceEquals(entity.Host, host)) return;
+            if (!ReferenceEquals(entity.Host, host)) return false;
             var slot = entity.Slot;
-            if (slot < 0) return;
+            if (slot < 0) return false;
 
             Entity current;
             try {
@@ -176,13 +193,12 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
             catch (Exception error) when (error is ArgumentOutOfRangeException or IndexOutOfRangeException or KeyNotFoundException) {
                 current = default;
             }
-            if (!ReferenceEquals(entity.Host, host)) return;
+            if (!ReferenceEquals(entity.Host, host)) return false;
             var versionAfter = host.Version;
-            if (!ReferenceEquals(entity.Host, host)) return;
+            if (!ReferenceEquals(entity.Host, host)) return false;
             if (versionAfter != versionBefore || entity.Slot != slot) continue;
 
-            if (current == entity) DetachEntityListeners(entity);
-            return;
+            return current == entity;
         }
         throw new InvalidOperationException("The host changed while detaching entity listeners.");
     }

@@ -125,7 +125,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
         _disposed = true;
         var dispatcher = World.Dispatcher;
-        HashSet<Entity>? candidates = null;
+        Dictionary<Entity, bool>? candidates = null;
         var result = Outcome<Exception>.Success;
         try {
             dispatcher.DetachHostListeners(this, out candidates);
@@ -137,8 +137,14 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             .Attempt(this, static (in host) => host.World.Count -= host.InnerHost.Count)
             .Attempt(InnerHost, static (in host) => host.Dispose());
         if (candidates != null) {
-            foreach (var entity in candidates) {
-                if (!entity.IsValid) dispatcher.DetachEntityListeners(entity);
+            foreach (var (entity, member) in candidates) {
+                if (!entity.IsValid) {
+                    dispatcher.DetachEntityListeners(entity);
+                }
+                else if (member && ReferenceEquals(entity.Host, this)) {
+                    result = result.Attempt((dispatcher, host: this, entity), static (in item) =>
+                        item.dispatcher.DetachRemainingHostMember(item.host, item.entity));
+                }
             }
         }
         foreach (var observer in Delegate.EnumerateInvocationList(OnDisposed)) {
