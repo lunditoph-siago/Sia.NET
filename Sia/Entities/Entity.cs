@@ -185,11 +185,17 @@ public readonly partial struct Entity : IEquatable<Entity>
             throw new InvalidOperationException("The entity changed hosts during component access.");
         }
         var slot = state.Slot;
-        ref var byteRef = ref host.GetByteRef(slot);
-        if (!ReferenceEquals(Host, host) || state.Slot != slot) {
-            throw new InvalidOperationException("The entity changed rows during component access.");
+        if (host is IWorldBatchHost { IsExactArrayHost: true }) return ref host.GetByteRef(slot);
+
+        var version = host.Version;
+        if (host.GetEntity(slot) == this && host.Version == version
+            && state.Slot == slot && ReferenceEquals(Host, host)) {
+            ref var row = ref host.GetByteRef(slot);
+            if (host.Version == version && state.Slot == slot && ReferenceEquals(Host, host)) {
+                return ref row;
+            }
         }
-        return ref byteRef;
+        throw new InvalidOperationException("The entity changed rows during component access.");
     }
 
     public Entity Add<TComponent>()
