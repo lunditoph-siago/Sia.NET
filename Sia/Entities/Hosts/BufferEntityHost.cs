@@ -106,6 +106,11 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             ThrowIfGrowingRows();
             return AddRowWithinCapacity(EntityStates.Rent(), initial);
         }
+        if (Storage is not (ArrayBuffer<TEntity> or UnmanagedArrayBuffer<TEntity>)) {
+            var slot = GetAppendSlot();
+            EnsureRowCapacity(checked(slot + 1));
+            return AddBufferRow(default, initial, slot);
+        }
         EnsureRowCapacity(checked(Storage.Count + 1));
         return AddRowWithinCapacity(EntityStates.Rent(), initial);
     }
@@ -165,6 +170,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         GetOwnedRef(lastSlot) = default!;
         _entities.RemoveAt(lastSlot);
         state.Slot = -1;
+        state.Move = EntityState.MoveStatus.MovedOut;
         Storage.Count--;
     }
 
@@ -175,15 +181,44 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
-        if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
-            throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
+        var previous = state.BeginMoveIn();
+        try {
+            if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
+                throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
+            }
+            var entities = source.UnsafeGetEntitySpan();
+            if ((uint)state.Slot < (uint)entities.Length && entities[state.Slot] == entity) {
+                throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
+            }
+            var slot = GetAppendSlot();
+            EnsureRowCapacity(checked(slot + 1));
+            ValidateMoveIn(entity);
+            if (Storage is ArrayBuffer<TEntity> or UnmanagedArrayBuffer<TEntity>) AddRowWithinCapacity(entity, data);
+            else AddBufferRow(entity, data, slot);
         }
-        var entities = source.UnsafeGetEntitySpan();
-        if ((uint)state.Slot < (uint)entities.Length && entities[state.Slot] == entity) {
-            throw new InvalidOperationException("Entity has not moved out of a source host in this world.");
+        catch {
+            state.EndMoveIn(previous);
+            throw;
         }
-        EnsureRowCapacity(checked(Storage.Count + 1));
-        AddRowWithinCapacity(entity, data);
+    }
+
+    private int GetAppendSlot()
+    {
+        ThrowIfGrowingRows();
+        var version = Version;
+        var slot = Storage.Count;
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (version != Version) throw new InvalidOperationException("The destination changed while reading its row count.");
+        return slot;
+    }
+
+    private void ValidateMoveIn(Entity entity)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var state = entity.GetCurrentState();
+        if (state.Move != EntityState.MoveStatus.Pending || state.IsTransitioning) {
+            throw new InvalidOperationException("The entity changed during migration.");
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -220,6 +255,32 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         _growingRows = reserving;
         if (Storage is ArrayBuffer<TEntity> array) array.IsReservingRows = reserving;
         else if (Storage is UnmanagedArrayBuffer<TEntity> unmanaged) unmanaged.IsReservingRows = reserving;
+    }
+
+    private Entity AddBufferRow(Entity entity, in TEntity data, int slot)
+    {
+        var world = World;
+        var value = data;
+        _growingRows = true;
+        if (world != null) world.HostCallbackDepth++;
+        try {
+            Storage.Count = checked(slot + 1);
+            ref var row = ref Storage.GetRef(slot);
+            if (entity == default) entity = EntityStates.Rent();
+            else ValidateMoveIn(entity);
+            row = value;
+            Version++;
+            return PublishRow(entity, slot);
+        }
+        catch (Exception error) {
+            return Outcome<Exception>.Failure(error)
+                .Attempt((host: this, slot), static (in item) => item.host.Storage.Count = item.slot)
+                .ThrowFailure<Entity>();
+        }
+        finally {
+            _growingRows = false;
+            if (world != null) world.HostCallbackDepth--;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
