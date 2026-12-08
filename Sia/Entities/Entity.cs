@@ -156,15 +156,7 @@ public readonly partial struct Entity : IEquatable<Entity>
     {
         var host = GetState().Host!;
         nint offset = host.Descriptor.GetOffset<TComponent>();
-        var state = GetState();
-        if (!ReferenceEquals(state.Host, host)) {
-            throw new InvalidOperationException("The entity changed hosts during component access.");
-        }
-        var slot = state.Slot;
-        ref var byteRef = ref host.GetByteRef(slot);
-        if (!ReferenceEquals(Host, host) || state.Slot != slot) {
-            throw new InvalidOperationException("The entity changed rows during component access.");
-        }
+        ref var byteRef = ref GetRowRef(host);
         return ref Unsafe.As<byte, TComponent>(
             ref Unsafe.AddByteOffset(ref byteRef, offset));
     }
@@ -180,6 +172,14 @@ public readonly partial struct Entity : IEquatable<Entity>
         catch {
             return ref Unsafe.NullRef<TComponent>();
         }
+        ref var byteRef = ref GetRowRef(host);
+        return ref Unsafe.As<byte, TComponent>(
+            ref Unsafe.AddByteOffset(ref byteRef, offset));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte GetRowRef(IEntityHost host)
+    {
         var state = GetState();
         if (!ReferenceEquals(state.Host, host)) {
             throw new InvalidOperationException("The entity changed hosts during component access.");
@@ -189,8 +189,7 @@ public readonly partial struct Entity : IEquatable<Entity>
         if (!ReferenceEquals(Host, host) || state.Slot != slot) {
             throw new InvalidOperationException("The entity changed rows during component access.");
         }
-        return ref Unsafe.As<byte, TComponent>(
-            ref Unsafe.AddByteOffset(ref byteRef, offset));
+        return ref byteRef;
     }
 
     public Entity Add<TComponent>()
