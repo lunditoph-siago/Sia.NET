@@ -12,11 +12,15 @@ internal interface IWorldBatchHost
     World World { get; }
     bool IsExactArrayHost { get; }
     bool HasMigrationObservers { get; }
-    void Create(out Entity entity);
+}
+
+internal interface IDeserializingEntityHost
+{
+    bool TryCreate(Entity reserved, out Entity entity);
 }
 
 public sealed class WorldEntityHost<TEntity, TInnerHost>
-    : IEntityHost<TEntity>, IReactiveEntityHost, IWorldBatchHost, IEntityHost.IMembership
+    : IEntityHost<TEntity>, IReactiveEntityHost, IWorldBatchHost, IDeserializingEntityHost, IEntityHost.IMembership
     where TEntity : struct, IHList
     where TInnerHost : IEntityHost<TEntity>, new()
 {
@@ -166,7 +170,41 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity Create(in TEntity initial) => Create(initial, out _);
 
-    void IWorldBatchHost.Create(out Entity entity) => Create(default, out entity);
+    bool IDeserializingEntityHost.TryCreate(Entity reserved, out Entity entity)
+    {
+        if (reserved == default) {
+            Create(default, out entity);
+            return true;
+        }
+
+        World.EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsClosed, this);
+        World.BeginHostOperation();
+        Exception? operationFailure = null;
+        try {
+            if (InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>) && InnerHost is ArrayEntityHost<TEntity> managed) {
+                managed.CreateReserved(reserved);
+            }
+            else if (InnerHost.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>)
+                && InnerHost is UnmanagedArrayEntityHost<TEntity> unmanaged) {
+                unmanaged.CreateReserved(reserved);
+            }
+            else {
+                entity = default;
+                return false;
+            }
+            entity = reserved;
+            PublishCreated(reserved);
+            return true;
+        }
+        catch (Exception error) {
+            operationFailure = error;
+            throw;
+        }
+        finally {
+            World.EndHostOperation(operationFailure);
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity Create(in TEntity initial, out Entity acquired)
@@ -179,14 +217,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         try {
             var entity = InnerHost.Create(value);
             acquired = entity;
-            entity.GetStateUnchecked().Host = this;
-            World.Count++;
-            OnEntityCreated?.Invoke(entity);
-            if (!entity.IsValid) return entity;
-            World.Dispatcher.Send(entity, WorldEvents.Add.Instance);
-            if (entity.IsValid) {
-                TEntity.HandleTypes(new EntityAddEventSender(entity, World.Dispatcher));
-            }
+            PublishCreated(entity);
             return entity;
         }
         catch (Exception error) {
@@ -195,6 +226,18 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
         finally {
             World.EndHostOperation(operationFailure);
+        }
+    }
+
+    private void PublishCreated(Entity entity)
+    {
+        entity.GetStateUnchecked().Host = this;
+        World.Count++;
+        OnEntityCreated?.Invoke(entity);
+        if (!entity.IsValid) return;
+        World.Dispatcher.Send(entity, WorldEvents.Add.Instance);
+        if (entity.IsValid) {
+            TEntity.HandleTypes(new EntityAddEventSender(entity, World.Dispatcher));
         }
     }
 
