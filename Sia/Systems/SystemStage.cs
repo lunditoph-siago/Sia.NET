@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using CommunityToolkit.HighPerformance;
 
 namespace Sia;
@@ -34,23 +35,29 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
         private readonly List<Entity> _entities = [];
         private readonly Dictionary<EntityId, CollectedSlot> _collectedSlots;
+        private readonly bool _isExactArrayHost;
         private bool _disposed;
 
         public CollectedEntityHost(IReactiveEntityHost host, Dictionary<EntityId, CollectedSlot> collectedSlots)
         {
             Host = host;
             _collectedSlots = collectedSlots;
+            _isExactArrayHost = host is IWorldBatchHost { IsExactArrayHost: true };
             Host.OnEntityReleased += OnEntityReleased;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Add(Entity entity)
         {
-            if (_collectedSlots.TryGetValue(entity.Id, out var previous)) {
-                if (ReferenceEquals(previous.CollectedHost, this)) return;
-                previous.CollectedHost.RemoveAt(previous.Index);
+            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_collectedSlots, entity.Id, out var exists);
+            if (exists) {
+                if (ReferenceEquals(slot.CollectedHost, this)) return;
+                slot.CollectedHost.RemoveAt(slot.Index);
+                _collectedSlots.Add(entity.Id, new(this, _entities.Count));
             }
-            _collectedSlots.Add(entity.Id, new(this, _entities.Count));
+            else {
+                slot = new(this, _entities.Count);
+            }
             Version++;
             _entities.Add(entity);
         }
@@ -83,10 +90,29 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 if (ReferenceEquals(currentHost, Host)) {
                     continue;
                 }
-                RemoveAt(index);
-                if (currentHost is not null && hosts.TryGetValue(currentHost, out var destination)) {
+                if (currentHost is null) {
+                    RemoveAt(index);
+                    continue;
+                }
+                var version = Version;
+                var matched = hosts.TryGetValue(currentHost, out var destination);
+                if (!ReferenceEquals(entity.Host, currentHost)) {
+                    index = _entities.Count;
+                    continue;
+                }
+                var sourceIndex = index;
+                if (version != Version) {
+                    index = _entities.Count;
+                    if (!_collectedSlots.TryGetValue(entity.Id, out var slot) || !ReferenceEquals(slot.CollectedHost, this)) {
+                        continue;
+                    }
+                    sourceIndex = slot.Index;
+                }
+                RemoveAt(sourceIndex);
+                if (matched) {
                     destination.CollectedHost.Add(entity);
                 }
+                index = Math.Min(index, _entities.Count);
             }
         }
 
@@ -125,12 +151,18 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
         private int GetHostSlot(int slot)
         {
-            var state = _entities[slot].GetState();
-            if (!ReferenceEquals(state.Host, Host)) {
-                throw new InvalidOperationException("Entity belongs to another host.");
+            var entity = _entities[slot];
+            var state = entity.GetState();
+            var hostSlot = state.Slot;
+            if (ReferenceEquals(state.Host, Host) && hostSlot >= 0
+                && (_isExactArrayHost || MatchesHostSlot(entity, state, hostSlot))) {
+                return hostSlot;
             }
-            return state.Slot;
+            throw new InvalidOperationException("Entity belongs to another host.");
         }
+
+        private bool MatchesHostSlot(Entity entity, EntityState state, int slot)
+            => Host.GetEntity(slot) == entity && state.Slot == slot && ReferenceEquals(entity.Host, Host);
 
         public void MoveOut(Entity entity, IEntityHost destination)
             => Host.MoveOut(entity, destination);
