@@ -9,7 +9,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     public delegate bool Listener<UEvent>(TTarget target, in UEvent e)
         where UEvent : TEvent;
 
-    private sealed class ListenerList : List<object?>
+    private protected class ListenerList : List<object?>
     {
         public TKey Key { get; set; } = default!;
         public bool Targeted { get; init; }
@@ -40,6 +40,11 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     private readonly Stack<ListenerList> _targetListenersPool = new();
 
     protected abstract TKey GetKey(TTarget target);
+    private protected Dictionary<TKey, ListenerList>.ValueCollection? TargetListeners
+        => _targetListeners.Count == 0 ? null : _targetListeners.Values;
+
+    private protected virtual ListenerList BindTarget(ListenerList? listeners, TTarget target)
+        => listeners ?? new() { Targeted = true };
 
     private ListenerList? FindEventListeners(int typeIndex)
         => typeIndex < _eventListeners.Count ? _eventListeners.GetRef(typeIndex) : null;
@@ -64,7 +69,8 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     {
         var key = GetKey(target);
         if (!_targetListeners.TryGetValue(key, out var listeners)) {
-            listeners = _targetListenersPool.TryPop(out var result) ? result : new() { Targeted = true };
+            _targetListenersPool.TryPop(out var pooled);
+            listeners = BindTarget(pooled, target);
             listeners.Key = key;
             _targetListeners.Add(key, listeners);
         }
@@ -136,8 +142,18 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     public virtual void UnlistenAll(TTarget target)
     {
         GuardNotSending();
+        RetireTargetListeners(target);
+    }
 
-        if (_targetListeners.Remove(GetKey(target), out var listeners)) {
+    internal void RetireTargetListeners(TTarget target)
+    {
+        var key = GetKey(target);
+        if (IsSending) {
+            if (_targetListeners.TryGetValue(key, out var active)) {
+                for (var i = 0; i < active.Count; i++) MarkListenerForRemoval(active, i);
+            }
+        }
+        else if (_targetListeners.Remove(key, out var listeners)) {
             listeners.Clear();
             listeners.Key = default!;
             _targetListenersPool.Push(listeners);

@@ -23,6 +23,28 @@ public sealed class OwnedEventTests
         }
     }
 
+    private sealed class VersionCallbacksHost : ArrayEntityHost<HList<int, EmptyHList>>, IEntityHost
+    {
+        public Action? ReadingVersion { get; set; }
+        public int SlotReads { get; private set; }
+
+        int IEntityHost.Version
+        {
+            get
+            {
+                var version = Version;
+                ReadingVersion?.Invoke();
+                return version;
+            }
+        }
+
+        Entity IEntityHost.GetEntity(int slot)
+        {
+            SlotReads++;
+            return GetEntity(slot);
+        }
+    }
+
     [Fact]
     public void OwnedEvents_DispatchDeclaredTypesAndPreserveObservers()
     {
@@ -124,5 +146,37 @@ public sealed class OwnedEventTests
         using var b = new World();
         var entity = a.Create(HList.From(1));
         Assert.Throws<ArgumentException>(() => b.Dispatcher.AttachEventSink(entity, new Sink(_ => {})));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ClosingHost_PreservesSubscriptionsWhenVersionReadMigratesEntity(int migrationRead)
+    {
+        using var world = new World();
+        var source = world.AcquireHost<HList<int, EmptyHList>, VersionCallbacksHost>();
+        var destination = world.GetArrayHost<HList<int, EmptyHList>>();
+        var data = HList.From(17);
+        var entity = source.Create(data);
+        var trace = new List<string>();
+        world.Dispatcher.AttachEventSink(entity, new Sink(_ => trace.Add("owner")));
+        world.Dispatcher.Listen(entity, new Observer(_ => trace.Add("target")));
+
+        var versionReads = 0;
+        source.InnerHost.ReadingVersion = () => {
+            if (++versionReads != migrationRead) return;
+            source.MoveOut(entity, destination);
+            destination.MoveIn(entity, data, source);
+        };
+
+        source.Dispose();
+
+        Assert.Same(destination, entity.Host);
+        Assert.Equal(0, entity.Slot);
+        Assert.Equal(17, entity.Get<int>());
+        Assert.Equal(1, world.Count);
+        world.Send(entity, new Ping());
+        Assert.Equal(new[] { "owner", "target" }, trace);
+        Assert.Equal(migrationRead - 1, source.InnerHost.SlotReads);
     }
 }
