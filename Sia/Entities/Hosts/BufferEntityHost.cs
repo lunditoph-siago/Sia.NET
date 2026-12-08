@@ -111,13 +111,13 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             throw new InvalidOperationException("Cannot release an entity during a migration callback.");
         }
         MoveOut(state);
-        if (state.ListenerCleanupDepth != 0) DetachClosingTarget(state);
+        if (state.HasPendingListenerCleanup) DetachClosingTarget(state);
         EntityStates.Return(state);
     }
 
     private void DetachClosingTarget(EntityState state)
     {
-        state.ListenerCleanupDepth = 0;
+        state.HasPendingListenerCleanup = false;
         ((state.Host as IWorldBatchHost)?.World ?? World)?.Dispatcher.DetachClosingTarget(state);
     }
 
@@ -480,7 +480,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         _disposed = true;
         foreach (var entity in _entities) {
             var state = entity.GetStateUnchecked();
-            if (state.ListenerCleanupDepth != 0) DetachClosingTarget(state);
+            if (state.HasPendingListenerCleanup) DetachClosingTarget(state);
             if (_ownsEntityStates) {
                 state.Host = null;
                 state.Slot = -1;

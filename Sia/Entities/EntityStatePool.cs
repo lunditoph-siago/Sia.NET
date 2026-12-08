@@ -9,7 +9,7 @@ internal sealed class EntityState
     public int Slot = -1;
     public bool Releasing;
     public bool NotifyingMigration;
-    public ushort ListenerCleanupDepth;
+    public bool HasPendingListenerCleanup;
     public ulong Token;
 
     public bool IsTransitioning => Releasing || NotifyingMigration;

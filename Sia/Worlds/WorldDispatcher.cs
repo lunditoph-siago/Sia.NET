@@ -164,10 +164,19 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     internal void EndHostListenerCleanup()
     {
         var scopes = _closingTargets!;
-        foreach (var (entity, _) in scopes[^1]) {
-            if (entity.IsValid) entity.GetStateUnchecked().ListenerCleanupDepth--;
-        }
+        var targets = scopes[^1];
         scopes.RemoveAt(scopes.Count - 1);
+        foreach (var (entity, _) in targets) {
+            if (!entity.IsValid) continue;
+            var pending = false;
+            foreach (var outer in scopes) {
+                if (outer.ContainsKey(entity)) {
+                    pending = true;
+                    break;
+                }
+            }
+            entity.GetStateUnchecked().HasPendingListenerCleanup = pending;
+        }
     }
 
     private Dictionary<Entity, bool>? SnapshotHostListenerTargets(IEntityHost host)
@@ -177,7 +186,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
             foreach (EntityListeners listeners in targets) {
                 var entity = listeners.Target;
                 if (ReferenceEquals(entity.Host, host) && (candidates ??= []).TryAdd(entity, false)) {
-                    entity.GetStateUnchecked().ListenerCleanupDepth++;
+                    entity.GetStateUnchecked().HasPendingListenerCleanup = true;
                 }
             }
         }
@@ -185,7 +194,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
             foreach (var (state, token) in sinks) {
                 if (ReferenceEquals(state.Host, host) && state.Token == token.Value
                     && (candidates ??= []).TryAdd(new(state), false)) {
-                    state.ListenerCleanupDepth++;
+                    state.HasPendingListenerCleanup = true;
                 }
             }
         }
