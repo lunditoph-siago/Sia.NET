@@ -169,10 +169,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public void Release(Entity entity)
     {
         World.EnsureOwnerThread();
-        var state = entity.GetState();
-        if (!ReferenceEquals(state.Host, this)) {
-            throw new InvalidOperationException("Entity belongs to another host.");
-        }
+        var state = GetEntityState(entity);
         if (state.NotifyingMigration) {
             throw new InvalidOperationException("Cannot release an entity during a migration callback.");
         }
@@ -200,6 +197,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             Release(entity, state);
         });
 
+    /// <summary>Gets a row reference after checking the owner thread and the entity's current host.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TEntity GetOwnedRef(Entity entity)
     {
@@ -482,6 +480,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private EntityState GetEntityState(Entity entity)
     {
+        if (World.IsGrowingEntityStorage) throw new InvalidOperationException("Cannot modify an entity host during storage growth.");
         var state = entity.GetState();
         if (!ReferenceEquals(state.Host, this)) throw new InvalidOperationException("Entity belongs to another host.");
         return state;
