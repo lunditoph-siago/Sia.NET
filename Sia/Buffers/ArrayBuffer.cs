@@ -53,7 +53,6 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
     private World.HostActivity? _hostActivity;
     internal bool IsReservingRows { get; set; }
 
-    // A nonempty backing with a null marker has no escaped borrow.
     private T[]? _retainedArray;
     private bool _exposed;
     private int _rowBorrows;
@@ -168,20 +167,17 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
             ArrayPool<T>.Shared.Return(rows, clearArray: true);
         }
         catch (OutOfMemoryException) {
-            // The detached array can be collected.
         }
     }
 
     private T[] PublishArray(T[] array, bool retain = true, int detachedCapacity = 0)
     {
         _detachedCapacity = detachedCapacity;
-        // Publish the marker before the new backing can be borrowed.
         Volatile.Write(ref _retainedArray, retain ? array : null);
         Volatile.Write(ref _array, array);
         return array;
     }
 
-    // The mutation owner uses this alias for immediate row operations.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref T GetOwnedRef(int slot) => ref _array[slot];
 
@@ -243,7 +239,6 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
         T[]? previousRental;
         lock (poolLock) {
             var previous = _array;
-            // AsSpan exposes the full capacity, including rows past Count.
             previous.CopyTo(next, 0);
             if (rental is not null) next.AsSpan(previous.Length).Clear();
             previousRental = previous.Length != 0 && _rowBorrows == 0 && _retainedArray is null ? previous : null;

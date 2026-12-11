@@ -134,7 +134,6 @@ public sealed class RunnerBarrier
     {
         var barrier = s_recordingBarrierPool.Get();
 #if !BROWSER
-        // Keep one caller participant throughout submission, even if workers finish early.
         barrier.Raw.AddParticipant();
 #endif
         return barrier;
@@ -266,7 +265,6 @@ public sealed class RunnerBarrier
 #endif
         }
         catch (ThreadInterruptedException error) {
-            // Drain every worker borrowing the caller's span before retiring this lease.
             while (ParticipantCount > callerParticipants) {
                 try {
                     spinner.SpinOnce();

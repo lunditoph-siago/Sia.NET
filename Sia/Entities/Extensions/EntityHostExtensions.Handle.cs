@@ -22,9 +22,10 @@ public static partial class EntityHostExtensions
         runner.Run(count, new(host, handler),
             static (in HandleData data, (int, int) range) => {
                 var host = data.Host;
-                var version = host.Version;
+                HostVersionGuard version = default;
+                version.Capture(host);
                 data.Handler(host, range.Item1, range.Item2);
-                GuardVersion(version, host.Version);
+                version.Check(host);
             },
             barrier);
     }
@@ -42,9 +43,10 @@ public static partial class EntityHostExtensions
         runner.Run(count, new(host, userData, handler),
             static (in HandleData<TData> data, (int, int) range) => {
                 var host = data.Host;
-                var version = host.Version;
+                HostVersionGuard version = default;
+                version.Capture(host);
                 data.Handler(host, data.UserData, range.Item1, range.Item2);
-                GuardVersion(version, host.Version);
+                version.Check(host);
             },
             barrier);
     }

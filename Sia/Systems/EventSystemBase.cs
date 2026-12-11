@@ -245,7 +245,6 @@ public abstract class SnapshotEventSystemBase<TSnapshot>(SystemChain? children =
             finally {
                 _pendingSnapshots.RemoveAt(index);
             }
-            // Snapshot may dispose the stage and remount this system.
             if (version != _subscriptionVersion) {
                 return false;
             }

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -33,15 +32,6 @@ internal static class EntityExtensionsCommon
     {
         if (span.Length < requiredSize) {
             throw new ArgumentException("Span length is not sufficient");
-        }
-    }
-
-    [Conditional("DEBUG")]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void GuardVersion(int currentVersion, int requiredVersion)
-    {
-        if (currentVersion != requiredVersion) {
-            throw new InvalidOperationException("Entity host cannot be modified during the task");
         }
     }
 
@@ -160,8 +150,6 @@ internal static class EntityExtensionsCommon
 
         public virtual int Close()
         {
-            // The sign bit closes admission. The other bits count callbacks still
-            // allowed to borrow host storage. Close admission before any wait.
             Interlocked.Or(ref _state, Closed);
             ThreadInterruptedException? interruption = null;
             var spinner = new SpinWait();
@@ -240,7 +228,6 @@ internal static class EntityExtensionsCommon
                     completion.WaitAndReturnRecording();
                 }
                 catch {
-                    // Preserve the submission failure after draining accepted work.
                 }
                 throw;
             }

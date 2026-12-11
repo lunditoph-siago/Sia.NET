@@ -127,7 +127,6 @@ public partial class World
     public void Query(IEntityMatcher matcher, EntityHandler handler)
         => Query(matcher, handler, static (in EntityHandler visit, Entity entity) => visit(entity));
 
-    /// <summary>Visits the hosts present at entry. Callbacks may register hosts for a later traversal.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Query<TData>(IEntityMatcher matcher, in TData data, EntityHandler<TData> handler)
     {

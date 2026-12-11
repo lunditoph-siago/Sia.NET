@@ -53,8 +53,25 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     internal bool HasMigrationObservers
         => Volatile.Read(ref _onEntityMovedOut) is not null || Volatile.Read(ref _onEntityMovedIn) is not null;
 
-    bool IWorldBatchHost.IsExactArrayHost => typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
-        && InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>);
+    bool IWorldBatchHost.IsExactArrayHost => _isManagedArrayHost;
+
+    private readonly bool _isManagedArrayHost;
+    private readonly UnmanagedArrayEntityHost<TEntity>? _nativeHost;
+
+    private static UnmanagedArrayEntityHost<TEntity>? FindNativeHost(TInnerHost inner)
+        => typeof(TInnerHost) == typeof(UnmanagedArrayEntityHost<TEntity>)
+            && inner.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>)
+            ? (UnmanagedArrayEntityHost<TEntity>)(IEntityHost<TEntity>)inner
+            : null;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    ref byte IEntityHost.BorrowArrayRowOrNull(EntityState state, ulong token, int slot)
+    {
+        if (_nativeHost is { } native) return ref native.GetByteRef(slot, state, token);
+        if (_isManagedArrayHost) return ref InnerHost.GetByteRef(slot);
+        return ref Unsafe.NullRef<byte>();
+    }
+
     bool IWorldBatchHost.HasMigrationObservers => HasMigrationObservers;
 
     bool IEntityHost.IMembership.Contains(Entity entity) => InnerHost.ContainsEntity(entity);
@@ -80,6 +97,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         World = world;
         innerHost.OnInitialize(world);
         InnerHost = innerHost;
+        _isManagedArrayHost = typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
+            && innerHost.GetType() == typeof(ArrayEntityHost<TEntity>);
+        _nativeHost = FindNativeHost(innerHost);
     }
 
     public WorldEntityHost(World world)
@@ -94,17 +114,19 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             throw;
         }
         InnerHost = inner;
+        _isManagedArrayHost = typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>);
+        if (typeof(TInnerHost) == typeof(UnmanagedArrayEntityHost<TEntity>)) {
+            _nativeHost = (UnmanagedArrayEntityHost<TEntity>)(IEntityHost<TEntity>)inner;
+        }
     }
 
     public unsafe IEntityHost<UEntity> GetSiblingHost<UEntity>()
         where UEntity : struct, IHList
     {
-        if (typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
-            && InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>)) {
+        if (_isManagedArrayHost) {
             return World.AcquireHost<UEntity, ArrayEntityHost<UEntity>>();
         }
-        if (typeof(TInnerHost) == typeof(UnmanagedArrayEntityHost<TEntity>)
-            && InnerHost.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>)) {
+        if (_nativeHost is not null) {
             return World.AcquireHost<UEntity, UnmanagedArrayEntityHost<UEntity>>();
         }
         IEntityHost<UEntity>? host = null;
@@ -273,7 +295,6 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             Release(entity, state);
         });
 
-    /// <summary>Gets a row reference after checking the owner thread and the entity's current host.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TEntity GetOwnedRef(Entity entity)
     {
@@ -397,13 +418,16 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
-        if (typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
-            && InnerHost is ArrayEntityHost<TEntity> managed && managed.GetType() == typeof(ArrayEntityHost<TEntity>))
+        if (_isManagedArrayHost) {
+            var managed = (ArrayEntityHost<TEntity>)(IEntityHost<TEntity>)InnerHost;
             managed.AddDefault(entity, state, initial);
-        else if (typeof(TInnerHost) == typeof(UnmanagedArrayEntityHost<TEntity>)
-            && InnerHost is UnmanagedArrayEntityHost<TEntity> unmanaged && unmanaged.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>))
+        }
+        else if (_nativeHost is { } unmanaged) {
             unmanaged.AddDefault(entity, state, initial);
-        else InnerHost.Add(entity, initial);
+        }
+        else {
+            InnerHost.Add(entity, initial);
+        }
         World.Dispatcher.SendAddAndSet<TComponent>(entity);
     }
 
@@ -477,13 +501,16 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         if (state.IsTransitioning && Descriptor.Contains<TComponent>()) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
-        if (typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
-            && InnerHost is ArrayEntityHost<TEntity> managed && managed.GetType() == typeof(ArrayEntityHost<TEntity>))
+        if (_isManagedArrayHost) {
+            var managed = (ArrayEntityHost<TEntity>)(IEntityHost<TEntity>)InnerHost;
             managed.RemoveDefault<TComponent>(entity, state, out success);
-        else if (typeof(TInnerHost) == typeof(UnmanagedArrayEntityHost<TEntity>)
-            && InnerHost is UnmanagedArrayEntityHost<TEntity> unmanaged && unmanaged.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>))
+        }
+        else if (_nativeHost is { } unmanaged) {
             unmanaged.RemoveDefault<TComponent>(entity, state, out success);
-        else InnerHost.Remove<TComponent>(entity, out success);
+        }
+        else {
+            InnerHost.Remove<TComponent>(entity, out success);
+        }
         if (success) {
             World.Dispatcher.Send(entity, WorldEvents.Remove<TComponent>.Instance);
         }

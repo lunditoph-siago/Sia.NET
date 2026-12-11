@@ -58,7 +58,8 @@ public static partial class EntityQueryExtensions
             }
             var desc = host.Descriptor;
             var c1Offset = desc.GetOffset<C1>();
-            var version = host.Version;
+            HostVersionGuard version = default;
+            version.Capture(host);
 
             if (host.TryGetSequentialBytes(out var bytes)) {
                 var size = desc.MemorySize;
@@ -75,7 +76,7 @@ public static partial class EntityQueryExtensions
                     handler.Handle(ref c1Offset.Get(ref byteRef));
                 }
             }
-            GuardVersion(version, host.Version);
+            version.Check(host);
         }
     }
 
@@ -94,7 +95,8 @@ public static partial class EntityQueryExtensions
             var desc = host.Descriptor;
             var c1Offset = desc.GetOffset<C1>();
             var c2Offset = desc.GetOffset<C2>();
-            var version = host.Version;
+            HostVersionGuard version = default;
+            version.Capture(host);
 
             if (host.TryGetSequentialBytes(out var bytes)) {
                 var size = desc.MemorySize;
@@ -115,7 +117,7 @@ public static partial class EntityQueryExtensions
                         ref c2Offset.Get(ref byteRef));
                 }
             }
-            GuardVersion(version, host.Version);
+            version.Check(host);
         }
     }
 
@@ -135,7 +137,8 @@ public static partial class EntityQueryExtensions
             var c1Offset = desc.GetOffset<C1>();
             var c2Offset = desc.GetOffset<C2>();
             var c3Offset = desc.GetOffset<C3>();
-            var version = host.Version;
+            HostVersionGuard version = default;
+            version.Capture(host);
 
             if (host.TryGetSequentialBytes(out var bytes)) {
                 var size = desc.MemorySize;
@@ -158,7 +161,7 @@ public static partial class EntityQueryExtensions
                         ref c3Offset.Get(ref byteRef));
                 }
             }
-            GuardVersion(version, host.Version);
+            version.Check(host);
         }
     }
 
@@ -179,7 +182,8 @@ public static partial class EntityQueryExtensions
             var c2Offset = desc.GetOffset<C2>();
             var c3Offset = desc.GetOffset<C3>();
             var c4Offset = desc.GetOffset<C4>();
-            var version = host.Version;
+            HostVersionGuard version = default;
+            version.Capture(host);
 
             if (host.TryGetSequentialBytes(out var bytes)) {
                 var size = desc.MemorySize;
@@ -204,7 +208,7 @@ public static partial class EntityQueryExtensions
                         ref c4Offset.Get(ref byteRef));
                 }
             }
-            GuardVersion(version, host.Version);
+            version.Check(host);
         }
     }
 
@@ -223,7 +227,8 @@ public static partial class EntityQueryExtensions
             var c3Offset = desc.GetOffset<C3>();
             var c4Offset = desc.GetOffset<C4>();
             var c5Offset = desc.GetOffset<C5>();
-            var version = host.Version;
+            HostVersionGuard version = default;
+            version.Capture(host);
             if (host.TryGetSequentialBytes(out var bytes)) {
                 var size = desc.MemorySize;
                 ref var cursor = ref MemoryMarshal.GetReference(bytes);
@@ -249,7 +254,7 @@ public static partial class EntityQueryExtensions
                         ref c5Offset.Get(ref byteRef));
                 }
             }
-            GuardVersion(version, host.Version);
+            version.Check(host);
         }
     }
 
@@ -269,7 +274,8 @@ public static partial class EntityQueryExtensions
             var c4Offset = desc.GetOffset<C4>();
             var c5Offset = desc.GetOffset<C5>();
             var c6Offset = desc.GetOffset<C6>();
-            var version = host.Version;
+            HostVersionGuard version = default;
+            version.Capture(host);
             if (host.TryGetSequentialBytes(out var bytes)) {
                 var size = desc.MemorySize;
                 ref var cursor = ref MemoryMarshal.GetReference(bytes);
@@ -297,7 +303,7 @@ public static partial class EntityQueryExtensions
                         ref c6Offset.Get(ref byteRef));
                 }
             }
-            GuardVersion(version, host.Version);
+            version.Check(host);
         }
     }
 

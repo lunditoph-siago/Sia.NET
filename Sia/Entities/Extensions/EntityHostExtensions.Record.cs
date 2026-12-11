@@ -86,11 +86,12 @@ public static partial class EntityHostExtensions
             return;
         }
         var destination = span[..count];
-        var version = host.Version;
+        HostVersionGuard version = default;
+        version.Capture(host);
         for (var index = 0; index < destination.Length; index++) {
             destination[index] = host.GetEntity(index);
         }
-        GuardVersion(version, host.Version);
+        version.Check(host);
     }
 
     #endregion // CurrentThreadRunner

@@ -121,14 +121,6 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         result.ThrowIfFailed();
     }
 
-    /// <summary>Reads complete host blocks, committing mutually referring blocks together.</summary>
-    /// <remarks>
-    /// Entity IDs are local to this call. A retry of the remaining input must include all referenced IDs.
-    /// On failure, the built-in header schedules cleanup of newly registered hosts. Once host operations and
-    /// dispatch allow cleanup, it releases those still registered and empty. Custom headers own their
-    /// registration effects. Custom hosts own creations that throw before returning a handle.
-    /// Forward references require a built-in target host that can publish a reserved handle.
-    /// </remarks>
     [RequiresUnreferencedCode(
         "Calls THostHeaderSerializer.Deserialize, which may resolve serialized types by name.")]
     [RequiresDynamicCode(
@@ -178,7 +170,6 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                     host.Descriptor.HandleType(ref row);
                 }
 
-                // Keep mutually referring blocks together until their handles are all published.
                 if (entityMap.Reserved is not { Count: > 0 }) {
                     buffer = block;
                     published.Clear();
@@ -237,7 +228,6 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             }
         }
         finally {
-            // A creation observer can throw after the handle has already been published.
             if (reserved != default && entity == reserved) entityMap.Reserved!.Remove(id);
         }
         EnsureEntityHost(entity, host);

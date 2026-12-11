@@ -7,8 +7,6 @@ using System.Text;
 
 namespace Sia.Serialization;
 
-/// <summary>Stores component and host type names, with aliases for the built-in array hosts.</summary>
-/// <remarks>Custom reactive hosts must already be registered or provide a public constructor taking a World.</remarks>
 [RequiresUnreferencedCode(
     "Serialized host and component types are resolved by name. Their members must be preserved by the caller.")]
 [RequiresDynamicCode(
@@ -113,7 +111,6 @@ public sealed class ReflectionHostHeaderSerializer : IHostHeaderSerializer
             host = acquire(world, out releaseEmptyHost);
         }
         catch (Exception exception) {
-            // Preserve the reflection boundary for failures from the host acquisition itself.
             var result = Outcome<Exception>.Failure(new TargetInvocationException(exception));
             if (releaseEmptyHost != null) result = result.Attempt(releaseEmptyHost);
             return result.ThrowFailure<IEntityHost>();

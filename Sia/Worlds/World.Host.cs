@@ -19,7 +19,6 @@ public partial class World
             }
         }
 
-        // An escaped buffer borrows the world while growing storage.
         internal World GetWorld() => _world?.TryGetTarget(out var owner) == true ? owner
             : throw new InvalidOperationException("Cannot grow an entity buffer while its world is being finalized.");
 
@@ -282,8 +281,6 @@ public partial class World
         where THost : IEntityHost
         => _hosts.ContainsKey(WorldEntityHostIndexer<THost>.Index);
 
-    /// <summary>Detaches and disposes all hosts. Observers receive one host-removal notification per host.
-    /// Use <see cref="ReleaseHost{THost}()"/> to also dispatch individual entity removals.</summary>
     public void ClearHosts()
     {
         if (!IsDisposed) {

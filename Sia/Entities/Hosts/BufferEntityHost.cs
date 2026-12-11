@@ -42,7 +42,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
 
     private TBuffer Storage { get; } = buffer;
 
-    /// <summary>Exposes the buffer. A managed pooled buffer retains its backing when the host clears its rows.</summary>
     public TBuffer Buffer {
         get {
             var storage = Storage;
@@ -142,8 +141,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     bool IEntityHost.IMembership.Contains(Entity entity)
     {
         if (!(_useSlotLookup ??= CanUseSlotLookup())) return Enumerable.Contains(this, entity);
-        var slot = entity.Slot;
-        return (uint)slot < (uint)_entities.Count && _entities[slot] == entity;
+        return _entities.ContainsAt(entity.Slot, in entity);
     }
 
     private bool CanUseSlotLookup()
@@ -173,7 +171,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         ThrowIfGrowingRows();
         var state = entity.GetStateUnchecked();
         slot = state?.Slot ?? -1;
-        if ((uint)slot >= (uint)_entities.Count || _entities[slot] != entity) {
+        if (!_entities.ContainsAt(slot, in entity)) {
             entity.GetState();
             throw new InvalidOperationException("Entity belongs to another host.");
         }
@@ -414,6 +412,17 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
 
     public ref byte GetByteRef(int slot)
         => ref Unsafe.As<TEntity, byte>(ref GetRef(slot));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte GetByteRef(int slot, EntityState state, ulong token)
+    {
+        if (!_entities[slot].References(state, token)) ThrowChangedRow();
+        return ref GetByteRef(slot);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void ThrowChangedRow()
+            => throw new InvalidOperationException("The entity changed rows during component access.");
+    }
 
     public ref TEntity GetRef(int slot)
         => ref Storage.GetRef(slot);
@@ -661,7 +670,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     private bool TryCopyRow(int slot, out TEntity row)
     {
         if (HListShape<TEntity>.IsStandard && Storage is ArrayBuffer<TEntity> array) {
-            // Migration can invoke callbacks after this copy.
             row = array.GetOwnedRef(slot);
             return true;
         }

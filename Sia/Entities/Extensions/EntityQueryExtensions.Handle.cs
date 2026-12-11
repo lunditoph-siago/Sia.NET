@@ -47,35 +47,36 @@ public static partial class EntityQueryExtensions
             var handler = data.Handler;
             var hosts = data.Query.Hosts;
             var (host, hostIndex, slotIndex) = FindHost(hosts, from);
-            var version = host.Version;
+            HostVersionGuard version = default;
+            version.Capture(host);
 
             var slotCount = host.Count - slotIndex;
             if (remainingCount <= slotCount) {
                 handler(host, slotIndex, slotIndex + remainingCount);
-                GuardVersion(version, host.Version);
+                version.Check(host);
                 return;
             }
             handler(host, slotIndex, slotIndex + slotCount);
-            GuardVersion(version, host.Version);
+            version.Check(host);
             remainingCount -= slotCount;
             if (remainingCount == 0) { return; }
 
             host = hosts[++hostIndex];
-            version = host.Version;
+            version.Capture(host);
             slotCount = host.Count;
 
             while (true) {
                 if (remainingCount <= slotCount) {
                     handler(host, 0, remainingCount);
-                    GuardVersion(version, host.Version);
+                    version.Check(host);
                     return;
                 }
                 handler(host, 0, slotCount);
-                GuardVersion(version, host.Version);
+                version.Check(host);
                 remainingCount -= slotCount;
 
                 host = hosts[++hostIndex];
-                version = host.Version;
+                version.Capture(host);
                 slotCount = host.Count;
             }
         }
@@ -102,35 +103,36 @@ public static partial class EntityQueryExtensions
             var handler = data.Handler;
             var hosts = data.Query.Hosts;
             var (host, hostIndex, slotIndex) = FindHost(hosts, from);
-            var version = host.Version;
+            HostVersionGuard version = default;
+            version.Capture(host);
 
             var slotCount = host.Count - slotIndex;
             if (remainingCount <= slotCount) {
                 handler(host, data.UserData, slotIndex, slotIndex + remainingCount);
-                GuardVersion(version, host.Version);
+                version.Check(host);
                 return;
             }
             handler(host, data.UserData, slotIndex, slotIndex + slotCount);
-            GuardVersion(version, host.Version);
+            version.Check(host);
             remainingCount -= slotCount;
             if (remainingCount == 0) { return; }
 
             host = hosts[++hostIndex];
-            version = host.Version;
+            version.Capture(host);
             slotCount = host.Count;
 
             while (true) {
                 if (remainingCount <= slotCount) {
                     handler(host, data.UserData, 0, remainingCount);
-                    GuardVersion(version, host.Version);
+                    version.Check(host);
                     return;
                 }
                 handler(host, data.UserData, 0, slotCount);
-                GuardVersion(version, host.Version);
+                version.Check(host);
                 remainingCount -= slotCount;
 
                 host = hosts[++hostIndex];
-                version = host.Version;
+                version.Capture(host);
                 slotCount = host.Count;
             }
         }
