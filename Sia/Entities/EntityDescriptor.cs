@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Sia;
 
@@ -65,7 +66,7 @@ public static class EntityDescriptor<TEntity>
         foreach (var info in Components) {
             slots[info.TypeIndex] = info.Offset;
         }
-        OffsetSlots = [..slots];
+        OffsetSlots = ImmutableCollectionsMarshal.AsImmutableArray(slots);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -95,7 +96,10 @@ public record EntityDescriptor
 
     private sealed class TypeDispatch<TEntity> : TypeDispatch where TEntity : struct, IHList
     {
-        public static readonly TypeDispatch s_instance = new TypeDispatch<TEntity>();
+        public static readonly EntityDescriptor s_descriptor = new(
+            typeof(TEntity), Unsafe.SizeOf<TEntity>(), EntityDescriptor<TEntity>.Components,
+            EntityDescriptor<TEntity>.Offsets, EntityDescriptor<TEntity>.OffsetSlots, new TypeDispatch<TEntity>());
+
         public override void Handle<THandler>(scoped ref THandler handler) => handler.Handle<TEntity>();
     }
 
@@ -107,10 +111,7 @@ public record EntityDescriptor
 
     public static EntityDescriptor Get<TEntity>()
         where TEntity : struct, IHList
-        => new(typeof(TEntity), Unsafe.SizeOf<TEntity>(),
-            EntityDescriptor<TEntity>.Components,
-            EntityDescriptor<TEntity>.Offsets,
-            EntityDescriptor<TEntity>.OffsetSlots, TypeDispatch<TEntity>.s_instance);
+        => TypeDispatch<TEntity>.s_descriptor;
 
     public Type Type { get; }
     public int MemorySize { get; }
