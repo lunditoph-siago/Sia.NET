@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using Microsoft.Extensions.ObjectPool;
 
 namespace Sia;
@@ -8,13 +6,13 @@ public class ParallelRunner : IRunner
 {
     private abstract class JobBase : IJob, IResettable
     {
-        public RunnerBarrier? Barrier { get; set; } = null;
+        public RunnerBarrier? Barrier { get; set; }
 
         public abstract void Invoke();
 
         public virtual bool TryReset()
         {
-            Barrier = null!;
+            Barrier = null;
             return true;
         }
     }
@@ -26,13 +24,15 @@ public class ParallelRunner : IRunner
 
     private class ActionJob : JobBase
     {
+        public static readonly ObjectPool<ActionJob> s_pool = ObjectPool.Create<ActionJob>();
+
         public Action Action = default!;
 
         public override void Invoke()
         {
             Action();
             Barrier?.Signal();
-            s_actionJobPool.Return(this);
+            s_pool.Return(this);
         }
 
         public override bool TryReset()
@@ -44,6 +44,8 @@ public class ParallelRunner : IRunner
 
     private class ActionJob<TData> : JobBase
     {
+        public static readonly ObjectPool<ActionJob<TData>> s_pool = ObjectPool.Create<ActionJob<TData>>();
+
         public InAction<TData> Action = default!;
         public TData Data = default!;
 
@@ -51,11 +53,7 @@ public class ParallelRunner : IRunner
         {
             Action(Data);
             Barrier?.Signal();
-
-            if (s_genericActionJobPools.TryGetValue(typeof(TData), out var raw)) {
-                var pool = Unsafe.As<ObjectPool<ActionJob<TData>>>(raw);
-                pool.Return(this);
-            }
+            s_pool.Return(this);
         }
 
         public override bool TryReset()
@@ -140,19 +138,16 @@ public class ParallelRunner : IRunner
     public static readonly ParallelRunner Default = new(Environment.ProcessorCount);
 
     public int DegreeOfParallelism { get; }
-    internal bool IsCurrentWorker => ReferenceEquals(t_currentWorkerRunner, this);
+    internal bool IsCurrentWorker => ReferenceEquals(s_currentWorkerRunner, this);
 
     [ThreadStatic]
-    private static ParallelRunner? t_currentWorkerRunner;
+    private static ParallelRunner? s_currentWorkerRunner;
 
     private readonly BlockingQueue<IJob> _jobs = new();
     private readonly Lock _submissionLock = new();
 
     private readonly JobArrayPool<GroupActionJob> _groupActionJobArrPool;
     private readonly Dictionary<Type, object> _genericGroupActionJobArrPools = [];
-
-    private static readonly ObjectPool<ActionJob> s_actionJobPool = ObjectPool.Create<ActionJob>();
-    private static readonly ConcurrentDictionary<Type, object> s_genericActionJobPools = [];
 
     public ParallelRunner(int degreeOfParallelism)
     {
@@ -189,8 +184,8 @@ public class ParallelRunner : IRunner
     protected virtual void RunWorkerThread(int id, BlockingQueue<IJob> jobs)
     {
         Thread.CurrentThread.Name = "ParallelRunner Worker " + id;
-        var previousRunner = t_currentWorkerRunner;
-        t_currentWorkerRunner = this;
+        var previousRunner = s_currentWorkerRunner;
+        s_currentWorkerRunner = this;
 
         try {
             while (jobs.Dequeue(out var job)) {
@@ -209,60 +204,57 @@ public class ParallelRunner : IRunner
             }
         }
         finally {
-            t_currentWorkerRunner = previousRunner;
+            s_currentWorkerRunner = previousRunner;
         }
     }
 
-    private bool IsRecordingOnCurrentWorker(RunnerBarrier? barrier)
-        => barrier is { IsRecording: true } && IsCurrentWorker;
+    private bool MustRunInline(RunnerBarrier? barrier)
+        => barrier is { IsOwned: true } && IsCurrentWorker;
 
     public void Run(Action action, RunnerBarrier? barrier = null)
     {
-        if (IsRecordingOnCurrentWorker(barrier)) {
+        if (MustRunInline(barrier)) {
             action();
             return;
         }
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
-        var job = s_actionJobPool.Get();
+        var pool = ActionJob.s_pool;
+        var job = pool.Get();
         job.Action = action;
 
-        if (barrier != null) {
-            job.Barrier = barrier;
-            barrier.AddParticipants(1);
-        }
-
-        _jobs.Enqueue(job);
-#if BROWSER
-        SpawnDrainers(1);
-#endif
+        Enqueue(job, pool, barrier);
     }
 
     public void Run<TData>(in TData data, InAction<TData> action, RunnerBarrier? barrier = null)
     {
-        if (IsRecordingOnCurrentWorker(barrier)) {
+        if (MustRunInline(barrier)) {
             action(data);
             return;
         }
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
-        if (!s_genericActionJobPools.TryGetValue(typeof(TData), out var poolRaw)) {
-            poolRaw = s_genericActionJobPools.GetOrAdd(typeof(TData),
-                static _ => ObjectPool.Create<ActionJob<TData>>());
-        }
-
-        var pool = Unsafe.As<ObjectPool<ActionJob<TData>>>(poolRaw);
-
+        var pool = ActionJob<TData>.s_pool;
         var job = pool.Get();
         job.Data = data;
         job.Action = action;
 
-        if (barrier != null) {
-            job.Barrier = barrier;
-            barrier.AddParticipants(1);
-        }
+        Enqueue(job, pool, barrier);
+    }
 
-        _jobs.Enqueue(job);
+    private void Enqueue<TJob>(TJob job, ObjectPool<TJob> pool, RunnerBarrier? barrier)
+        where TJob : JobBase
+    {
+        try {
+            barrier?.AddParticipants(1);
+            job.Barrier = barrier;
+            _jobs.Enqueue(job);
+        }
+        catch {
+            job.Barrier?.Signal();
+            pool.Return(job);
+            throw;
+        }
 #if BROWSER
         SpawnDrainers(1);
 #endif
@@ -270,7 +262,7 @@ public class ParallelRunner : IRunner
 
     public void Run(int taskCount, GroupAction action, RunnerBarrier? barrier = null)
     {
-        if (IsRecordingOnCurrentWorker(barrier)) {
+        if (MustRunInline(barrier)) {
             if (taskCount > 0) action((0, taskCount));
             return;
         }
@@ -319,7 +311,7 @@ public class ParallelRunner : IRunner
     public void Run<TData>(
         int taskCount, in TData data, GroupAction<TData> action, RunnerBarrier? barrier = null)
     {
-        if (IsRecordingOnCurrentWorker(barrier)) {
+        if (MustRunInline(barrier)) {
             if (taskCount > 0) action(data, (0, taskCount));
             return;
         }

@@ -53,7 +53,7 @@ public static class EntityDescriptor<TEntity>
         var components = new List<ComponentInfo>();
         var offsets = new Dictionary<Type, IntPtr>();
 
-        var defaultEntity = default(TEntity)!;
+        var defaultEntity = default(TEntity);
         var entityPtr = (IntPtr)Unsafe.AsPointer(ref defaultEntity);
 
         new OffsetRecorder(components, offsets, entityPtr).Handle(ref defaultEntity);
@@ -71,12 +71,8 @@ public static class EntityDescriptor<TEntity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ComponentOffset<TComponent> GetOffset<TComponent>()
     {
-        var offsetSlots = OffsetSlots;
-        var index = InternalComponentIndexer<TComponent>.Index;
-        var offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
-        if (offset < 0) {
-            throw new ComponentNotFoundException("Component does not exist: " + typeof(TComponent));
-        }
+        var offset = EntityIndexer<TEntity, TComponent>.Offset;
+        if (offset < 0) EntityExceptionHelper.ThrowComponentNotFound<TComponent>();
         return new(offset);
     }
 }
@@ -93,19 +89,19 @@ public record EntityDescriptor
 {
     private abstract class TypeDispatch
     {
-        public abstract void Handle<THandler>(ref THandler handler)
+        public abstract void Handle<THandler>(scoped ref THandler handler)
             where THandler : IGenericStructTypeHandler<IHList>, allows ref struct;
     }
 
     private sealed class TypeDispatch<TEntity> : TypeDispatch where TEntity : struct, IHList
     {
-        public static readonly TypeDispatch Instance = new TypeDispatch<TEntity>();
-        public override void Handle<THandler>(ref THandler handler) => handler.Handle<TEntity>();
+        public static readonly TypeDispatch s_instance = new TypeDispatch<TEntity>();
+        public override void Handle<THandler>(scoped ref THandler handler) => handler.Handle<TEntity>();
     }
 
     private readonly TypeDispatch _typeDispatch;
 
-    internal void HandleType<THandler>(ref THandler handler)
+    public void HandleType<THandler>(scoped ref THandler handler)
         where THandler : IGenericStructTypeHandler<IHList>, allows ref struct
         => _typeDispatch.Handle(ref handler);
 
@@ -114,7 +110,7 @@ public record EntityDescriptor
         => new(typeof(TEntity), Unsafe.SizeOf<TEntity>(),
             EntityDescriptor<TEntity>.Components,
             EntityDescriptor<TEntity>.Offsets,
-            EntityDescriptor<TEntity>.OffsetSlots, TypeDispatch<TEntity>.Instance);
+            EntityDescriptor<TEntity>.OffsetSlots, TypeDispatch<TEntity>.s_instance);
 
     public Type Type { get; }
     public int MemorySize { get; }
@@ -138,13 +134,8 @@ public record EntityDescriptor
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ComponentOffset<TComponent> GetOffset<TComponent>()
     {
-        var offsetSlots = OffsetSlots;
-        var index = InternalComponentIndexer<TComponent>.Index;
-        var offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
-        if (offset < 0) {
-            throw new ComponentNotFoundException("Component does not exist: " + typeof(TComponent));
-        }
-        return new(offset);
+        if (!TryGetOffset<TComponent>(out var offset)) EntityExceptionHelper.ThrowComponentNotFound<TComponent>();
+        return offset;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -152,19 +143,14 @@ public record EntityDescriptor
         => OffsetSlots[InternalComponentIndexer<TComponent>.Index];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryGetOffset<TComponent>(out nint offset)
+    public bool TryGetOffset<TComponent>(out ComponentOffset<TComponent> offset)
     {
-        var offsetSlots = OffsetSlots;
         var index = InternalComponentIndexer<TComponent>.Index;
+        var offsetSlots = OffsetSlots;
         offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
-        return offset >= 0;
+        return offset.Value >= 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Contains<TComponent>()
-    {
-        var index = InternalComponentIndexer<TComponent>.Index;
-        return (uint)index < (uint)OffsetSlots.Length
-            && OffsetSlots[index] >= 0;
-    }
+    public bool Contains<TComponent>() => TryGetOffset<TComponent>(out _);
 }

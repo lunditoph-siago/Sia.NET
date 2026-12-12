@@ -15,16 +15,17 @@ public static partial class EntityHostExtensions
         this IEntityHost host, EntityHostRangeHandler handler, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
     {
-        var count = host.Count;
+        var count = runner is ScopedRecordingRunner recording ? recording.Count : host.Count;
         if (count == 0) {
             return;
         }
         runner.Run(count, new(host, handler),
             static (in HandleData data, (int, int) range) => {
                 var host = data.Host;
-                var version = host.Version;
+                HostVersionGuard version = default;
+                version.Capture(host);
                 data.Handler(host, range.Item1, range.Item2);
-                GuardVersion(version, host.Version);
+                version.Check(host);
             },
             barrier);
     }
@@ -35,16 +36,17 @@ public static partial class EntityHostExtensions
         TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
     {
-        var count = host.Count;
+        var count = runner is ScopedRecordingRunner recording ? recording.Count : host.Count;
         if (count == 0) {
             return;
         }
         runner.Run(count, new(host, userData, handler),
             static (in HandleData<TData> data, (int, int) range) => {
                 var host = data.Host;
-                var version = host.Version;
+                HostVersionGuard version = default;
+                version.Capture(host);
                 data.Handler(host, data.UserData, range.Item1, range.Item2);
-                GuardVersion(version, host.Version);
+                version.Check(host);
             },
             barrier);
     }
@@ -68,20 +70,14 @@ public static partial class EntityHostExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void HandleOnParallel(
         this IEntityHost host, EntityHostRangeHandler handler)
-    {
-        var barrier = RunnerBarrier.Get();
-        host.Handle(handler, ParallelRunner.Default, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((host, handler), static (args, barrier) =>
+            args.host.Handle(args.handler, ParallelRunner.Default, barrier));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void HandleOnParallel<TData>(
         this IEntityHost host, in TData data, EntityHostRangeHandler<TData> handler)
-    {
-        var barrier = RunnerBarrier.Get();
-        host.Handle(data, handler, ParallelRunner.Default, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((host, data, handler), static (args, barrier) =>
+            args.host.Handle(args.data, args.handler, ParallelRunner.Default, barrier));
 
     #endregion // ParallelRunner
 }

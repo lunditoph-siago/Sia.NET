@@ -19,27 +19,41 @@ public static partial class EntityQueryExtensions
         => query.Add(default(TComponent)!);
 
     public static void Add<TComponent>(this IEntityQuery query, in TComponent initial)
-        => Change(query, initial,
-            static (host, entities, value) => EntityBatch.TryAdd(host, entities, value),
-            static (host, entities, value) => {
-                if (host is IWorldBatchHost { IsExactArrayHost: true } || !host.TryAddAll(entities, value)) {
-                    foreach (var entity in entities) entity.Add(value);
-                }
-            });
+        => Change(query, new AddComponent<TComponent>(initial));
 
     public static void Remove<TComponent>(this IEntityQuery query)
-        => Change(query, default(TComponent),
-            static (host, entities, _) => EntityBatch.TryRemove<TComponent>(host, entities),
-            static (host, entities, _) => {
-                if (host is IWorldBatchHost { IsExactArrayHost: true } || !host.TryRemoveAll<TComponent>(entities)) {
-                    foreach (var entity in entities) entity.Remove<TComponent>();
-                }
-            });
+        => Change(query, new RemoveComponent<TComponent>());
 
-    private delegate bool TryHostChange<T>(IEntityHost host, ReadOnlySpan<Entity> entities, T value);
-    private delegate void EntityChange<T>(IEntityHost host, ReadOnlySpan<Entity> entities, T value);
+    private interface IComponentChange
+    {
+        bool TryApply(EntityBatch batch);
+        bool TryApply(IEntityHost host, ReadOnlySpan<Entity> entities);
+        void Apply(ReadOnlySpan<Entity> entities);
+    }
 
-    private static void Change<T>(IEntityQuery query, T value, TryHostChange<T> tryChange, EntityChange<T> change)
+    private readonly struct AddComponent<T>(T value) : IComponentChange
+    {
+        public bool TryApply(EntityBatch batch) => batch.TryAdd(value);
+        public bool TryApply(IEntityHost host, ReadOnlySpan<Entity> entities) => host.TryAddAll(entities, value);
+
+        public void Apply(ReadOnlySpan<Entity> entities)
+        {
+            foreach (var entity in entities) entity.Add(value);
+        }
+    }
+
+    private readonly struct RemoveComponent<T> : IComponentChange
+    {
+        public bool TryApply(EntityBatch batch) => batch.TryRemove<T>();
+        public bool TryApply(IEntityHost host, ReadOnlySpan<Entity> entities) => host.TryRemoveAll<T>(entities);
+
+        public void Apply(ReadOnlySpan<Entity> entities)
+        {
+            foreach (var entity in entities) entity.Remove<T>();
+        }
+    }
+
+    private static void Change<T>(IEntityQuery query, T change) where T : struct, IComponentChange
     {
         ArgumentNullException.ThrowIfNull(query);
         var hosts = query.Hosts;
@@ -61,17 +75,8 @@ public static partial class EntityQueryExtensions
             var (count, directHost) = CaptureHosts(hosts, captured);
             if (count == 0) return;
 
-            var attempted = false;
-            if (directHost >= 0) {
-                var snapshot = captured[directHost];
-                var live = snapshot.Host.UnsafeGetEntitySpan();
-                if (live.Length == snapshot.Count) {
-                    attempted = true;
-                    if (tryChange(snapshot.Host, live, value)) return;
-                }
-            }
-
-            ApplySnapshots(captured, count, value, attempted, tryChange, change);
+            if (directHost >= 0 && change.TryApply(new EntityBatch(captured[directHost].Host, count))) return;
+            ApplySnapshots(captured, count, directHost, change);
         }
         finally {
             if (rented != null) ArrayPool<HostSnapshot>.Shared.Return(rented, clearArray: true);
@@ -97,20 +102,22 @@ public static partial class EntityQueryExtensions
         return (count, direct ? onlyHost : -1);
     }
 
-    private static void ApplySnapshots<T>(ReadOnlySpan<HostSnapshot> snapshots, int count, T value,
-        bool attempted, TryHostChange<T> tryChange, EntityChange<T> change)
+    private static void ApplySnapshots<T>(ReadOnlySpan<HostSnapshot> snapshots, int count, int directHost, T change)
+        where T : struct, IComponentChange
     {
         var entities = ArrayPool<Entity>.Shared.Rent(count);
         try {
             foreach (var snapshot in snapshots) {
-                snapshot.Host.UnsafeGetEntitySpan()[..snapshot.Count].CopyTo(entities.AsSpan(snapshot.Start));
+                EntityBatch.CopyTo(snapshot.Host, entities.AsSpan(snapshot.Start, snapshot.Count));
+            }
+            if (directHost >= 0) {
+                change.Apply(entities.AsSpan(0, count));
+                return;
             }
             foreach (var snapshot in snapshots) {
                 if (snapshot.Count == 0) continue;
-                var span = entities.AsSpan(snapshot.Start, snapshot.Count);
-                if (attempted || !tryChange(snapshot.Host, span, value)) {
-                    change(snapshot.Host, span, value);
-                }
+                var rows = entities.AsSpan(snapshot.Start, snapshot.Count);
+                if (!change.TryApply(snapshot.Host, rows)) change.Apply(rows);
             }
         }
         finally {

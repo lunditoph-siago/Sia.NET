@@ -17,9 +17,8 @@ public abstract class ParallelSystemBase<C1>(
             return;
         }
 
-        var barrier = RunnerBarrier.Get();
-        query.ForSlice(context, handler, Runner, barrier);
-        barrier.WaitAndReturn();
+        RunnerBarrier.Run((query, context, handler, Runner),
+            static (args, barrier) => args.query.ForSlice(args.context, args.handler, args.Runner, barrier));
     }
 
     protected abstract void HandleSlice(in WorldContext context, ref C1 c1);
@@ -42,9 +41,8 @@ public abstract class ParallelSystemBase<C1, C2>(
             return;
         }
 
-        var barrier = RunnerBarrier.Get();
-        query.ForSlice(context, handler, Runner, barrier);
-        barrier.WaitAndReturn();
+        RunnerBarrier.Run((query, context, handler, Runner),
+            static (args, barrier) => args.query.ForSlice(args.context, args.handler, args.Runner, barrier));
     }
 
     protected abstract void HandleSlice(in WorldContext context, ref C1 c1, ref C2 c2);
@@ -67,9 +65,8 @@ public abstract class ParallelSystemBase<C1, C2, C3>(
             return;
         }
 
-        var barrier = RunnerBarrier.Get();
-        query.ForSlice(context, handler, Runner, barrier);
-        barrier.WaitAndReturn();
+        RunnerBarrier.Run((query, context, handler, Runner),
+            static (args, barrier) => args.query.ForSlice(args.context, args.handler, args.Runner, barrier));
     }
 
     protected abstract void HandleSlice(in WorldContext context, ref C1 c1, ref C2 c2, ref C3 c3);
@@ -92,9 +89,8 @@ public abstract class ParallelSystemBase<C1, C2, C3, C4>(
             return;
         }
 
-        var barrier = RunnerBarrier.Get();
-        query.ForSlice(context, handler, Runner, barrier);
-        barrier.WaitAndReturn();
+        RunnerBarrier.Run((query, context, handler, Runner),
+            static (args, barrier) => args.query.ForSlice(args.context, args.handler, args.Runner, barrier));
     }
 
     protected abstract void HandleSlice(in WorldContext context, ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4);
@@ -117,9 +113,8 @@ public abstract class ParallelSystemBase<C1, C2, C3, C4, C5>(
             return;
         }
 
-        var barrier = RunnerBarrier.Get();
-        query.ForSlice(context, handler, Runner, barrier);
-        barrier.WaitAndReturn();
+        RunnerBarrier.Run((query, context, handler, Runner),
+            static (args, barrier) => args.query.ForSlice(args.context, args.handler, args.Runner, barrier));
     }
 
     protected abstract void HandleSlice(in WorldContext context, ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5);
@@ -142,9 +137,8 @@ public abstract class ParallelSystemBase<C1, C2, C3, C4, C5, C6>(
             return;
         }
 
-        var barrier = RunnerBarrier.Get();
-        query.ForSlice(context, handler, Runner, barrier);
-        barrier.WaitAndReturn();
+        RunnerBarrier.Run((query, context, handler, Runner),
+            static (args, barrier) => args.query.ForSlice(args.context, args.handler, args.Runner, barrier));
     }
 
     protected abstract void HandleSlice(in WorldContext context, ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5, ref C6 c6);

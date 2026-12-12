@@ -1,6 +1,5 @@
 using System.CodeDom.Compiler;
 using System.Collections.Immutable;
-using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -23,8 +22,7 @@ internal partial class SiaBundleGenerator : IIncrementalGenerator
         INamespaceSymbol Namespace,
         TypeDeclarationSyntax BundleType,
         ImmutableArray<TypeDeclarationSyntax> ParentTypes,
-        ImmutableArray<ComponentInfo> Components,
-        INamedTypeSymbol NamedTypeSymbol);
+        ImmutableArray<ComponentInfo> Components);
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -38,32 +36,16 @@ internal partial class SiaBundleGenerator : IIncrementalGenerator
                 SiaBundleAttributeName,
                 static (syntaxNode, _) =>
                     ((TypeDeclarationSyntax)syntaxNode).Modifiers.Any(SyntaxKind.PartialKeyword),
-                static (syntax, _) =>
-                    (syntax, parentTypes: GetParentTypes(syntax.TargetNode)))
-            .Select(static (t, token) => {
-                var (syntax, parentTypes) = t;
-                var model = syntax.SemanticModel;
-                var targetType = (TypeDeclarationSyntax)syntax.TargetNode;
-                var targetSymbol = model.GetDeclaredSymbol(targetType, token)!;
-
-                static IEnumerable<ComponentInfo> GetComponents(INamedTypeSymbol symbol)
-                    => symbol.GetMembers()
-                        .Where(IsValidBundleElement)
-                        .Select<ISymbol, ComponentInfo?>(member => member switch {
-                            IFieldSymbol field => new(field.Name, field.Type),
-                            IPropertySymbol prop => new(prop.Name, prop.Type),
-                            _ => null
-                        })
-                        .Where(c => c != null)
-                        .Concat(symbol.BaseType != null ? GetComponents(symbol.BaseType) : [])!;
-
-                return new CodeGenerationInfo(
-                    Namespace: syntax.TargetSymbol.ContainingNamespace,
-                    BundleType: targetType,
-                    ParentTypes: parentTypes,
-                    Components: GetComponents(targetSymbol).ToImmutableArray(),
-                    NamedTypeSymbol: targetSymbol);
-            });
+                static (syntax, _) => {
+                    var symbol = (INamedTypeSymbol)syntax.TargetSymbol;
+                    return new CodeGenerationInfo(
+                        Namespace: symbol.ContainingNamespace,
+                        BundleType: (TypeDeclarationSyntax)syntax.TargetNode,
+                        ParentTypes: GetParentTypes(syntax.TargetNode),
+                        Components: GetPublicDataMembers(symbol)
+                            .Select(static member => new ComponentInfo(member.Symbol.Name, member.Type))
+                            .ToImmutableArray());
+                });
 
         context.RegisterSourceOutput(codeGenInfos, static (context, info) => {
             using var source = CreateFileSource(out var builder);
@@ -82,26 +64,9 @@ internal partial class SiaBundleGenerator : IIncrementalGenerator
                 }
             }
 
-            context.AddSource(GenerateFileName(info), builder.ToString());
+            var fileName = GenerateFileName(info.Namespace, info.ParentTypes, info.BundleType, "Bundle");
+            context.AddSource(fileName, builder.ToString());
         });
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsValidBundleElement(ISymbol symbol)
-        => !symbol.IsStatic && symbol.DeclaredAccessibility == Accessibility.Public;
-
-    private static string GenerateFileName(CodeGenerationInfo info)
-    {
-        var builder = new StringBuilder();
-        AppendHintNamespace(builder, info.Namespace);
-        foreach (var parentType in info.ParentTypes) {
-            builder.Append(parentType.Identifier.ToString());
-            builder.Append('.');
-        }
-        builder.Append(info.NamedTypeSymbol.Name);
-        builder.Append('.');
-        builder.Append("Bundle.g.cs");
-        return builder.ToString();
     }
 
     private static EnclosingDisposable GenerateInBundleType(IndentedTextWriter source, TypeDeclarationSyntax bundleType)

@@ -45,6 +45,11 @@ public interface IHList
         where TValue : IEquatable<TValue>
         where THandler : IGenericStructHandler<IHList>;
 
+    static virtual bool IsStandard => false;
+
+    static virtual void HandleTailType<THead, THandler>(TypeProxy<THead> head, ref THandler handler)
+        where THandler : IGenericStructTypeHandler<IHList>, allows ref struct {}
+
     static virtual void HandleTypes<THandler>(in THandler handler)
         where THandler : IGenericTypeHandler
         => throw new NotImplementedException();
@@ -53,6 +58,8 @@ public interface IHList
 public struct EmptyHList : IHList
 {
     public static EmptyHList Default => default;
+
+    static bool IHList.IsStandard => true;
 
     public readonly void Handle<THandler>(in THandler handler) where THandler : IHListHandler {}
 
@@ -171,6 +178,13 @@ public struct HList<THead, TTail>(in THead head, in TTail tail) : IHList
 
     public readonly override string ToString()
         => "Cons(" + (Head?.ToString() ?? (typeof(THead) + ":null")) + ", " + Tail + ')';
+
+    static bool IHList.IsStandard => TTail.IsStandard;
+
+    static void IHList.HandleTailType<T, THandler>(TypeProxy<T> head, ref THandler handler)
+    {
+        if (typeof(THead) == typeof(T)) handler.Handle<TTail>();
+    }
 
     public static void HandleTypes<THandler>(in THandler handler)
         where THandler : IGenericTypeHandler

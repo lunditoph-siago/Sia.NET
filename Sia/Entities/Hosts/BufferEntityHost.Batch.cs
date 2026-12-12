@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using CommunityToolkit.HighPerformance;
 
 namespace Sia;
@@ -8,21 +9,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     where TEntity : struct, IHList
     where TBuffer : IBuffer<TEntity>
 {
-    private static class HListShape<TList>
-    {
-        internal static readonly bool IsStandard = Check();
-
-        private static bool Check()
-        {
-            var type = typeof(TList);
-            while (type != typeof(EmptyHList)) {
-                if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(HList<,>)) return false;
-                type = type.GetGenericArguments()[1];
-            }
-            return true;
-        }
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool CanBatchTransition<TDestination>(
         WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source,
@@ -30,11 +16,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where TDestination : struct, IHList
     {
         var world = source.World;
-        var destination = target.InnerHost;
-        return ReferenceEquals(this, source.InnerHost)
+        return ReferenceEquals(this, source.ManagedHost)
             && ReferenceEquals(world, target.World)
-            && GetType() == typeof(ArrayEntityHost<TEntity>)
-            && destination.GetType() == typeof(ArrayEntityHost<TDestination>)
+            && target.ManagedHost is { } destination
             && ReferenceEquals(World, world) && ReferenceEquals(destination.World, world)
             && !target.IsClosed
             && !source.HasMigrationObservers && !target.HasMigrationObservers
@@ -43,14 +27,14 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             && destination._entities.Count == destination.Storage.Count;
     }
 
-    private bool CanMoveAll(IEntityHost source)
+    private bool CanMoveAll(EntityOwner source)
     {
         var entities = _entities.AsSpan();
         for (var i = 0; i < entities.Length; i++) {
-            var entity = entities[i];
+            ref readonly var entity = ref entities[i];
+            if (!ReferenceEquals(entity.Owner, source)) return false;
             var state = entity.GetStateUnchecked();
-            if (state is null || !entity.References(state) || !ReferenceEquals(state.Host, source)
-                || state.Slot != i || state.IsTransitioning || state.EventSink is not null) return false;
+            if (state.Slot != i || state.IsTransitioning || state.EventSink is not null) return false;
         }
         return true;
     }
@@ -71,79 +55,62 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             return false;
         }
 
-        private static readonly Type Base = typeof(BufferEntityHost<TEntity, TBuffer>);
-        private static readonly bool Common = Uses(typeof(IEntityHost), nameof(IEntityHost.MoveOut), Base)
-            && Uses(typeof(IEntityHost), nameof(IEntityHost.UnsafeGetEntitySpan), Base)
-            && Uses(typeof(IEntityHost), "get_Count", Base)
-            && Uses(typeof(IEntityHost), "get_Descriptor", Base)
+        private static readonly Type s_base = typeof(BufferEntityHost<TEntity, TBuffer>);
+        private static readonly bool s_common = Uses(typeof(IEntityHost), nameof(IEntityHost.MoveOut), s_base)
+            && Uses(typeof(IEntityHost), nameof(IEntityHost.UnsafeGetEntitySpan), s_base)
+            && Uses(typeof(IEntityHost), "get_Count", s_base)
+            && Uses(typeof(IEntityHost), "get_Descriptor", s_base)
             && Uses(typeof(IEntityHost), nameof(IEntityHost.GetSiblingHostType), typeof(ArrayEntityHost<TEntity>));
-        public static readonly bool CanAdd = Common && Uses(typeof(IEntityHost), nameof(IEntityHost.Add), Base);
-        public static readonly bool CanRemove = Common && Uses(typeof(IEntityHost), nameof(IEntityHost.Remove), Base);
-        public static readonly bool DefaultAdd = Uses(typeof(IEntityHost), nameof(IEntityHost.TryAddAll), Base);
-        public static readonly bool DefaultRemove = Uses(typeof(IEntityHost), nameof(IEntityHost.TryRemoveAll), Base);
+        public static readonly bool s_canAdd = s_common && Uses(typeof(IEntityHost), nameof(IEntityHost.Add), s_base);
+        public static readonly bool s_canRemove = s_common && Uses(typeof(IEntityHost), nameof(IEntityHost.Remove), s_base);
+        public static readonly bool s_defaultAdd = Uses(typeof(IEntityHost), nameof(IEntityHost.TryAddAll), s_base);
+        public static readonly bool s_defaultRemove = Uses(typeof(IEntityHost), nameof(IEntityHost.TryRemoveAll), s_base);
     }
 
-    private bool CanBatch<THost>(WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities)
+    private bool CanBatch<THost>(WorldEntityHost<TEntity, THost> source, scoped ReadOnlySpan<Entity> entities)
         where THost : IEntityHost<TEntity>, new()
         => ReferenceEquals(this, source.InnerHost) && source.InnerHost.GetType() == typeof(THost)
             && ReferenceEquals(World, source.World) && Storage is ArrayBuffer<TEntity>
             && entities.Length != 0 && entities.SequenceEqual(_entities.AsSpan())
-            && _entities.Count == Storage.Count && CanMoveAll(source);
-
-    internal bool TryBulkAddUniform<TComponent>(
-        WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source, ReadOnlySpan<Entity> entities, in TComponent value)
-    {
-        source.World.EnsureOwnerThread();
-        return TryBatchAddCore(source, entities, value);
-    }
+            && _entities.Count == Storage.Count && CanMoveAll(source.Owner);
 
     internal bool TryAutoBatchAdd<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, in TComponent initial)
         where THost : IEntityHost<TEntity>, new()
-        => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.DefaultAdd && TryBatchAdd(source, entities, initial);
+        => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.s_defaultAdd && TryBatchAdd(source, entities, initial);
 
     internal bool UsesDefaultBatchAdd<THost>() where THost : IEntityHost<TEntity>
-        => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.DefaultAdd;
+        => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.s_defaultAdd;
 
     internal bool UsesDefaultBatchRemove<THost>() where THost : IEntityHost<TEntity>
-        => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.DefaultRemove;
+        => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.s_defaultRemove;
 
     internal bool TryAutoBatchRemove<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities)
         where THost : IEntityHost<TEntity>, new()
-        => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.DefaultRemove && TryBatchRemove(source, entities, TypeProxy<TComponent>._);
+        => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.s_defaultRemove && TryBatchRemove(source, entities, TypeProxy<TComponent>._);
 
     protected bool TryBatchAdd<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, in TComponent initial)
         where THost : IEntityHost<TEntity>, new()
     {
         source.World.EnsureOwnerThread();
-        return RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.CanAdd
-            && TryBatchAddCore(source, entities, initial);
-    }
-
-    private bool TryBatchAddCore<TComponent, THost>(
-        WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, in TComponent initial)
-        where THost : IEntityHost<TEntity>, new()
-    {
-        if (!CanBatch(source, entities)
-            || !HListShape<TEntity>.IsStandard || EntityIndexer<TEntity, TComponent>.Offset != -1
+        if (!RuntimeFeature.IsDynamicCodeSupported || !BatchHost<THost>.s_canAdd || !CanBatch(source, entities)
+            || !TEntity.IsStandard || EntityIndexer<TEntity, TComponent>.Offset != -1
             || !source.World.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)
-            || target.InnerHost.GetType() != typeof(ArrayEntityHost<HList<TComponent, TEntity>>)
-            || !ReferenceEquals(target.InnerHost.World, source.World)
+            || target.ManagedHost is not { } destination
+            || !ReferenceEquals(destination.World, source.World)
             || target.IsClosed
             || source.HasMigrationObservers || target.HasMigrationObservers
             || !source.World.Dispatcher.HasNoUntypedListeners
             || !source.World.Dispatcher.HasNoTypedListeners<WorldEvents.Add<TComponent>>()
             || !source.World.Dispatcher.HasNoTypedListeners<WorldEvents.Set<TComponent>>()) return false;
-        var destination = (BufferEntityHost<HList<TComponent, TEntity>, ArrayBuffer<HList<TComponent, TEntity>>>)target.InnerHost;
         if (destination._entities.Count != destination.Storage.Count) return false;
         _ = WorldEvents.Add<TComponent>.Instance;
         _ = EventTypeIndexer<WorldEvents.Add<TComponent>>.Index;
         _ = WorldEvents.Set<TComponent>.Instance;
         _ = EventTypeIndexer<WorldEvents.Set<TComponent>>.Index;
-        var sourceBuffer = (ArrayBuffer<TEntity>)(object)Storage;
-        MoveWithHead(sourceBuffer, destination, target, entities.Length, initial, default);
+        MoveAll(target, new BatchRows<TEntity>.AddHead<TComponent>(initial));
         return true;
     }
 
@@ -152,101 +119,76 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where THost : IEntityHost<TEntity>, new()
     {
         source.World.EnsureOwnerThread();
-        if (!RuntimeFeature.IsDynamicCodeSupported || !BatchHost<THost>.CanRemove || !CanBatch(source, entities)
-            || !typeof(TEntity).IsGenericType || typeof(TEntity).GetGenericTypeDefinition() != typeof(HList<,>)
-            || source.Descriptor.Components[0].Type != typeof(TComponent)) return false;
-        var handler = new BatchRemoveHead<TComponent, THost>(this, source);
-        default(TEntity).Remove(TypeProxy<TComponent>._, handler);
-        return handler.Applied;
+        if (!RuntimeFeature.IsDynamicCodeSupported || !BatchHost<THost>.s_canRemove || !CanBatch(source, entities)) return false;
+        var remove = new BatchRemoveHead<TComponent, THost>(this, source);
+        TEntity.HandleTailType(_, ref remove);
+        return remove.Applied;
     }
 
-    private sealed class BatchRemoveHead<TComponent, THost>(
+    private struct BatchRemoveHead<TComponent, THost>(
         BufferEntityHost<TEntity, TBuffer> host, WorldEntityHost<TEntity, THost> source)
-        : IGenericStructHandler<IHList> where THost : IEntityHost<TEntity>, new()
+        : IGenericStructTypeHandler<IHList> where THost : IEntityHost<TEntity>, new()
     {
         public bool Applied;
-        public void Handle<TTail>(in TTail tail) where TTail : struct, IHList
+
+        public void Handle<TTail>() where TTail : struct, IHList
         {
             var world = source.World;
             if (!world.TryGetHost<TTail, ArrayEntityHost<TTail>>(out var target)) return;
 
-            var destination = target.InnerHost;
             if (typeof(TEntity) != typeof(HList<TComponent, TTail>)
-                || destination.GetType() != typeof(ArrayEntityHost<TTail>)
+                || target.ManagedHost is not { } destination
                 || target.IsClosed
                 || !ReferenceEquals(destination.World, world) || source.HasMigrationObservers || target.HasMigrationObservers
                 || !world.Dispatcher.HasNoUntypedListeners
                 || !world.Dispatcher.HasNoTypedListeners<WorldEvents.Remove<TComponent>>()
                 || destination._entities.Count != destination.Storage.Count) {
-                Applied = false;
                 return;
             }
             _ = WorldEvents.Remove<TComponent>.Instance;
             _ = EventTypeIndexer<WorldEvents.Remove<TComponent>>.Index;
-            var sourceBuffer = (ArrayBuffer<TEntity>)(object)host.Storage;
-            host.MoveWithoutHead<TComponent, TTail>(sourceBuffer, destination, target, host._entities.Count);
+            host.MoveAll(target, new BatchRows<TEntity>.RemoveHead<TComponent, TTail>());
             Applied = true;
         }
     }
 
-    private readonly struct BatchMove<TDestination>(BufferEntityHost<TEntity, TBuffer> sourceStorageHost,
-        BufferEntityHost<TDestination, ArrayBuffer<TDestination>> destinationStorageHost, IEntityHost destinationHost, int start, int count)
+    private readonly ref struct BatchMove<TDestination, TMap>(
+        BufferEntityHost<TEntity, TBuffer> source,
+        WorldEntityHost<TDestination, ArrayEntityHost<TDestination>> target,
+        int start, int count, TMap map)
         where TDestination : struct, IHList
+        where TMap : struct, BatchRows<TEntity>.IRowMap<TDestination>, allows ref struct
     {
-        public readonly BufferEntityHost<TEntity, TBuffer> SourceStorageHost = sourceStorageHost;
-        public readonly BufferEntityHost<TDestination, ArrayBuffer<TDestination>> DestinationStorageHost = destinationStorageHost;
-        public readonly IEntityHost DestinationHost = destinationHost;
+        public readonly BufferEntityHost<TEntity, TBuffer> Source = source;
+        public readonly WorldEntityHost<TDestination, ArrayEntityHost<TDestination>> Target = target;
         public readonly int Start = start;
         public readonly int Count = count;
+        public readonly TMap Map = map;
     }
 
-    private readonly ref struct BatchAdd<TComponent>(BatchMove<HList<TComponent, TEntity>> move,
-        in TComponent initial, ReadOnlySpan<TComponent> initialValues)
-    {
-        public readonly BatchMove<HList<TComponent, TEntity>> Move = move;
-        public readonly TComponent Initial = initial;
-        public readonly ReadOnlySpan<TComponent> InitialValues = initialValues;
-    }
-
-    private BatchMove<TDestination> PrepareMoveAll<TDestination>(
-        BufferEntityHost<TDestination, ArrayBuffer<TDestination>> destination, IEntityHost target, int count)
+    private void MoveAll<TDestination, TMap>(
+        WorldEntityHost<TDestination, ArrayEntityHost<TDestination>> target, TMap map)
         where TDestination : struct, IHList
+        where TMap : struct, BatchRows<TEntity>.IRowMap<TDestination>, allows ref struct
     {
-        var start = destination.Storage.Count;
-        var end = checked(start + count);
-        destination.EnsureRowCapacity(end);
-        destination.Storage.Count = end;
-        return new(this, destination, target, start, count);
-    }
-
-    private void MoveWithHead<TComponent>(ArrayBuffer<TEntity> sourceBuffer,
-        BufferEntityHost<HList<TComponent, TEntity>, ArrayBuffer<HList<TComponent, TEntity>>> destination,
-        IEntityHost target, int count, in TComponent initial, ReadOnlySpan<TComponent> initialValues)
-    {
-        var world = World;
-        world?.BeginHostOperation();
+        var sourceBuffer = (ArrayBuffer<TEntity>)(object)Storage;
+        var destination = target.InnerHost;
+        var count = _entities.Count;
+        var world = target.World;
+        world.BeginHostOperation();
         Exception? operationFailure = null;
         try {
-            var value = initial;
-            var move = PrepareMoveAll(destination, target, count);
-            var handlerState = new BatchAdd<TComponent>(move, value, initialValues);
-            sourceBuffer.HandleRows(destination.Storage, ref handlerState, static (
-                scoped Span<TEntity> sourceRows, scoped Span<HList<TComponent, TEntity>> targetRows,
-                scoped ref BatchAdd<TComponent> batch) => {
-                var transfer = batch.Move;
-                var entities = transfer.SourceStorageHost._entities.AsSpan();
-                var values = batch.InitialValues;
-                var uniform = values.IsEmpty;
-                for (var i = 0; i < transfer.Count; i++) {
-                    var slot = transfer.Start + i;
-                    targetRows[slot] = uniform
-                        ? HList.Cons(batch.Initial, sourceRows[i])
-                        : HList.Cons(values[i], sourceRows[i]);
-                    var state = entities[i].GetStateUnchecked();
-                    state.Host = transfer.DestinationHost;
-                    state.Slot = slot;
-                }
-                transfer.SourceStorageHost.FinishMoveAll(transfer.DestinationStorageHost, sourceRows, transfer.Count);
+            var start = destination.Storage.Count;
+            var end = checked(start + count);
+            destination.EnsureRowCapacity(end);
+            destination.Storage.Count = end;
+            var move = new BatchMove<TDestination, TMap>(this, target, start, count, map);
+            sourceBuffer.HandleRows(destination.Storage, in move, static (
+                scoped Span<TEntity> sourceRows, scoped Span<TDestination> targetRows,
+                scoped in BatchMove<TDestination, TMap> move) => {
+                BatchRows<TEntity>.Copy(sourceRows, targetRows, move.Source._entities.AsSpan(),
+                    move.Target.Owner, move.Start, move.Count, move.Map);
+                move.Source.FinishMoveAll(move.Target.InnerHost, sourceRows, move.Count);
             });
         }
         catch (Exception error) {
@@ -254,38 +196,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             throw;
         }
         finally {
-            world?.EndHostOperation(operationFailure);
-        }
-    }
-
-    private void MoveWithoutHead<THead, TTail>(ArrayBuffer<TEntity> sourceBuffer,
-        BufferEntityHost<TTail, ArrayBuffer<TTail>> destination, IEntityHost target, int count)
-        where TTail : struct, IHList
-    {
-        var world = World;
-        world?.BeginHostOperation();
-        Exception? operationFailure = null;
-        try {
-            var handlerState = PrepareMoveAll(destination, target, count);
-            sourceBuffer.HandleRows(destination.Storage, ref handlerState, static (
-                scoped Span<TEntity> sourceRows, scoped Span<TTail> targetRows, scoped ref BatchMove<TTail> move) => {
-                var entities = move.SourceStorageHost._entities.AsSpan();
-                for (var i = 0; i < move.Count; i++) {
-                    var slot = move.Start + i;
-                    targetRows[slot] = Unsafe.As<TEntity, HList<THead, TTail>>(ref sourceRows[i]).Tail;
-                    var state = entities[i].GetStateUnchecked();
-                    state.Host = move.DestinationHost;
-                    state.Slot = slot;
-                }
-                move.SourceStorageHost.FinishMoveAll(move.DestinationStorageHost, sourceRows, move.Count);
-            });
-        }
-        catch (Exception error) {
-            operationFailure = error;
-            throw;
-        }
-        finally {
-            world?.EndHostOperation(operationFailure);
+            world.EndHostOperation(operationFailure);
         }
     }
 
@@ -301,29 +212,24 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         Storage.Count = 0;
     }
 
-    internal bool TryBulkAddAll<TComponent>(
+    internal bool TryBulkAddAll<TComponent, TMap>(
         WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source,
         WorldEntityHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>> target,
-        ReadOnlySpan<TComponent> initialValues)
+        TMap map)
+        where TMap : struct, BatchRows<TEntity>.IRowMap<HList<TComponent, TEntity>>, allows ref struct
     {
         var world = source.World;
-        world.EnsureOwnerThread();
-        var destination = target.InnerHost;
-        if (!CanBatchTransition(source, target) || Storage is not ArrayBuffer<TEntity> sourceBuffer
-            || !HListShape<TEntity>.IsStandard || EntityIndexer<TEntity, TComponent>.Offset != -1) return false;
-        var count = _entities.Count;
-        if (initialValues.Length != count) return false;
-        if (count == 0) return true;
+        if (!CanBatchTransition(source, target) || Storage is not ArrayBuffer<TEntity>
+            || !TEntity.IsStandard || EntityIndexer<TEntity, TComponent>.Offset != -1) return false;
+        if (_entities.Count == 0) return true;
         if (!world.Dispatcher.HasNoTypedListeners<WorldEvents.Add<TComponent>>()
             || !world.Dispatcher.HasNoTypedListeners<WorldEvents.Set<TComponent>>()) return false;
-        if (!CanMoveAll(source)) return false;
+        if (!CanMoveAll(source.Owner)) return false;
         _ = WorldEvents.Add<TComponent>.Instance;
-        world.EnsureOwnerThread();
         _ = EventTypeIndexer<WorldEvents.Add<TComponent>>.Index;
         _ = WorldEvents.Set<TComponent>.Instance;
-        world.EnsureOwnerThread();
         _ = EventTypeIndexer<WorldEvents.Set<TComponent>>.Index;
-        MoveWithHead(sourceBuffer, destination, target, count, default!, initialValues);
+        MoveAll(target, map);
         return true;
     }
 
@@ -333,19 +239,58 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where TTail : struct, IHList
     {
         var world = source.World;
-        world.EnsureOwnerThread();
-        var destination = target.InnerHost;
         if (typeof(TEntity) != typeof(HList<THead, TTail>)
-            || !CanBatchTransition(source, target) || Storage is not ArrayBuffer<TEntity> sourceBuffer) return false;
+            || !CanBatchTransition(source, target) || Storage is not ArrayBuffer<TEntity>) return false;
         var count = _entities.Count;
         if (count == 0) return true;
         if (!world.Dispatcher.HasNoTypedListeners<WorldEvents.Remove<THead>>()) return false;
-        if (!CanMoveAll(source)) return false;
+        if (!CanMoveAll(source.Owner)) return false;
         _ = WorldEvents.Remove<THead>.Instance;
-        world.EnsureOwnerThread();
         _ = EventTypeIndexer<WorldEvents.Remove<THead>>.Index;
-        MoveWithoutHead<THead, TTail>(sourceBuffer, destination, target, count);
+        MoveAll(target, new BatchRows<TEntity>.RemoveHead<THead, TTail>());
         return true;
     }
+}
 
+internal static class BatchRows<TEntity> where TEntity : struct, IHList
+{
+    public interface IRowMap<TDestination>
+    {
+        TDestination Map(ref TEntity row, int index);
+    }
+
+    public readonly struct AddHead<TComponent>(TComponent initial) : IRowMap<HList<TComponent, TEntity>>
+    {
+        public HList<TComponent, TEntity> Map(ref TEntity row, int index) => HList.Cons(initial, row);
+    }
+
+    public readonly ref struct AddHeads<TComponent>(ReadOnlySpan<TComponent> values)
+        : IRowMap<HList<TComponent, TEntity>>
+    {
+        private readonly ReadOnlySpan<TComponent> _values = values;
+
+        public HList<TComponent, TEntity> Map(ref TEntity row, int index)
+            => HList.Cons(_values[index], row);
+    }
+
+    public readonly struct RemoveHead<THead, TTail> : IRowMap<TTail>
+        where TTail : struct, IHList
+    {
+        public TTail Map(ref TEntity row, int index)
+            => Unsafe.As<TEntity, HList<THead, TTail>>(ref row).Tail;
+    }
+
+    public static void Copy<TDestination, TMap>(scoped Span<TEntity> sourceRows,
+        scoped Span<TDestination> targetRows, scoped ReadOnlySpan<Entity> entities,
+        EntityOwner target, int start, int count, TMap transform)
+        where TDestination : struct, IHList
+        where TMap : struct, IRowMap<TDestination>, allows ref struct
+    {
+        ref var source = ref MemoryMarshal.GetReference(sourceRows[..count]);
+        ref var destination = ref MemoryMarshal.GetReference(targetRows.Slice(start, count));
+        for (var i = 0; i < count; i++) {
+            Unsafe.Add(ref destination, i) = transform.Map(ref Unsafe.Add(ref source, i), i);
+            entities[i].GetStateUnchecked().Publish(target, start + i);
+        }
+    }
 }

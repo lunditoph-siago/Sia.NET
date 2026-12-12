@@ -13,8 +13,8 @@ internal static class WorldHostUtils
     {
         public readonly void Handle<T>()
         {
-            if (prevDesc.Offsets.ContainsKey(typeof(T))) {
-                dispatcher.Send(entity, WorldEvents.Remove<T>.Instance);
+            if (prevDesc.Contains<T>()) {
+                dispatcher.Send<WorldEvents.Remove<T>>(entity);
             }
         }
     }

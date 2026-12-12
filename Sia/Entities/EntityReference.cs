@@ -17,14 +17,14 @@ internal readonly struct EntityReference(Entity entity) : IEquatable<EntityRefer
 
     public bool IsValid {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _state is { Host: not null };
+        get => _state is { Owner: not null };
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGet(out Entity entity)
     {
         var state = _state;
-        if (state == null || state.Host == null) {
+        if (state == null || state.Owner == null) {
             entity = default;
             return false;
         }
@@ -42,18 +42,11 @@ internal readonly struct EntityReference(Entity entity) : IEquatable<EntityRefer
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool ContainsUnchecked<TComponent>()
-        => _state!.Host!.Descriptor.Contains<TComponent>();
+        => _state!.Owner!.Descriptor.Contains<TComponent>();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TComponent GetUnchecked<TComponent>()
-    {
-        var state = _state!;
-        var host = state.Host!;
-        ref var byteRef = ref host.GetByteRef(state.Slot);
-        nint offset = host.Descriptor.GetOffsetUnchecked<TComponent>();
-        return ref Unsafe.As<byte, TComponent>(
-            ref Unsafe.AddByteOffset(ref byteRef, offset));
-    }
+        => ref _state!.GetUnchecked<TComponent>();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Matches(Entity entity)

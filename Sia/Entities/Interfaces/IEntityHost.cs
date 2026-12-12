@@ -2,11 +2,6 @@ namespace Sia;
 
 public interface IEntityHost : IEnumerable<Entity>, IDisposable
 {
-    internal interface IMembership
-    {
-        bool Contains(Entity entity);
-    }
-
     event Action<IEntityHost>? OnDisposed;
 
     Type EntityType { get; }
@@ -25,8 +20,10 @@ public interface IEntityHost : IEnumerable<Entity>, IDisposable
     void Release(Entity entity);
     void MoveOut(Entity entity, IEntityHost destination);
 
+    bool Contains(Entity entity) => Enumerable.Contains(this, entity);
     Entity GetEntity(int slot);
     ref byte GetByteRef(int slot);
+
     void GetHList<THandler>(int slot, in THandler handler)
         where THandler : IRefGenericHandler<IHList>;
 
