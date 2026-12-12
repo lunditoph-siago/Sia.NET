@@ -192,6 +192,38 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity Create(in TEntity initial) => Create(initial, out _);
 
+    /// <summary>Creates entities in input order. Rows published before a callback throws remain in the world.</summary>
+    public void CreateMany(scoped ReadOnlySpan<TEntity> rows)
+    {
+        if (rows.IsEmpty) return;
+        World.EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsClosed, this);
+        var i = 0;
+        if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers) {
+            World.BeginHostOperation();
+            Exception? failure = null;
+            try {
+                managed.EnsureRowCapacity(checked(managed.Count + rows.Length));
+                // Growth can register listeners before the first row is published.
+                for (; i < rows.Length && !HasCreationObservers; i++) {
+                    managed.AddRowWithinCapacity(World.EntityStates.Rent(), rows[i], managed.Count, Owner);
+                    World.Count++;
+                }
+            }
+            catch (Exception error) {
+                failure = error;
+                throw;
+            }
+            finally {
+                World.EndHostOperation(failure);
+            }
+        }
+        for (; i < rows.Length; i++) Create(rows[i]);
+    }
+
+    private bool HasCreationObservers
+        => OnEntityCreated is not null || World.Dispatcher.MayHaveListeners || World.Actor is not null;
+
     bool IDeserializingEntityHost.TryCreate(Entity reserved, out Entity entity)
     {
         if (reserved == default) {
@@ -234,6 +266,18 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         World.EnsureOwnerThread();
         var value = initial;
         ObjectDisposedException.ThrowIf(IsClosed, this);
+        if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers
+            && managed.HasRowCapacity(checked(managed.Count + 1))) {
+            managed.ThrowIfGrowingRows();
+            acquired = managed.AddRowWithinCapacity(World.EntityStates.Rent(), value, managed.Count, Owner);
+            World.Count++;
+            return acquired;
+        }
+        return CreateAndNotify(value, out acquired);
+    }
+
+    private Entity CreateAndNotify(in TEntity value, out Entity acquired)
+    {
         World.BeginHostOperation();
         Exception? operationFailure = null;
         try {
