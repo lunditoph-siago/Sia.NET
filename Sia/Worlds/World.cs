@@ -41,8 +41,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             }
 
             if (disposing) {
-                if (HostCallbackDepth != 0 || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-                    || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0
+                if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
                     || _clearingAddons || _addonOperations.Count != 0) {
                     throw new InvalidOperationException("Cannot dispose the world during host or addon lifecycle operations.");
                 }
@@ -96,6 +95,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         where TCommand : ICommand
     {
         EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
         command.Execute(this, target);
         if (!IsDisposed) Dispatcher.Send(target, command);
@@ -107,6 +107,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         where TCommand : ICommand<TComponent>
     {
         EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
         command.Execute(this, target, ref component);
         if (!IsDisposed) Dispatcher.Send(target, command);

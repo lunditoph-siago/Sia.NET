@@ -21,14 +21,15 @@ public static class WorldEntityHostBatchExtensions
         var copiedValues = ArrayPool<TComponent>.Shared.Rent(count);
         try {
             values.CopyTo(copiedValues);
+            world.EnsureOwnerThread();
             if (source is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> arraySource
-                && arraySource.InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>)
+                && arraySource.ManagedHost is { } managed
                 && world.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)) {
-                if (arraySource.InnerHost.TryBulkAddAll(arraySource, target, copiedValues.AsSpan(0, count))) return;
+                if (managed.TryBulkAddAll(arraySource, target, default!, copiedValues.AsSpan(0, count))) return;
             }
             var entities = ArrayPool<Entity>.Shared.Rent(count);
             try {
-                source.UnsafeGetEntitySpan()[..count].CopyTo(entities);
+                EntityBatch.CopyTo(source, entities.AsSpan(0, count));
                 for (var i = 0; i < count; i++) entities[i].Add(copiedValues[i]);
             }
             finally { ArrayPool<Entity>.Shared.Return(entities, clearArray: true); }
@@ -50,13 +51,13 @@ public static class WorldEntityHostBatchExtensions
         var count = source.Count;
         if (count == 0) return;
         if (source is WorldEntityHost<HList<THead, TTail>, ArrayEntityHost<HList<THead, TTail>>> arraySource
-            && arraySource.InnerHost.GetType() == typeof(ArrayEntityHost<HList<THead, TTail>>)
+            && arraySource.ManagedHost is { } managed
             && world.TryGetHost<TTail, ArrayEntityHost<TTail>>(out var target)) {
-            if (arraySource.InnerHost.TryBulkRemoveHeadAll<THead, TTail>(arraySource, target)) return;
+            if (managed.TryBulkRemoveHeadAll<THead, TTail>(arraySource, target)) return;
         }
         var entities = ArrayPool<Entity>.Shared.Rent(count);
         try {
-            source.UnsafeGetEntitySpan()[..count].CopyTo(entities);
+            EntityBatch.CopyTo(source, entities.AsSpan(0, count));
             for (var i = 0; i < count; i++) entities[i].Remove<THead>();
         }
         finally { ArrayPool<Entity>.Shared.Return(entities, clearArray: true); }

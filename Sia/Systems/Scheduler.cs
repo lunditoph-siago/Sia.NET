@@ -18,19 +18,16 @@ public sealed class Scheduler : IAddon, IDisposable
         public ScheduleLabel Label { get; } = label;
         public Schedule? Schedule { get; set; }
         public SystemStage? Stage { get; set; }
-        public RuntimeNode[] RuntimeOrder { get; set; } = [];
-        public EntryVersion[] VersionSnapshot { get; set; } = [];
+        public RuntimePlan? Plan { get; set; }
         public List<EntryRegistration> Entries { get; } = [];
         public bool EntriesNeedCompaction { get; set; }
-        public bool RuntimePlanDirty { get; set; } = true;
     }
 
     private sealed class SourceRegistration(
         Scheduler scheduler,
         IScheduleSource source) : ScheduleRegistration
     {
-        public override bool IsAttached => Active;
-        public bool Active { get; private set; } = true;
+        public override bool IsAttached => Source != null;
         public IScheduleSource? Source { get; private set; } = source;
 
         private Scheduler? _scheduler = scheduler;
@@ -39,15 +36,10 @@ public sealed class Scheduler : IAddon, IDisposable
 
         public bool TryDeactivate(out IScheduleSource source)
         {
-            if (!Active) {
-                source = null!;
-                return false;
-            }
-            Active = false;
-            _scheduler = null;
             source = Source!;
+            _scheduler = null;
             Source = null;
-            return true;
+            return source != null;
         }
     }
 
@@ -56,44 +48,59 @@ public sealed class Scheduler : IAddon, IDisposable
         ScheduleSlot slot,
         IScheduleEntry entry) : ScheduleRegistration
     {
-        public override bool IsAttached => Active;
-        public bool Active { get; private set; } = true;
+        public override bool IsAttached => Entry != null;
         public IScheduleEntry? Entry { get; private set; } = entry;
-        public ScheduleSlot? Slot { get; private set; } = slot;
 
         private Scheduler? _scheduler = scheduler;
+        private ScheduleSlot? _slot = slot;
 
         public override void Dispose() => _scheduler?.DetachEntry(this);
 
-        public bool TryDeactivate(
-            out IScheduleEntry entry,
-            out ScheduleSlot slot)
+        public bool TryDeactivate(out IScheduleEntry entry, out ScheduleSlot slot)
         {
-            if (!Active) {
-                entry = null!;
-                slot = null!;
-                return false;
-            }
-            Active = false;
-            _scheduler = null;
             entry = Entry!;
-            slot = Slot!;
+            slot = _slot!;
+            _scheduler = null;
             Entry = null;
-            Slot = null;
-            return true;
+            _slot = null;
+            return entry != null;
         }
     }
 
     private readonly record struct RuntimeNode(
         EntryRegistration? Registration,
-        IScheduleEntry Entry,
-        ISystemScheduleEntry? SystemEntry,
-        int SystemIndex,
-        int Version);
+        ISystemScheduleEntry? SystemEntry = null,
+        int SystemIndex = 0,
+        int Version = 0);
 
-    private readonly record struct EntryVersion(
-        ISystemScheduleEntry Entry,
-        int Version);
+    private readonly record struct EntryVersion(ISystemScheduleEntry Entry, int Version);
+
+    private sealed class RuntimePlan(SystemStage? stage, RuntimeNode[] nodes, EntryVersion[] versions)
+    {
+        public bool IsCurrent {
+            get {
+                foreach (ref readonly var snapshot in versions.AsSpan()) {
+                    if (snapshot.Entry.Version != snapshot.Version) return false;
+                }
+                return true;
+            }
+        }
+
+        public void Tick(WorldContext context)
+        {
+            stage?.Execute(context);
+            foreach (ref readonly var node in nodes.AsSpan()) {
+                if (node.Registration is { IsAttached: false }) continue;
+
+                if (node.SystemEntry is not { } entry) {
+                    node.Registration!.Entry!.Tick(context);
+                }
+                else if (entry.Version == node.Version) {
+                    entry.TickSystem(node.SystemIndex, context);
+                }
+            }
+        }
+    }
 
     public bool IsDisposed { get; private set; }
 
@@ -109,8 +116,7 @@ public sealed class Scheduler : IAddon, IDisposable
     private readonly List<ScheduleSlot> _executionOrder = [];
     private readonly List<SourceRegistration> _sourceRegistrations = [];
     private readonly List<ScheduleSlot> _dirtyEntrySlots = [];
-    private SourceRegistration[] _sourceSnapshot = [];
-    private bool _sourcesChanged;
+    private SourceRegistration[]? _sourceSnapshot;
     private bool _sourcesNeedCompaction;
     private bool _planValid;
     private int _lifecycleCallbackDepth;
@@ -126,15 +132,20 @@ public sealed class Scheduler : IAddon, IDisposable
 
     void IAddon.OnUninitialize(World world) => Dispose();
 
-    public Scheduler AddSchedule(Schedule schedule)
+    private void EnsureCanConfigure()
     {
-        ArgumentNullException.ThrowIfNull(schedule);
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (_lifecycleCallbackDepth != 0
             || _phase is SchedulerPhase.BeforeSchedule or SchedulerPhase.Executing) {
             throw new InvalidOperationException(
                 "Schedules can only be changed while idle or from OnBeginTick.");
         }
+    }
+
+    public Scheduler AddSchedule(Schedule schedule)
+    {
+        ArgumentNullException.ThrowIfNull(schedule);
+        EnsureCanConfigure();
         return SetSchedule(schedule);
     }
 
@@ -143,12 +154,7 @@ public sealed class Scheduler : IAddon, IDisposable
         Func<Schedule, Schedule> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (_lifecycleCallbackDepth != 0
-            || _phase is SchedulerPhase.BeforeSchedule or SchedulerPhase.Executing) {
-            throw new InvalidOperationException(
-                "Schedules can only be changed while idle or from OnBeginTick.");
-        }
+        EnsureCanConfigure();
         var current = _slots.TryGetValue(label, out var existing)
             ? existing.Schedule
             : null;
@@ -194,7 +200,7 @@ public sealed class Scheduler : IAddon, IDisposable
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         var slot = GetOrCreateSlot(label);
         foreach (var registration in slot.Entries) {
-            if (registration.Active && ReferenceEquals(registration.Entry, entry)) {
+            if (ReferenceEquals(registration.Entry, entry)) {
                 throw new InvalidOperationException(
                     "The schedule entry is already registered for this label.");
             }
@@ -213,7 +219,7 @@ public sealed class Scheduler : IAddon, IDisposable
             if (_phase == SchedulerPhase.Idle && _lifecycleCallbackDepth == 0) CompactRegistrations();
             throw;
         }
-        slot.RuntimePlanDirty = true;
+        slot.Plan = null;
         return state;
     }
 
@@ -222,7 +228,7 @@ public sealed class Scheduler : IAddon, IDisposable
         ArgumentNullException.ThrowIfNull(source);
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         foreach (var registration in _sourceRegistrations) {
-            if (registration.Active && ReferenceEquals(registration.Source, source)) {
+            if (ReferenceEquals(registration.Source, source)) {
                 throw new InvalidOperationException(
                     "The schedule source is already registered.");
             }
@@ -230,7 +236,7 @@ public sealed class Scheduler : IAddon, IDisposable
 
         var state = new SourceRegistration(this, source);
         _sourceRegistrations.Add(state);
-        _sourcesChanged = true;
+        _sourceSnapshot = null;
         try {
             InvokeLifecycle((this, source),
                 static (in (Scheduler Scheduler, IScheduleSource Source) state)
@@ -251,7 +257,7 @@ public sealed class Scheduler : IAddon, IDisposable
         _planValid = true;
         try {
             foreach (var slot in sorted) {
-                if (NeedsRuntimePlan(slot)) BuildSlotPlan(slot);
+                GetSlotPlan(slot);
             }
         }
         catch (Exception error) {
@@ -269,11 +275,8 @@ public sealed class Scheduler : IAddon, IDisposable
         var context = new WorldContext(_world, cancellation);
         try {
             var sources = GetSourceSnapshot();
-            for (var i = 0; i < sources.Length; i++) {
-                var registration = sources[i];
-                if (registration.Active) {
-                    registration.Source!.OnBeginTick();
-                }
+            foreach (var registration in sources) {
+                registration.Source?.OnBeginTick();
             }
             if (!_planValid) {
                 Build();
@@ -283,16 +286,13 @@ public sealed class Scheduler : IAddon, IDisposable
             for (var i = 0; i < scheduleCount; i++) {
                 var slot = _executionOrder[i];
                 _phase = SchedulerPhase.BeforeSchedule;
-                for (var j = 0; j < sources.Length; j++) {
-                    var registration = sources[j];
-                    if (registration.Active) {
-                        registration.Source!.OnBeforeSchedule(slot.Label);
-                    }
+                foreach (var registration in sources) {
+                    registration.Source?.OnBeforeSchedule(slot.Label);
                 }
-                if (NeedsRuntimePlan(slot)) BuildSlotPlan(slot);
+                var plan = GetSlotPlan(slot);
                 if (slot.Schedule is not { Manual: true }) {
                     _phase = SchedulerPhase.Executing;
-                    TickSlot(slot, context);
+                    plan.Tick(context);
                 }
                 _phase = SchedulerPhase.BeginTick;
             }
@@ -314,16 +314,13 @@ public sealed class Scheduler : IAddon, IDisposable
         try {
             var sources = GetSourceSnapshot();
             _phase = SchedulerPhase.BeforeSchedule;
-            for (var i = 0; i < sources.Length; i++) {
-                var registration = sources[i];
-                if (registration.Active) {
-                    registration.Source!.OnBeforeSchedule(label);
-                }
+            foreach (var registration in sources) {
+                registration.Source?.OnBeforeSchedule(label);
             }
             if (_slots.TryGetValue(label, out var slot)) {
-                if (NeedsRuntimePlan(slot)) BuildSlotPlan(slot);
+                var plan = GetSlotPlan(slot);
                 _phase = SchedulerPhase.Executing;
-                TickSlot(slot, context);
+                plan.Tick(context);
             }
 
             context.World.Commands.Apply(context.World);
@@ -366,17 +363,15 @@ public sealed class Scheduler : IAddon, IDisposable
                 stages.Add(stage);
                 slot.Stage = null;
             }
-            slot.RuntimeOrder = [];
-            slot.VersionSnapshot = [];
+            slot.Plan = null;
         }
 
         _slots.Clear();
         _registrationOrder.Clear();
         _executionOrder.Clear();
         _sourceRegistrations.Clear();
-        _sourceSnapshot = [];
+        _sourceSnapshot = null;
         _dirtyEntrySlots.Clear();
-        _sourcesChanged = false;
         _sourcesNeedCompaction = false;
         _planValid = false;
 
@@ -403,7 +398,7 @@ public sealed class Scheduler : IAddon, IDisposable
             return;
         }
         _sourcesNeedCompaction = true;
-        _sourcesChanged = true;
+        _sourceSnapshot = null;
         NotifySourceDetached(source);
     }
 
@@ -412,7 +407,7 @@ public sealed class Scheduler : IAddon, IDisposable
         if (!registration.TryDeactivate(out var entry, out var slot)) {
             return;
         }
-        slot.RuntimePlanDirty = true;
+        slot.Plan = null;
         MarkEntriesForCompaction(slot);
         NotifyEntryDetached(entry, slot.Label);
     }
@@ -427,116 +422,56 @@ public sealed class Scheduler : IAddon, IDisposable
         _phase = SchedulerPhase.BeginTick;
     }
 
-    private static void TickSlot(ScheduleSlot slot, WorldContext context)
-    {
-        var nodes = slot.RuntimeOrder;
-        for (var i = 0; i < nodes.Length; i++) {
-            ref var node = ref nodes[i];
-            var registration = node.Registration;
-            if (registration != null && !registration.Active) {
-                continue;
-            }
-            var systemEntry = node.SystemEntry;
-            if (systemEntry == null) {
-                node.Entry.Tick(context);
-            }
-            else if (systemEntry.Version == node.Version) {
-                systemEntry.TickSystem(node.SystemIndex, context);
-            }
-        }
-    }
+    private RuntimePlan GetSlotPlan(ScheduleSlot slot)
+        => slot.Plan is { IsCurrent: true } plan ? plan : slot.Plan = BuildSlotPlan(slot);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void BuildSlotPlan(ScheduleSlot slot)
+    private RuntimePlan BuildSlotPlan(ScheduleSlot slot)
     {
         if (slot.Stage is null && slot.Schedule is { } schedule
             && !schedule.Chain.Entries.IsEmpty) {
             InvokeLifecycle(() => slot.Stage = schedule.Chain.CreateStage(_world));
         }
+        var stage = slot.Stage;
+        if (slot.Entries.Count == 0) return new(stage, [], []);
 
         var nodes = new List<RuntimeNode>();
         var systems = new List<SystemChain.Entry?>();
-        var hasDynamicSystems = slot.Entries.Any(static registration =>
-            registration is {
-                Active: true,
-                Entry: ISystemScheduleEntry { Plan.Entries.IsEmpty: false }
-            });
-        if (slot.Stage is { } staticStage) {
-            if (!hasDynamicSystems) {
-                nodes.Add(new(null, staticStage, null, -1, 0));
-                systems.Add(null);
-            }
-            else {
-                var staticEntry = (ISystemScheduleEntry)staticStage;
-                var staticPlan = staticEntry.Plan!;
-                for (var i = 0; i < staticPlan.Entries.Length; i++) {
-                    nodes.Add(new(
-                        null, staticEntry, staticEntry, i, staticEntry.Version));
-                    systems.Add(staticPlan.Entries[i]);
-                }
-            }
+        var versions = new List<EntryVersion>();
+        if (stage != null && slot.Entries.Any(static registration =>
+            registration.Entry is ISystemScheduleEntry { Plan.Entries.IsEmpty: false })) {
+            AddSystems(null, stage, stage.Plan, 0);
+            stage = null;
         }
 
         foreach (var registration in slot.Entries) {
-            if (!registration.Active) {
-                continue;
+            if (registration.Entry is ISystemScheduleEntry entry) {
+                var version = entry.Version;
+                versions.Add(new(entry, version));
+                if (entry.Plan is { } plan) AddSystems(registration, entry, plan, version);
             }
-            if (registration.Entry is ISystemScheduleEntry systemEntry) {
-                var version = systemEntry.Version;
-                var contributed = systemEntry.Plan?.Entries ?? [];
-                for (var i = 0; i < contributed.Length; i++) {
-                    var system = contributed[i];
-                    nodes.Add(new(registration, systemEntry, systemEntry, i, version));
-                    systems.Add(system);
-                }
-            }
-            else {
-                nodes.Add(new(registration, registration.Entry!, null, -1, 0));
+            else if (registration.IsAttached) {
+                nodes.Add(new(registration));
                 systems.Add(null);
             }
         }
+
+        if (stage != null) return new(stage, [.. nodes], [.. versions]);
 
         var order = Planner.PlanOrder(systems);
         var runtimeOrder = new RuntimeNode[nodes.Count];
         for (var i = 0; i < runtimeOrder.Length; i++) {
             runtimeOrder[i] = nodes[order[i]];
         }
+        return new(null, runtimeOrder, [.. versions]);
 
-        var versionCount = 0;
-        foreach (var registration in slot.Entries) {
-            if (registration is { Active: true, Entry: ISystemScheduleEntry }) {
-                versionCount++;
+        void AddSystems(EntryRegistration? registration, ISystemScheduleEntry entry, ExecutionPlan plan, int version)
+        {
+            for (var i = 0; i < plan.Entries.Length; i++) {
+                nodes.Add(new(registration, entry, i, version));
+                systems.Add(plan.Entries[i]);
             }
         }
-        var versionSnapshot = versionCount == 0
-            ? []
-            : new EntryVersion[versionCount];
-        versionCount = 0;
-        foreach (var registration in slot.Entries) {
-            if (registration is { Active: true, Entry: ISystemScheduleEntry entry }) {
-                versionSnapshot[versionCount++] = new(entry, entry.Version);
-            }
-        }
-
-        slot.VersionSnapshot = versionSnapshot;
-        slot.RuntimeOrder = runtimeOrder;
-        slot.RuntimePlanDirty = false;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool NeedsRuntimePlan(ScheduleSlot slot)
-    {
-        if (slot.RuntimePlanDirty) {
-            return true;
-        }
-        var snapshot = slot.VersionSnapshot;
-        for (var i = 0; i < snapshot.Length; i++) {
-            ref var entry = ref snapshot[i];
-            if (entry.Entry.Version != entry.Version) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private ScheduleSlot GetOrCreateSlot(ScheduleLabel label)
@@ -559,9 +494,7 @@ public sealed class Scheduler : IAddon, IDisposable
                 (stagesToDispose ??= []).Add(stage);
                 slot.Stage = null;
             }
-            slot.RuntimeOrder = [];
-            slot.VersionSnapshot = [];
-            slot.RuntimePlanDirty = true;
+            slot.Plan = null;
         }
         _planValid = false;
 
@@ -585,19 +518,16 @@ public sealed class Scheduler : IAddon, IDisposable
     private void CompactRegistrations()
     {
         if (_sourcesNeedCompaction) {
-            _sourceRegistrations.RemoveAll(
-                static registration => !registration.Active);
+            _sourceRegistrations.RemoveAll(static registration => !registration.IsAttached);
             _sourcesNeedCompaction = false;
-            _sourcesChanged = true;
-            _sourceSnapshot = [];
+            _sourceSnapshot = null;
         }
 
         foreach (var slot in _dirtyEntrySlots) {
-            slot.Entries.RemoveAll(static registration => !registration.Active);
+            slot.Entries.RemoveAll(static registration => !registration.IsAttached);
             slot.EntriesNeedCompaction = false;
             if (slot.Schedule is null && slot.Entries.Count == 0) {
-                slot.RuntimeOrder = [];
-                slot.VersionSnapshot = [];
+                slot.Plan = null;
                 _slots.Remove(slot.Label);
                 _registrationOrder.Remove(slot);
                 _executionOrder.Remove(slot);
@@ -608,14 +538,7 @@ public sealed class Scheduler : IAddon, IDisposable
     }
 
     private SourceRegistration[] GetSourceSnapshot()
-    {
-        if (_sourcesChanged) {
-            _sourceSnapshot = [.._sourceRegistrations.Where(
-                static registration => registration.Active)];
-            _sourcesChanged = false;
-        }
-        return _sourceSnapshot;
-    }
+        => _sourceSnapshot ??= [.. _sourceRegistrations.Where(static registration => registration.IsAttached)];
 
     private void NotifyEntryDetached(IScheduleEntry entry, ScheduleLabel label)
         => InvokeLifecycle((this, entry, label),

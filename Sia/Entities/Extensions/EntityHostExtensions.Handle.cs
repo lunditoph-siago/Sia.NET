@@ -36,7 +36,7 @@ public static partial class EntityHostExtensions
         TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
     {
-        var count = host.Count;
+        var count = runner is RecordingRange partition ? partition.Count : host.Count;
         if (count == 0) {
             return;
         }

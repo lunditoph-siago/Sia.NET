@@ -524,19 +524,27 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         }
     }
 
+    private enum StageState
+    {
+        Idle,
+        Executing,
+        DisposalPending,
+        Disposed
+    }
+
     public World World { get; }
     public ImmutableArray<Entry> Entries { get; }
-    public bool IsDisposed { get; private set; }
+    public bool IsDisposed => _state == StageState.Disposed;
+
+    internal ExecutionPlan Plan { get; }
 
     private readonly Action<WorldContext>? _combinedAction;
-    private readonly ExecutionPlan _plan;
-    private bool _executionInProgress;
-    private bool _disposalRequested;
+    private StageState _state;
 
     public SystemStage(World world, ExecutionPlan plan)
     {
         World = world;
-        _plan = plan;
+        Plan = plan;
         var entries = ImmutableArray.CreateBuilder<Entry>(plan.Entries.Length);
         try {
             foreach (var entry in plan.Entries) {
@@ -552,7 +560,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         }
 
         Entries = entries.MoveToImmutable();
-        _combinedAction = ComposeActions(Entries);
+        _combinedAction = ComposeActions(world, Entries);
 
         for (var i = 0; i < Entries.Length; i++) {
             try {
@@ -571,46 +579,47 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     }
 
     int ISystemScheduleEntry.Version => 0;
-    ExecutionPlan? ISystemScheduleEntry.Plan => _plan;
+    ExecutionPlan? ISystemScheduleEntry.Plan => Plan;
 
     void ISystemScheduleEntry.TickSystem(int index, WorldContext context)
-        => Execute(context, applyCommands: false, systemIndex: index);
+        => Execute(context, Entries[index].Action);
 
     public void Dispose()
         => Dispose(deferWhileExecuting: false);
 
     internal void Dispose(bool deferWhileExecuting)
     {
-        if (IsDisposed) {
-            return;
+        if (IsDisposed) return;
+        if (_state == StageState.Idle) {
+            DisposeInitialized(Entries.Length);
         }
-        if (_executionInProgress) {
-            if (!deferWhileExecuting) {
-                throw new InvalidOperationException("Cannot dispose a system stage while it is executing.");
-            }
-            _disposalRequested = true;
-            return;
+        else if (deferWhileExecuting) {
+            _state = StageState.DisposalPending;
         }
-        DisposeInitialized(Entries.Length);
+        else {
+            throw new InvalidOperationException("Cannot dispose a system stage while it is executing.");
+        }
     }
 
     public void Tick(CancellationToken cancellation = default)
-        => Execute(new WorldContext(World, cancellation), applyCommands: true);
+        => Execute(new WorldContext(World, cancellation), _combinedAction, applyCommands: true);
 
-    private void Execute(WorldContext context, bool applyCommands, int? systemIndex = null)
+    internal void Execute(WorldContext context)
+        => Execute(context, _combinedAction);
+
+    private void Execute(WorldContext context, Action<WorldContext>? action, bool applyCommands = false)
     {
         var world = World;
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
-        if (_executionInProgress) {
+        if (_state != StageState.Idle) {
             throw new InvalidOperationException("The system stage is already executing.");
         }
-        _executionInProgress = true;
+        _state = StageState.Executing;
 
         Exception? executionError = null;
         try {
-            var action = systemIndex is { } index ? Entries[index].Action : _combinedAction;
             action?.Invoke(context);
             if (applyCommands) {
                 world.Commands.Apply(world);
@@ -621,16 +630,19 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             throw;
         }
         finally {
-            _executionInProgress = false;
-            if (_disposalRequested) DisposeInitialized(Entries.Length, executionError);
+            if (_state == StageState.DisposalPending) {
+                DisposeInitialized(Entries.Length, executionError);
+            }
+            else {
+                _state = StageState.Idle;
+            }
         }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DisposeInitialized(int initializedCount, Exception? error = null)
     {
-        _disposalRequested = false;
-        IsDisposed = true;
+        _state = StageState.Disposed;
         var world = World;
         var entries = Entries;
         var result = error is null
@@ -657,7 +669,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         return result;
     }
 
-    private static Action<WorldContext>? ComposeActions(ImmutableArray<Entry> entries)
+    private static Action<WorldContext>? ComposeActions(World world, ImmutableArray<Entry> entries)
     {
         if (entries.Length > 1) {
             var actions = entries
@@ -669,8 +681,12 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 0 => null,
                 1 => actions[0],
                 _ => context => {
-                    foreach (var action in actions) {
-                        action(context);
+                    actions[0](context);
+                    for (var i = 1; i < actions.Length; i++) {
+                        // A preceding system may have bound the world to an actor.
+                        world.EnsureOwnerThread();
+                        ObjectDisposedException.ThrowIf(world.IsDisposed, world);
+                        actions[i](context);
                     }
                 }
             };
@@ -691,7 +707,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             else {
                 var childrenStage = children.CreateStage(world);
                 disposable = childrenStage;
-                return context => childrenStage.Execute(context, applyCommands: false);
+                return childrenStage.Execute;
             }
         }
 
@@ -743,15 +759,13 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 }
                 childrenStage = result.ThrowFailure<SystemStage>();
             }
-            var executeSystem = selfAction;
-
             disposable = selfDisposable != null
                 ? new CompositeDisposable(selfDisposable, childrenStage)
                 : childrenStage;
 
             return context => {
-                executeSystem(context);
-                childrenStage.Execute(context, applyCommands: false);
+                selfAction(context);
+                childrenStage.Execute(context);
             };
         }
         else {

@@ -164,19 +164,24 @@ public readonly partial struct Entity : IEquatable<Entity>
     public ref TComponent Get<TComponent>()
     {
         var state = GetState(out var host);
-        nint offset = host.Descriptor.GetOffset<TComponent>();
-        ref var byteRef = ref host.BorrowArrayRowOrNull(state, _token, state.Slot);
-        if (Unsafe.IsNullRef(ref byteRef)) {
-            byteRef = ref BorrowRowWithVersionCheck(host, GetStateInHost(host));
-        }
-        return ref Unsafe.As<byte, TComponent>(
-            ref Unsafe.AddByteOffset(ref byteRef, offset));
+        ref var component = ref host.BorrowArrayComponentOrNull(state, _token, InternalComponentIndexer<TComponent>.Index);
+        if (!Unsafe.IsNullRef(ref component)) return ref Unsafe.As<byte, TComponent>(ref component);
+
+        var offset = host.Descriptor.GetOffset<TComponent>();
+        return ref offset.Get(ref BorrowRowWithVersionCheck(host, GetStateInHost(host)));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TComponent GetOrNullRef<TComponent>()
     {
-        var host = GetState().Host!;
+        var state = GetState(out var host);
+        ref var component = ref host.BorrowArrayComponentOrNull(state, _token, InternalComponentIndexer<TComponent>.Index);
+        if (!Unsafe.IsNullRef(ref component)) return ref Unsafe.As<byte, TComponent>(ref component);
+        return ref GetOrNullRef<TComponent>(host);
+    }
+
+    private ref TComponent GetOrNullRef<TComponent>(IEntityHost host)
+    {
         nint offset;
         try {
             if (!host.Descriptor.TryGetOffset<TComponent>(out offset)) return ref Unsafe.NullRef<TComponent>();
@@ -184,7 +189,7 @@ public readonly partial struct Entity : IEquatable<Entity>
         catch {
             return ref Unsafe.NullRef<TComponent>();
         }
-        ref var byteRef = ref GetRowRef(host);
+        ref var byteRef = ref BorrowRowWithVersionCheck(host, GetStateInHost(host));
         return ref Unsafe.As<byte, TComponent>(
             ref Unsafe.AddByteOffset(ref byteRef, offset));
     }

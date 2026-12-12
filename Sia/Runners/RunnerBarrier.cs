@@ -201,6 +201,10 @@ public sealed class RunnerBarrier
 #else
         AddParticipants(1);
         Raw.SignalAndWait();
+        if (IsRecording) {
+            // A waiter joining during cleanup must not wait for us to signal a second time.
+            RemoveParticipants(1);
+        }
 #endif
         InvokeCallbacksAndThrow();
     }

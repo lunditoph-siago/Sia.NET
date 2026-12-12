@@ -54,8 +54,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     internal static ArrayBuffer<TEntity>? GetManagedSliceBuffer(IEntityHost host)
     {
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<TEntity>()) return null;
-        if (host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> world
-            && world.InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>)) return world.InnerHost.Storage;
+        if (host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> { ManagedHost: { } managed }) return managed.Storage;
         if (host.GetType() == typeof(ArrayEntityHost<TEntity>) && host is ArrayEntityHost<TEntity> array) return array.Storage;
         if (host.GetType() == typeof(BufferEntityHost<TEntity, ArrayBuffer<TEntity>>)
             && host is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> direct) return direct.Storage;
@@ -201,7 +200,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             lastEntity.GetStateUnchecked().Slot = slot;
             _entities[slot] = lastEntity;
         }
-        _entities.RemoveAt(lastSlot);
+        _entities.RemoveLast();
         state.Slot = -1;
         state.Move = EntityState.MoveStatus.MovedOut;
         if (release) {
@@ -403,9 +402,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Entity PublishRow(Entity entity, int slot)
     {
-        var state = entity.GetStateUnchecked();
-        state.Host = this;
-        state.Slot = slot;
+        entity.GetStateUnchecked().Publish(this, slot);
         _entities.AddWithinCapacity(entity);
         return entity;
     }
@@ -448,7 +445,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
-        Move(entity, state, this, HList.Cons(initial, GetOwnedRef(slot)), useBuiltIn: true);
+        Move(entity, state, HList.Cons(initial, GetOwnedRef(slot)));
     }
 
     internal void AddDefault<TComponent>(Entity entity, EntityState state, in TComponent initial)
@@ -456,7 +453,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         if (EntityIndexer<TEntity, TComponent>.Offset != -1) {
             EntityExceptionHelper.ThrowComponentExisted<TComponent>();
         }
-        Move(entity, state, this, HList.Cons(initial, GetOwnedRef(state.Slot)), useBuiltIn: true);
+        Move(entity, state, HList.Cons(initial, GetOwnedRef(state.Slot)));
     }
 
     public virtual bool TryAddAll<TComponent>(ReadOnlySpan<Entity> entities, in TComponent initial) => false;
@@ -477,7 +474,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             throw new InvalidOperationException("Migration destination belongs to another world.");
         }
         ObjectDisposedException.ThrowIf(target.IsDisposed || destination._disposed || source.World.IsClosingHost(target), target);
-        if (source.HasMigrationObservers || !destination.HasRowCapacity(checked(destination.Storage.Count + 1))) {
+        if (source.HasMoveOutObservers || !destination.HasRowCapacity(checked(destination.Storage.Count + 1))) {
             MoveWithCallbacks(source, target, destination, entity, state, data);
             return;
         }
@@ -496,7 +493,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         source.World.BeginHostOperation();
         Exception? failure = null;
         try {
-            if (source.NotifyMigration(entity, state, target, incoming: false)) {
+            if (source.NotifyMovedOut(entity, state, target)) {
                 ObjectDisposedException.ThrowIf(target.IsDisposed || destination._disposed || source.World.IsClosingHost(target), target);
                 GetEntityState(in entity, out _);
             }
@@ -525,16 +522,15 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
         destination.GetOwnedRef(slot) = data;
         MoveOut(state);
         destination._entities.AddWithinCapacity(entity);
-        state.Host = target;
-        state.Slot = slot;
+        state.Publish(target, slot);
         destination.Version++;
-        target.NotifyMigration(entity, state, source, incoming: true);
+        target.NotifyMovedIn(entity, state, source);
     }
 
-    private static void Move<T>(Entity entity, T data, BufferEntityHost<TEntity, TBuffer> source)
+    private void MoveViaSibling<T>(Entity entity, in T data)
         where T : struct, IHList
     {
-        var state = source.GetEntityState(entity, out _);
+        var state = GetEntityState(entity, out _);
         if (state.IsTransitioning) {
             throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
         }
@@ -566,29 +562,26 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Move<T>(Entity entity, EntityState state, BufferEntityHost<TEntity, TBuffer> source,
-        in T data, bool useBuiltIn)
+    private void Move<T>(Entity entity, EntityState state, T data)
         where T : struct, IHList
     {
-        var host = state.Host!;
-        var moved = data;
-        if (useBuiltIn && typeof(T) != typeof(TEntity)
-            && RuntimeFeature.IsDynamicCodeSupported && typeof(TBuffer) == typeof(ArrayBuffer<TEntity>)
-            && host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> managed
-            && managed.InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>)
-            && managed.World.TryGetHost<T, ArrayEntityHost<T>>(out var managedTarget)
-            && managedTarget.InnerHost.GetType() == typeof(ArrayEntityHost<T>)) {
-            source.Move(managed, managedTarget, managedTarget.InnerHost, entity, moved);
+        if (RuntimeFeature.IsDynamicCodeSupported && typeof(T) != typeof(TEntity)) {
+            if (typeof(TBuffer) == typeof(ArrayBuffer<TEntity>)
+                && state.Host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> { ManagedHost: not null } managed
+                && managed.World.TryGetHost<T, ArrayEntityHost<T>>(out var managedTarget)
+                && managedTarget.ManagedHost is { } array) {
+                Move(managed, managedTarget, array, entity, data);
+                return;
+            }
+            if (typeof(TBuffer) == typeof(UnmanagedArrayBuffer<TEntity>)
+                && state.Host is WorldEntityHost<TEntity, UnmanagedArrayEntityHost<TEntity>> { NativeHost: not null } native
+                && native.World.TryGetHost<T, UnmanagedArrayEntityHost<T>>(out var nativeTarget)
+                && nativeTarget.NativeHost is { } buffer) {
+                Move(native, nativeTarget, buffer, entity, data);
+                return;
+            }
         }
-        else if (useBuiltIn && typeof(T) != typeof(TEntity)
-            && RuntimeFeature.IsDynamicCodeSupported && typeof(TBuffer) == typeof(UnmanagedArrayBuffer<TEntity>)
-            && host is WorldEntityHost<TEntity, UnmanagedArrayEntityHost<TEntity>> unmanaged
-            && unmanaged.InnerHost.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>)
-            && unmanaged.World.TryGetHost<T, UnmanagedArrayEntityHost<T>>(out var unmanagedTarget)
-            && unmanagedTarget.InnerHost.GetType() == typeof(UnmanagedArrayEntityHost<T>)) {
-            source.Move(unmanaged, unmanagedTarget, unmanagedTarget.InnerHost, entity, moved);
-        }
-        else Move(entity, moved, source);
+        MoveViaSibling(entity, data);
     }
 
     private struct EntityMover(Entity e, BufferEntityHost<TEntity, TBuffer> source)
@@ -602,7 +595,11 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             if (state.IsTransitioning) {
                 throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
             }
-            Move(e, state, source, data, HListShape<TEntity>.IsStandard);
+            if (HListShape<TEntity>.IsStandard) source.Move(e, state, data);
+            else {
+                var row = data;
+                source.MoveViaSibling(e, row);
+            }
         }
     }
 
@@ -733,6 +730,8 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
     public Span<Entity> UnsafeGetEntitySpan()
         => _entities.BorrowSpan();
 
+    internal ReadOnlySpan<Entity> EntityHandles => _entities.AsSpan();
+
     public object Box(int slot)
         => Storage is ArrayBuffer<TEntity> array ? array.ReadRow(slot) : Storage.GetRef(slot);
 
@@ -751,8 +750,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>(TBuffer buffer)
             var state = entity.GetStateUnchecked();
             if (state.HasPendingListenerCleanup) DetachClosingTarget(state);
             if (_ownsEntityStates) {
-                state.Host = null;
-                state.Slot = -1;
+                state.Publish(null, -1);
             }
             else {
                 EntityStates.Return(state);

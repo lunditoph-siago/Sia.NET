@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using Microsoft.Extensions.ObjectPool;
 
 namespace Sia;
@@ -44,6 +42,8 @@ public class ParallelRunner : IRunner
 
     private class ActionJob<TData> : JobBase
     {
+        public static readonly ObjectPool<ActionJob<TData>> Pool = ObjectPool.Create<ActionJob<TData>>();
+
         public InAction<TData> Action = default!;
         public TData Data = default!;
 
@@ -51,11 +51,7 @@ public class ParallelRunner : IRunner
         {
             Action(Data);
             Barrier?.Signal();
-
-            if (s_genericActionJobPools.TryGetValue(typeof(TData), out var raw)) {
-                var pool = Unsafe.As<ObjectPool<ActionJob<TData>>>(raw);
-                pool.Return(this);
-            }
+            Pool.Return(this);
         }
 
         public override bool TryReset()
@@ -152,7 +148,6 @@ public class ParallelRunner : IRunner
     private readonly Dictionary<Type, object> _genericGroupActionJobArrPools = [];
 
     private static readonly ObjectPool<ActionJob> s_actionJobPool = ObjectPool.Create<ActionJob>();
-    private static readonly ConcurrentDictionary<Type, object> s_genericActionJobPools = [];
 
     public ParallelRunner(int degreeOfParallelism)
     {
@@ -246,14 +241,7 @@ public class ParallelRunner : IRunner
         }
         using var scope = _submissionLock.EnterScope();
         ObjectDisposedException.ThrowIf(_jobs.IsCompleted, this);
-        if (!s_genericActionJobPools.TryGetValue(typeof(TData), out var poolRaw)) {
-            poolRaw = s_genericActionJobPools.GetOrAdd(typeof(TData),
-                static _ => ObjectPool.Create<ActionJob<TData>>());
-        }
-
-        var pool = Unsafe.As<ObjectPool<ActionJob<TData>>>(poolRaw);
-
-        var job = pool.Get();
+        var job = ActionJob<TData>.Pool.Get();
         job.Data = data;
         job.Action = action;
 

@@ -65,13 +65,9 @@ internal sealed class EntityHandleList
         _version++;
     }
 
-    internal void RemoveAt(int index)
+    internal void RemoveLast()
     {
-        if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
-        var items = _items;
-        var remaining = --Count - index;
-        if (remaining != 0) items.AsSpan(index + 1, remaining).CopyTo(items.AsSpan(index));
-        items[Count] = default;
+        _items[--Count] = default;
         _version++;
     }
 

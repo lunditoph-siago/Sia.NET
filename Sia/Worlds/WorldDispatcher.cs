@@ -37,20 +37,22 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override void Send<UEvent>(Entity target, in UEvent e)
-        => Send(target, e, owned: false);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void Send<UEvent>(Entity target, in UEvent e, bool owned) where UEvent : IEvent
     {
         World.EnsureOwnerThread();
         var state = target.IsValid ? target.GetStateUnchecked() : null;
         var owner = state?.EventSink;
-        if (!owned) {
-            if (owner != null && !ReferenceEquals(state!.Host!.World, World)) {
-                throw new ArgumentException("The entity belongs to a different world.", nameof(target));
-            }
-            if (owner is null && HasNoListeners<UEvent>()) return;
+        if (owner != null && !ReferenceEquals(state!.Host!.World, World)) {
+            throw new ArgumentException("The entity belongs to a different world.", nameof(target));
         }
+        if (owner is null && HasNoListeners<UEvent>()) return;
+        SendToListeners(target, e, owner as IEventSink<Entity, UEvent>);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void SendOwned<UEvent>(Entity target, in UEvent e) where UEvent : IEvent
+    {
+        World.EnsureOwnerThread();
+        var owner = target.IsValid ? target.GetStateUnchecked().EventSink : null;
         SendToListeners(target, e, owner as IEventSink<Entity, UEvent>);
     }
 
@@ -58,22 +60,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     internal void SendAddAndSet<TComponent>(Entity target)
     {
         if (!target.IsValid) return;
-        var add = WorldEvents.Add<TComponent>.Instance;
-        World.EnsureOwnerThread();
-        var state = target.IsValid ? target.GetStateUnchecked() : null;
-        var owner = state?.EventSink;
-        if (owner != null && !ReferenceEquals(state!.Host!.World, World)) {
-            throw new ArgumentException("The entity belongs to a different world.", nameof(target));
-        }
-        if (owner is null && HasNoListeners<WorldEvents.Add<TComponent>>()) {
-            var set = WorldEvents.Set<TComponent>.Instance;
-            World.EnsureOwnerThread();
-            state = target.IsValid ? target.GetStateUnchecked() : null;
-            if (state?.EventSink is null && HasNoListeners<WorldEvents.Set<TComponent>>()) return;
-            Send(target, set);
-            return;
-        }
-        SendToListeners(target, add, owner as IEventSink<Entity, WorldEvents.Add<TComponent>>);
+        Send(target, WorldEvents.Add<TComponent>.Instance);
         if (target.IsValid) {
             Send(target, WorldEvents.Set<TComponent>.Instance);
         }

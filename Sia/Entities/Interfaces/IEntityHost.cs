@@ -29,7 +29,7 @@ public interface IEntityHost : IEnumerable<Entity>, IDisposable
 
     Entity GetEntity(int slot);
     ref byte GetByteRef(int slot);
-    internal ref byte BorrowArrayRowOrNull(EntityState state, ulong token, int slot)
+    internal ref byte BorrowArrayComponentOrNull(EntityState state, ulong token, int index)
         => ref Unsafe.NullRef<byte>();
 
     void GetHList<THandler>(int slot, in THandler handler)
