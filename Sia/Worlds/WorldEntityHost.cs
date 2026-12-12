@@ -218,6 +218,11 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
                 World.EndHostOperation(failure);
             }
         }
+        else if (InnerHost is BufferEntityHost<TEntity, UnmanagedArrayBuffer<TEntity>> native
+            && rows.Overlaps(native.Storage.AsSpan())) {
+            // Growing the destination can free the remaining input rows.
+            rows = rows.ToArray();
+        }
         for (; i < rows.Length; i++) Create(rows[i]);
     }
 
