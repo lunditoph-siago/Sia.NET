@@ -90,11 +90,8 @@ public class FSystemWithBarrier(QueryHandler queryHandler, IRunner? runner = nul
     private readonly QueryHandler _queryHandler = queryHandler;
 
     public override void Execute(WorldContext context, IEntityQuery query)
-    {
-        var barrier = RunnerBarrier.Get();
-        _queryHandler(context, query, Runner, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((context, query, Runner, handler: _queryHandler),
+            static (args, barrier) => args.handler(args.context, args.query, args.Runner, barrier));
 }
 
 public class FSystem<T1>(ComponentHandler<T1> handler,

@@ -91,6 +91,7 @@ internal static class Common
             parent = parent.Parent;
         }
 
+        builder.Reverse();
         return builder.ToImmutable();
     }
 
@@ -142,12 +143,22 @@ internal static class Common
         }
     }
 
-    public static void AppendHintNamespace(StringBuilder builder, INamespaceSymbol ns)
+    public static string GenerateFileName(
+        INamespaceSymbol ns, ImmutableArray<TypeDeclarationSyntax> parents,
+        TypeDeclarationSyntax declaration, string suffix)
     {
+        var builder = new StringBuilder();
         if (!ns.IsGlobalNamespace) {
-            builder.Append(ns.ToDisplayString());
+            builder.Append(ns.ToDisplayString()).Append('.');
+        }
+        foreach (var type in parents.Append(declaration)) {
+            builder.Append(type.Identifier.ValueText);
+            if (type.TypeParameterList is { } parameters) {
+                builder.Append('.').Append(parameters.Parameters.Count);
+            }
             builder.Append('.');
         }
+        return builder.Append(suffix).Append(".g.cs").ToString();
     }
 
     public static IDisposable GenerateInNamespace(IndentedTextWriter source, INamespaceSymbol ns)

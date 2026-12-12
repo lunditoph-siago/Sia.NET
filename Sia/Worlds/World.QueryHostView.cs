@@ -90,24 +90,22 @@ public partial class World
         public bool Remove(IReactiveEntityHost host)
         {
             if (_matches is null) return true;
-            var index = Array.IndexOf(_matches, host, 0, Count);
-            if (index < 0) return false;
-            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
-            var last = Count - 1;
-            Array.Copy(_matches, index + 1, _matches, index, last - index);
-            _matches[last] = null!;
-            Count = last;
-            Version++;
-            return true;
+            var matches = _matches.AsSpan(0, Count);
+            for (var index = 0; index < matches.Length; index++) {
+                if (!ReferenceEquals(matches[index], host)) continue;
+                matches[(index + 1)..].CopyTo(matches[index..]);
+                matches[^1] = null!;
+                Count--;
+                Version++;
+                return true;
+            }
+            return false;
         }
 
         public void Detach()
         {
             _world = null;
-            if (_matches is not null) {
-                Array.Clear(_matches, 0, Count);
-                _matches = [];
-            }
+            if (_matches is not null) _matches = [];
             Count = 0;
             _emptyEnumerator = null;
         }

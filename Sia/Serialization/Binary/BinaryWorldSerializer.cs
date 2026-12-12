@@ -65,14 +65,20 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
     }
 
-    private struct RowDeserializer(Entity entity, IEntityHost host, EntityDeserializationHandler components)
+    private ref struct RowDeserializer(
+        IEntityHost host, ReadOnlySpan<Entity> entities, EntityDeserializationHandler components)
         : IGenericStructTypeHandler<IHList>
     {
+        private readonly ReadOnlySpan<Entity> _entities = entities;
+
         public void Handle<T>() where T : struct, IHList
         {
-            var row = Unsafe.As<byte, T>(ref entity.GetRowRef(host));
-            components.Handle(ref row);
-            Unsafe.As<byte, T>(ref entity.GetRowRef(host)) = row;
+            foreach (var entity in _entities) {
+                // Component callbacks can grow storage or replace the entity.
+                var row = Unsafe.As<byte, T>(ref entity.GetRowRef(host));
+                components.Handle(ref row);
+                Unsafe.As<byte, T>(ref entity.GetRowRef(host)) = row;
+            }
         }
     }
 
@@ -121,14 +127,6 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         result.ThrowIfFailed();
     }
 
-    /// <summary>Reads complete host blocks, committing mutually referring blocks together.</summary>
-    /// <remarks>
-    /// Entity IDs are local to this call. A retry of the remaining input must include all referenced IDs.
-    /// On failure, the built-in header schedules cleanup of newly registered hosts. Once host operations and
-    /// dispatch allow cleanup, it releases those still registered and empty. Custom headers own their
-    /// registration effects. Custom hosts own creations that throw before returning a handle.
-    /// Forward references require a built-in target host that can publish a reserved handle.
-    /// </remarks>
     [RequiresUnreferencedCode(
         "Calls THostHeaderSerializer.Deserialize, which may resolve serialized types by name.")]
     [RequiresDynamicCode(
@@ -139,7 +137,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         var declaredIds = new HashSet<EntityId>();
         var entityMap = new DeserializingEntityMap(world);
         var published = new List<Entity>();
-        var pendingHostReleases = new List<Action>();
+        Stack<World.HostRegistration>? registrations = null;
         var serializer = new TComponentSerializer();
         var block = buffer;
         var result = Outcome<Exception>.Success;
@@ -148,8 +146,8 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             while (true) {
                 IEntityHost? host;
                 if (typeof(THostHeaderSerializer) == typeof(ReflectionHostHeaderSerializer)) {
-                    host = ReflectionHostHeaderSerializer.Deserialize(ref block, world, out var releaseEmptyHost);
-                    if (releaseEmptyHost != null) pendingHostReleases.Add(releaseEmptyHost);
+                    host = ReflectionHostHeaderSerializer.Deserialize(ref block, world, out var registration);
+                    if (registration is { } added) (registrations ??= new()).Push(added);
                 }
                 else {
                     host = THostHeaderSerializer.Deserialize(ref block, world);
@@ -171,18 +169,12 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                     CreateEntity(host, id, entityMap, ref entity);
                 }
 
-                var entityDeserializer = new EntityDeserializationHandler(&serializer, &block, entityMap);
-                foreach (var entity in published.AsSpan()[start..]) {
-                    EnsureEntityHost(entity, host);
-                    var row = new RowDeserializer(entity, host, entityDeserializer);
-                    host.Descriptor.HandleType(ref row);
-                }
+                DeserializeRows(host, published.AsSpan()[start..], new(&serializer, &block, entityMap));
 
-                // Keep mutually referring blocks together until their handles are all published.
                 if (entityMap.Reserved is not { Count: > 0 }) {
                     buffer = block;
                     published.Clear();
-                    pendingHostReleases.Clear();
+                    registrations?.Clear();
                 }
             }
         }
@@ -191,8 +183,8 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             for (var i = published.Count - 1; i >= 0; --i) {
                 result = result.Attempt(published[i], static (in entity) => entity.Host?.Release(entity));
             }
-            for (var i = pendingHostReleases.Count - 1; i >= 0; --i) {
-                result = result.Attempt(pendingHostReleases[i]);
+            while (registrations != null && registrations.TryPop(out var registration)) {
+                result = world.RollbackHost(registration, result);
             }
         }
         finally {
@@ -200,6 +192,23 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             result = DisposeSerializer(ref serializer, result);
         }
         result.ThrowIfFailed();
+    }
+
+    private static void DeserializeRows(IEntityHost host, ReadOnlySpan<Entity> entities,
+        EntityDeserializationHandler components)
+    {
+        if (entities.IsEmpty) return;
+        if (host is IDeserializingEntityHost { HasFixedLayout: true }) {
+            var rows = new RowDeserializer(host, entities, components);
+            host.Descriptor.HandleType(ref rows);
+            return;
+        }
+
+        foreach (ref readonly var entity in entities) {
+            EnsureEntityHost(entity, host);
+            var row = new RowDeserializer(host, new(in entity), components);
+            host.Descriptor.HandleType(ref row);
+        }
     }
 
     private static void ReadEntityIds(ref ReadOnlySequence<byte> block, ref TComponentSerializer serializer,
@@ -237,7 +246,6 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             }
         }
         finally {
-            // A creation observer can throw after the handle has already been published.
             if (reserved != default && entity == reserved) entityMap.Reserved!.Remove(id);
         }
         EnsureEntityHost(entity, host);

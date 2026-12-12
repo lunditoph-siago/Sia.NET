@@ -140,7 +140,6 @@ public sealed class WorldActor : IDisposable
     private int _completed;
     private int _completionSeen;
     private bool _scheduled;
-    private bool _suspended;
     private Task? _pendingAsync;
 #if !BROWSER
     private Action? _resumeAsync;
@@ -292,7 +291,6 @@ public sealed class WorldActor : IDisposable
                 }
 
                 if (message is IAsyncWorldMessage asyncMessage) {
-                    SuspendForAsync();
                     try {
                         var task = _pendingAsync = ExecuteAsync(asyncMessage, context);
                         if (task.IsCompleted) {
@@ -316,7 +314,6 @@ public sealed class WorldActor : IDisposable
                 }
 
                 if (message is IBlockingWorldMessage blockingMessage) {
-                    SuspendForAsync();
                     try {
                         runtime.ExecuteBlocking(this, blockingMessage, context);
                     }
@@ -341,14 +338,6 @@ public sealed class WorldActor : IDisposable
         }
         finally {
             s_workerRuntime = previousWorkerRuntime;
-        }
-    }
-
-    private void SuspendForAsync()
-    {
-        lock (_gate) {
-            _suspended = true;
-            _scheduled = false;
         }
     }
 
@@ -385,7 +374,6 @@ public sealed class WorldActor : IDisposable
             return;
         }
         lock (_gate) {
-            _suspended = false;
             ContinueOrCompleteUnderLock();
         }
     }
@@ -408,7 +396,6 @@ public sealed class WorldActor : IDisposable
         lock (_gate) {
             Volatile.Write(ref _failure, error);
             _completePosted = 1;
-            _suspended = false;
             _scheduled = false;
         }
 
@@ -430,7 +417,6 @@ public sealed class WorldActor : IDisposable
     private void TryScheduleUnderLock()
     {
         if (_runtime != null
-            && !_suspended
             && !_scheduled
             && Volatile.Read(ref _completed) == 0) {
             ScheduleUnderLock();

@@ -29,6 +29,10 @@ internal sealed class EntityHandleList
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool ContainsAt(int index, in Entity entity)
+        => (uint)index < (uint)Count && _items[index] == entity;
+
     internal void EnsureCapacity(int count)
     {
         if (count <= _items.Length) return;
@@ -48,7 +52,6 @@ internal sealed class EntityHandleList
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void AddWithinCapacity(Entity entity)
     {
-        // The host reserves both handle and component storage before publishing a row.
         _items[Count] = entity;
         Count++;
         _version++;
@@ -62,13 +65,9 @@ internal sealed class EntityHandleList
         _version++;
     }
 
-    internal void RemoveAt(int index)
+    internal void RemoveLast()
     {
-        if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
-        var items = _items;
-        var remaining = --Count - index;
-        if (remaining != 0) items.AsSpan(index + 1, remaining).CopyTo(items.AsSpan(index));
-        items[Count] = default;
+        _items[--Count] = default;
         _version++;
     }
 
@@ -79,10 +78,8 @@ internal sealed class EntityHandleList
         _version++;
     }
 
-    // Immediate access by the storage owner does not retain the array.
     internal ReadOnlySpan<Entity> AsSpan() => ActiveItems;
 
-    // An escaping span keeps this backing out of the pool after growth or disposal.
     internal Span<Entity> BorrowSpan()
     {
         lock (this) {

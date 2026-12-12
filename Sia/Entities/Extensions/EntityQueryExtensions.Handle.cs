@@ -10,23 +10,31 @@ public static partial class EntityQueryExtensions
     public readonly record struct HandleData<TData>(
         IEntityQuery Query, TData UserData, EntityHostRangeHandler<TData> Handler);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static (IEntityHost Host, int HostIndex, int SlotIndex) FindHost(
-        IReadOnlyList<IEntityHost> hosts, int startIndex)
+    private static void HandleRange<TData>(
+        IEntityQuery query, in TData data, EntityHostRangeHandler<TData> handler, (int, int) range)
     {
-        IEntityHost host;
+        var hosts = query.Hosts;
+        var (from, to) = range;
+        var remaining = to - from;
+        for (var index = 0; ; index++) {
+            var host = hosts[index];
+            var count = host.Count;
+            if (count < 0) {
+                throw new InvalidOperationException("Entity host count cannot be negative");
+            }
+            // Keep the empty range at the end of a host when a partition starts there.
+            if (from > count) {
+                from -= count;
+                continue;
+            }
 
-        var hostIndex = -1;
-        var counter = 0;
-        int prevCounter;
+            var take = Math.Min(remaining, count - from);
+            EntityHostExtensions.HandleRange(host, data, handler, (from, from + take));
 
-        do {
-            host = hosts[++hostIndex];
-            prevCounter = counter;
-            counter += host.Count;
-        } while (counter < startIndex);
-
-        return (host, hostIndex, startIndex - prevCounter);
+            remaining -= take;
+            if (remaining == 0) return;
+            from = 0;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -38,49 +46,10 @@ public static partial class EntityQueryExtensions
         if (count == 0) {
             return;
         }
-
-        static void Action(in HandleData data, (int, int) range)
-        {
-            var (from, to) = range;
-            var remainingCount = to - from;
-
-            var handler = data.Handler;
-            var hosts = data.Query.Hosts;
-            var (host, hostIndex, slotIndex) = FindHost(hosts, from);
-            var version = host.Version;
-
-            var slotCount = host.Count - slotIndex;
-            if (remainingCount <= slotCount) {
-                handler(host, slotIndex, slotIndex + remainingCount);
-                GuardVersion(version, host.Version);
-                return;
-            }
-            handler(host, slotIndex, slotIndex + slotCount);
-            GuardVersion(version, host.Version);
-            remainingCount -= slotCount;
-            if (remainingCount == 0) { return; }
-
-            host = hosts[++hostIndex];
-            version = host.Version;
-            slotCount = host.Count;
-
-            while (true) {
-                if (remainingCount <= slotCount) {
-                    handler(host, 0, remainingCount);
-                    GuardVersion(version, host.Version);
-                    return;
-                }
-                handler(host, 0, slotCount);
-                GuardVersion(version, host.Version);
-                remainingCount -= slotCount;
-
-                host = hosts[++hostIndex];
-                version = host.Version;
-                slotCount = host.Count;
-            }
-        }
-
-        runner.Run(count, new HandleData(query, handler), Action, barrier);
+        runner.Run(count, new HandleData(query, handler),
+            static (in HandleData data, (int, int) range) =>
+                HandleRange(data.Query, data.Handler, InvokeRangeHandler, range),
+            barrier);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -93,50 +62,10 @@ public static partial class EntityQueryExtensions
         if (count == 0) {
             return;
         }
-
-        static void Action(in HandleData<TData> data, (int, int) range)
-        {
-            var (from, to) = range;
-            var remainingCount = to - from;
-
-            var handler = data.Handler;
-            var hosts = data.Query.Hosts;
-            var (host, hostIndex, slotIndex) = FindHost(hosts, from);
-            var version = host.Version;
-
-            var slotCount = host.Count - slotIndex;
-            if (remainingCount <= slotCount) {
-                handler(host, data.UserData, slotIndex, slotIndex + remainingCount);
-                GuardVersion(version, host.Version);
-                return;
-            }
-            handler(host, data.UserData, slotIndex, slotIndex + slotCount);
-            GuardVersion(version, host.Version);
-            remainingCount -= slotCount;
-            if (remainingCount == 0) { return; }
-
-            host = hosts[++hostIndex];
-            version = host.Version;
-            slotCount = host.Count;
-
-            while (true) {
-                if (remainingCount <= slotCount) {
-                    handler(host, data.UserData, 0, remainingCount);
-                    GuardVersion(version, host.Version);
-                    return;
-                }
-                handler(host, data.UserData, 0, slotCount);
-                GuardVersion(version, host.Version);
-                remainingCount -= slotCount;
-
-                host = hosts[++hostIndex];
-                version = host.Version;
-                slotCount = host.Count;
-            }
-        }
-
-        var data = new HandleData<TData>(query, userData, handler);
-        runner.Run(count, data, Action, barrier);
+        runner.Run(count, new HandleData<TData>(query, userData, handler),
+            static (in HandleData<TData> data, (int, int) range) =>
+                HandleRange(data.Query, data.UserData, data.Handler, range),
+            barrier);
     }
 
     #region CurrentThreadRunner
@@ -158,20 +87,14 @@ public static partial class EntityQueryExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void HandleOnParallel(
         this IEntityQuery query, EntityHostRangeHandler handler)
-    {
-        var barrier = RunnerBarrier.Get();
-        query.Handle(handler, ParallelRunner.Default, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((query, handler), static (args, barrier) =>
+            args.query.Handle(args.handler, ParallelRunner.Default, barrier));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void HandleOnParallel<TData>(
         this IEntityQuery query, in TData data, EntityHostRangeHandler<TData> handler)
-    {
-        var barrier = RunnerBarrier.Get();
-        query.Handle(data, handler, ParallelRunner.Default, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((query, data, handler), static (args, barrier) =>
+            args.query.Handle(args.data, args.handler, ParallelRunner.Default, barrier));
 
     #endregion // ParallelRunner
 }

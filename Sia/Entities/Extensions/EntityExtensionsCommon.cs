@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -6,42 +5,52 @@ namespace Sia;
 
 internal static class EntityExtensionsCommon
 {
-    public readonly struct RecordData<TRecorder, TResult>(TRecorder recorder, RecordingOutput<TResult> output)
+    public static void InvokeRangeHandler(IEntityHost host, in EntityHostRangeHandler handler, int from, int to)
+        => handler(host, from, to);
+
+    public static void VisitEntities(IEntityHost host, in EntityHandler handler, int from, int to)
     {
-        public readonly TRecorder Recorder = recorder;
+        for (var i = from; i < to; i++) {
+            handler(host.GetEntity(i));
+        }
+    }
+
+    public static void VisitEntities<TData>(
+        IEntityHost host, in (TData Data, EntityHandler<TData> Handler) entry, int from, int to)
+    {
+        for (var i = from; i < to; i++) {
+            entry.Handler(entry.Data, host.GetEntity(i));
+        }
+    }
+
+    public readonly struct RecordData<TData, TResult>(TData value, RecordingOutput<TResult> output)
+    {
+        public readonly TData Value = value;
         public readonly RecordingOutput<TResult> Output = output;
     }
 
-    public readonly struct RecordData<TData, TRecorder, TResult>(
-        in TData userData, TRecorder recorder, RecordingOutput<TResult> output)
+    public static void RecordEntities<TResult>(
+        IEntityHost host, in RecordData<EntityRecorder<TResult>, TResult> data, int from, int to)
     {
-        public readonly TData UserData = userData;
-        public readonly TRecorder Recorder = recorder;
-        public readonly RecordingOutput<TResult> Output = output;
+        for (var i = from; i < to; i++) {
+            data.Value(host.GetEntity(i), out data.Output.Next());
+        }
     }
 
-    public readonly struct EntityRecordData<TData, TResult>(
-        in TData userData, EntityRecorder<TData, TResult> recorder, RecordingOutput<TResult> output)
+    public static void RecordEntities<TData, TResult>(
+        IEntityHost host, in RecordData<(TData UserData, EntityRecorder<TData, TResult> Recorder), TResult> data,
+        int from, int to)
     {
-        public readonly TData UserData = userData;
-        public readonly EntityRecorder<TData, TResult> Recorder = recorder;
-        public readonly RecordingOutput<TResult> Output = output;
+        for (var i = from; i < to; i++) {
+            data.Value.Recorder(data.Value.UserData, host.GetEntity(i), out data.Output.Next());
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void GuardSpanLength<TResult>(Span<TResult> span, int requiredSize)
     {
-        if (span.Length < requiredSize) {
+        if ((uint)span.Length < (uint)requiredSize) {
             throw new ArgumentException("Span length is not sufficient");
-        }
-    }
-
-    [Conditional("DEBUG")]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void GuardVersion(int currentVersion, int requiredVersion)
-    {
-        if (currentVersion != requiredVersion) {
-            throw new InvalidOperationException("Entity host cannot be modified during the task");
         }
     }
 
@@ -58,110 +67,143 @@ internal static class EntityExtensionsCommon
     }
 
 #pragma warning disable CS8500 // Recording borrows a pinned Span<TResult>, including managed result types.
-    internal readonly ref struct RecordingScope<TResult, TRunner>
+    internal delegate void RecordAction<TData, TResult>(
+        in TData data, RecordingOutput<TResult> output, (int, int) range);
+
+    internal readonly unsafe struct RecordingOutput<TResult>(TResult** cursor)
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ref TResult Next() => ref *(*cursor)++;
+    }
+
+    private readonly unsafe struct RecordingJob<TData, TResult>(
+        int count, in TData data, TResult* destination, RecordAction<TData, TResult> action)
+    {
+        public readonly int Count = count;
+        private readonly TData _data = data;
+
+        public void Record((int, int) range, int offset)
+        {
+            // The same cursor follows a query partition across all of its hosts.
+            var cursor = destination + offset;
+            action(_data, new(&cursor), range);
+        }
+    }
+
+    public static unsafe void RecordRange<TRunner, TData, TResult>(
+        Span<TResult> destination, int count, in TData data, TRunner runner, RunnerBarrier? barrier,
+        RecordAction<TData, TResult> action)
         where TRunner : IRunner
     {
-        private readonly RecordingBuffer<TResult>? _buffer;
-        private readonly RunnerBarrier? _callerBarrier;
-        private readonly bool _usesSequentialCursor;
+        GuardSpanLength(destination, count);
+        if (count == 0) return;
 
-        public RecordingScope(Span<TResult> destination, int count, TRunner runner, RunnerBarrier? barrier)
-        {
-            GuardSpanLength(destination, count);
-            DirectDestination = destination[..count];
-            if (DirectDestination.IsEmpty) return;
-
-            var parallel = runner is ParallelRunner candidate && candidate.GetType() == typeof(ParallelRunner)
-                ? candidate : null;
-            var inline = runner is CurrentThreadRunner || parallel?.IsCurrentWorker == true;
-            _usesSequentialCursor = inline || parallel?.DegreeOfParallelism == 1;
-            if (!inline && parallel == null) {
-                _buffer = new();
+        var parallel = runner is ParallelRunner candidate && candidate.GetType() == typeof(ParallelRunner)
+            ? candidate : null;
+        if (runner is CurrentThreadRunner || parallel?.IsCurrentWorker == true) {
+            fixed (TResult* pointer = destination) {
+                var cursor = pointer;
+                action(data, new(&cursor), (0, count));
             }
-            Runner = new(runner, inline, _buffer);
-            if (!inline && barrier != null) {
-                barrier.AddParticipants(1);
-                _callerBarrier = barrier;
-            }
+            return;
         }
 
-        public bool IsEmpty => DirectDestination.IsEmpty;
-        public ScopedRecordingRunner<TRunner> Runner { get; }
-        public Span<TResult> DirectDestination { get; }
-
-        public unsafe RecordingOutput<TResult> GetOutput(TResult* pointer, int* index)
-        {
-            if (_buffer is { } buffer) {
-                buffer.Open(pointer, DirectDestination.Length);
-                return new(buffer);
+        barrier?.AddParticipants(1);
+        try {
+            fixed (TResult* pointer = destination) {
+                var job = new RecordingJob<TData, TResult>(count, data, pointer, action);
+                if (parallel != null) {
+                    RunParallel(parallel, job);
+                }
+                else {
+                    RunWithLease(runner, job);
+                }
             }
-            return new(pointer, index, DirectDestination.Length, _usesSequentialCursor);
         }
-
-        public void Dispose() => _callerBarrier?.Signal();
+        finally {
+            barrier?.Signal();
+        }
     }
 
-    internal readonly unsafe struct RecordingOutput<TResult>
+    private static void RunParallel<TData, TResult>(ParallelRunner runner, in RecordingJob<TData, TResult> job)
+        => RunnerBarrier.Run((runner, job), static (args, barrier) =>
+            args.runner.Run(args.job.Count, args.job,
+                static (in RecordingJob<TData, TResult> job, (int, int) range) => job.Record(range, range.Item1),
+                barrier));
+
+    private static void RunWithLease<TRunner, TData, TResult>(TRunner runner, in RecordingJob<TData, TResult> job)
+        where TRunner : IRunner
     {
-        private readonly TResult* _pointer;
-        private readonly int* _cursor;
-        private readonly int _length;
-        private readonly bool _usesSequentialCursor;
-        private readonly RecordingBuffer<TResult>? _buffer;
-
-        public RecordingOutput(TResult* pointer, int* cursor, int length, bool usesSequentialCursor)
-        {
-            _pointer = pointer;
-            _cursor = cursor;
-            _length = length;
-            _usesSequentialCursor = usesSequentialCursor;
+        var lease = new RecordingLease<TData, TResult>(job);
+        var completion = new RunnerBarrier(isOwned: true);
+        try {
+            runner.Run(job.Count, lease,
+                static (in RecordingLease<TData, TResult> lease, (int, int) range) => lease.Invoke(range),
+                completion);
+        }
+        catch {
+            try {
+                lease.Close();
+            }
+            catch (ThreadInterruptedException) { }
+            completion.RequestCallbackCompletion();
+            throw;
         }
 
-        public RecordingOutput(RecordingBuffer<TResult> buffer) => _buffer = buffer;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public ref TResult Next()
-        {
-            if (_buffer is { } buffer) {
-                return ref buffer.Next();
-            }
-            var index = _usesSequentialCursor ? ++*_cursor : Interlocked.Increment(ref *_cursor);
-            if ((uint)index >= (uint)_length) {
-                throw new InvalidOperationException("Recording exceeded the destination length");
-            }
-            return ref _pointer[index];
+        int completed;
+        try {
+            completion.Wait();
+        }
+        finally {
+            completed = lease.Close();
+        }
+        if (completed != job.Count) {
+            throw new InvalidOperationException("The runner did not complete the recording work");
         }
     }
 
-    internal class RecordingLease
+    private sealed class RecordingLease<TData, TResult>(in RecordingJob<TData, TResult> job)
     {
         private const int Closed = int.MinValue;
+        private RecordingJob<TData, TResult> _job = job;
         private int _state;
         private int _completed;
+        private long _reserved;
 
-        public bool TryEnter()
+        private bool TryEnter()
         {
             while (true) {
                 var state = Volatile.Read(ref _state);
-                if (state < 0) {
-                    return false;
-                }
-                if (Interlocked.CompareExchange(ref _state, state + 1, state) == state) {
-                    return true;
-                }
+                if (state < 0) return false;
+                if (Interlocked.CompareExchange(ref _state, state + 1, state) == state) return true;
             }
         }
 
-        public void Exit(int completed)
+        public void Invoke((int, int) range)
         {
-            Interlocked.Add(ref _completed, completed);
-            Interlocked.Decrement(ref _state);
+            if (!TryEnter()) return;
+            try {
+                var (from, to) = range;
+                if ((uint)from > (uint)to || (uint)to > (uint)_job.Count) {
+                    throw new ArgumentOutOfRangeException(nameof(range));
+                }
+
+                // Custom runners can dispatch ranges out of order or more than once.
+                var length = to - from;
+                var end = Interlocked.Add(ref _reserved, length);
+                if (end > _job.Count) {
+                    throw new InvalidOperationException("Recording exceeded the destination length");
+                }
+                _job.Record(range, (int)end - length);
+                Interlocked.Add(ref _completed, length);
+            }
+            finally {
+                Interlocked.Decrement(ref _state);
+            }
         }
 
-        public virtual int Close()
+        public int Close()
         {
-            // The sign bit closes admission. The other bits count callbacks still
-            // allowed to borrow host storage. Close admission before any wait.
             Interlocked.Or(ref _state, Closed);
             ThreadInterruptedException? interruption = null;
             var spinner = new SpinWait();
@@ -173,137 +215,12 @@ internal static class EntityExtensionsCommon
                     interruption ??= exception;
                 }
             }
+            _job = default;
             if (interruption != null) {
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(interruption);
             }
             return Volatile.Read(ref _completed);
         }
-    }
-
-    internal sealed unsafe class RecordingBuffer<TResult> : RecordingLease
-    {
-        private TResult* _pointer;
-        private int _length;
-        private int _index = -1;
-
-        public void Open(TResult* pointer, int length)
-        {
-            _pointer = pointer;
-            _length = length;
-        }
-
-        public ref TResult Next()
-        {
-            var index = Interlocked.Increment(ref _index);
-            if ((uint)index >= (uint)_length) {
-                throw new InvalidOperationException("Recording exceeded the destination length");
-            }
-            return ref _pointer[index];
-        }
-
-        public override int Close()
-        {
-            try {
-                return base.Close();
-            }
-            finally {
-                _pointer = null;
-            }
-        }
-    }
-
-    internal readonly struct ScopedRecordingRunner<TRunner>(TRunner runner, bool inline, RecordingLease? lease)
-        : IRunner where TRunner : IRunner
-    {
-        private readonly record struct ScopedJob<TData>(
-            int Count, TData Data, GroupAction<TData> Action, RecordingLease Lease);
-
-        public readonly bool IsInline = inline;
-
-        public void Run<TData>(int taskCount, in TData data, GroupAction<TData> action, RunnerBarrier? barrier)
-        {
-            if (IsInline) {
-                CurrentThreadRunner.Instance.Run(taskCount, data, action, barrier);
-                return;
-            }
-            if (lease is { } gate) {
-                RunWithLease(taskCount, data, action, gate);
-                return;
-            }
-
-            var completion = RunnerBarrier.GetForRecording();
-            try {
-                runner.Run(taskCount, data, action, completion);
-            }
-            catch {
-                try {
-                    completion.WaitAndReturnRecording();
-                }
-                catch {
-                    // Preserve the submission failure after draining accepted work.
-                }
-                throw;
-            }
-            completion.WaitAndReturnRecording();
-        }
-
-        private void RunWithLease<TData>(int taskCount, in TData data, GroupAction<TData> action, RecordingLease gate)
-        {
-            var completion = new RunnerBarrier(isRecording: true);
-            try {
-                runner.Run(taskCount, new ScopedJob<TData>(taskCount, data, action, gate), Invoke, completion);
-            }
-            catch {
-                try {
-                    gate.Close();
-                }
-                catch (ThreadInterruptedException) { }
-                completion.RequestCallbackCompletion();
-                throw;
-            }
-
-            int totalCompleted;
-            try {
-                completion.Wait();
-            }
-            finally {
-                totalCompleted = gate.Close();
-            }
-            if (totalCompleted != taskCount) {
-                throw new InvalidOperationException("The runner did not complete the recording work");
-            }
-        }
-
-        private static void Invoke<TData>(in ScopedJob<TData> job, (int, int) range)
-        {
-            if (!job.Lease.TryEnter()) {
-                return;
-            }
-            var completed = 0;
-            try {
-                var (from, to) = range;
-                if ((uint)from > (uint)to || (uint)to > (uint)job.Count) {
-                    throw new ArgumentOutOfRangeException(nameof(range));
-                }
-                job.Action(job.Data, range);
-                completed = to - from;
-            }
-            finally {
-                job.Lease.Exit(completed);
-            }
-        }
-
-        public void Run(Action action, RunnerBarrier? barrier)
-            => Run(1, action, static (in Action callback, (int, int) _) => callback(), barrier);
-
-        public void Run<TData>(in TData data, InAction<TData> action, RunnerBarrier? barrier)
-            => Run(1, (data, action),
-                static (in (TData Data, InAction<TData> Action) entry, (int, int) _) => entry.Action(entry.Data), barrier);
-
-        public void Run(int taskCount, GroupAction action, RunnerBarrier? barrier)
-            => Run(taskCount, action, static (in GroupAction callback, (int, int) range) => callback(range), barrier);
-
-        public void Dispose() { }
     }
 #pragma warning restore CS8500
 }

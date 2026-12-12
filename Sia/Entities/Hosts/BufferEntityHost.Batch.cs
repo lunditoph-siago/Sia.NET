@@ -30,11 +30,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where TDestination : struct, IHList
     {
         var world = source.World;
-        var destination = target.InnerHost;
-        return ReferenceEquals(this, source.InnerHost)
+        return ReferenceEquals(this, source.ManagedHost)
             && ReferenceEquals(world, target.World)
-            && GetType() == typeof(ArrayEntityHost<TEntity>)
-            && destination.GetType() == typeof(ArrayEntityHost<TDestination>)
+            && target.ManagedHost is { } destination
             && ReferenceEquals(World, world) && ReferenceEquals(destination.World, world)
             && !target.IsClosed
             && !source.HasMigrationObservers && !target.HasMigrationObservers
@@ -90,13 +88,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             && entities.Length != 0 && entities.SequenceEqual(_entities.AsSpan())
             && _entities.Count == Storage.Count && CanMoveAll(source);
 
-    internal bool TryBulkAddUniform<TComponent>(
-        WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source, ReadOnlySpan<Entity> entities, in TComponent value)
-    {
-        source.World.EnsureOwnerThread();
-        return TryBatchAddCore(source, entities, value);
-    }
-
     internal bool TryAutoBatchAdd<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, in TComponent initial)
         where THost : IEntityHost<TEntity>, new()
@@ -118,25 +109,16 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where THost : IEntityHost<TEntity>, new()
     {
         source.World.EnsureOwnerThread();
-        return RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.CanAdd
-            && TryBatchAddCore(source, entities, initial);
-    }
-
-    private bool TryBatchAddCore<TComponent, THost>(
-        WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, in TComponent initial)
-        where THost : IEntityHost<TEntity>, new()
-    {
-        if (!CanBatch(source, entities)
+        if (!RuntimeFeature.IsDynamicCodeSupported || !BatchHost<THost>.CanAdd || !CanBatch(source, entities)
             || !HListShape<TEntity>.IsStandard || EntityIndexer<TEntity, TComponent>.Offset != -1
             || !source.World.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)
-            || target.InnerHost.GetType() != typeof(ArrayEntityHost<HList<TComponent, TEntity>>)
-            || !ReferenceEquals(target.InnerHost.World, source.World)
+            || target.ManagedHost is not { } destination
+            || !ReferenceEquals(destination.World, source.World)
             || target.IsClosed
             || source.HasMigrationObservers || target.HasMigrationObservers
             || !source.World.Dispatcher.HasNoUntypedListeners
             || !source.World.Dispatcher.HasNoTypedListeners<WorldEvents.Add<TComponent>>()
             || !source.World.Dispatcher.HasNoTypedListeners<WorldEvents.Set<TComponent>>()) return false;
-        var destination = (BufferEntityHost<HList<TComponent, TEntity>, ArrayBuffer<HList<TComponent, TEntity>>>)target.InnerHost;
         if (destination._entities.Count != destination.Storage.Count) return false;
         _ = WorldEvents.Add<TComponent>.Instance;
         _ = EventTypeIndexer<WorldEvents.Add<TComponent>>.Index;
@@ -170,9 +152,8 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             var world = source.World;
             if (!world.TryGetHost<TTail, ArrayEntityHost<TTail>>(out var target)) return;
 
-            var destination = target.InnerHost;
             if (typeof(TEntity) != typeof(HList<TComponent, TTail>)
-                || destination.GetType() != typeof(ArrayEntityHost<TTail>)
+                || target.ManagedHost is not { } destination
                 || target.IsClosed
                 || !ReferenceEquals(destination.World, world) || source.HasMigrationObservers || target.HasMigrationObservers
                 || !world.Dispatcher.HasNoUntypedListeners
@@ -242,9 +223,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
                     targetRows[slot] = uniform
                         ? HList.Cons(batch.Initial, sourceRows[i])
                         : HList.Cons(values[i], sourceRows[i]);
-                    var state = entities[i].GetStateUnchecked();
-                    state.Host = transfer.DestinationHost;
-                    state.Slot = slot;
+                    entities[i].GetStateUnchecked().Publish(transfer.DestinationHost, slot);
                 }
                 transfer.SourceStorageHost.FinishMoveAll(transfer.DestinationStorageHost, sourceRows, transfer.Count);
             });
@@ -273,9 +252,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
                 for (var i = 0; i < move.Count; i++) {
                     var slot = move.Start + i;
                     targetRows[slot] = Unsafe.As<TEntity, HList<THead, TTail>>(ref sourceRows[i]).Tail;
-                    var state = entities[i].GetStateUnchecked();
-                    state.Host = move.DestinationHost;
-                    state.Slot = slot;
+                    entities[i].GetStateUnchecked().Publish(move.DestinationHost, slot);
                 }
                 move.SourceStorageHost.FinishMoveAll(move.DestinationStorageHost, sourceRows, move.Count);
             });
@@ -304,26 +281,23 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     internal bool TryBulkAddAll<TComponent>(
         WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source,
         WorldEntityHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>> target,
-        ReadOnlySpan<TComponent> initialValues)
+        in TComponent initial, ReadOnlySpan<TComponent> initialValues = default)
     {
         var world = source.World;
-        world.EnsureOwnerThread();
         var destination = target.InnerHost;
         if (!CanBatchTransition(source, target) || Storage is not ArrayBuffer<TEntity> sourceBuffer
             || !HListShape<TEntity>.IsStandard || EntityIndexer<TEntity, TComponent>.Offset != -1) return false;
         var count = _entities.Count;
-        if (initialValues.Length != count) return false;
+        if (!initialValues.IsEmpty && initialValues.Length != count) return false;
         if (count == 0) return true;
         if (!world.Dispatcher.HasNoTypedListeners<WorldEvents.Add<TComponent>>()
             || !world.Dispatcher.HasNoTypedListeners<WorldEvents.Set<TComponent>>()) return false;
         if (!CanMoveAll(source)) return false;
         _ = WorldEvents.Add<TComponent>.Instance;
-        world.EnsureOwnerThread();
         _ = EventTypeIndexer<WorldEvents.Add<TComponent>>.Index;
         _ = WorldEvents.Set<TComponent>.Instance;
-        world.EnsureOwnerThread();
         _ = EventTypeIndexer<WorldEvents.Set<TComponent>>.Index;
-        MoveWithHead(sourceBuffer, destination, target, count, default!, initialValues);
+        MoveWithHead(sourceBuffer, destination, target, count, initial, initialValues);
         return true;
     }
 
@@ -333,7 +307,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where TTail : struct, IHList
     {
         var world = source.World;
-        world.EnsureOwnerThread();
         var destination = target.InnerHost;
         if (typeof(TEntity) != typeof(HList<THead, TTail>)
             || !CanBatchTransition(source, target) || Storage is not ArrayBuffer<TEntity> sourceBuffer) return false;
@@ -342,7 +315,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         if (!world.Dispatcher.HasNoTypedListeners<WorldEvents.Remove<THead>>()) return false;
         if (!CanMoveAll(source)) return false;
         _ = WorldEvents.Remove<THead>.Instance;
-        world.EnsureOwnerThread();
         _ = EventTypeIndexer<WorldEvents.Remove<THead>>.Index;
         MoveWithoutHead<THead, TTail>(sourceBuffer, destination, target, count);
         return true;

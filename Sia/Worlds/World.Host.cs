@@ -6,6 +6,8 @@ namespace Sia;
 
 public partial class World
 {
+    internal readonly record struct HostRegistration(int Index, IReactiveEntityHost Host);
+
     internal sealed class HostActivity
     {
         private WeakReference<World>? _world;
@@ -19,7 +21,6 @@ public partial class World
             }
         }
 
-        // An escaped buffer borrows the world while growing storage.
         internal World GetWorld() => _world?.TryGetTarget(out var owner) == true ? owner
             : throw new InvalidOperationException("Cannot grow an entity buffer while its world is being finalized.");
 
@@ -50,7 +51,7 @@ public partial class World
     private readonly HashSet<int> _initializingHosts = [];
     private IReactiveEntityHost? _closingHost;
     private bool _clearingHosts;
-    private Queue<Action>? _pendingHostReleases;
+    private Queue<HostRegistration>? _pendingHostReleases;
     private int _hostOperationDepth;
     private bool _hostReleaseScheduled;
     private bool? _hasNoBatchObservers;
@@ -80,48 +81,39 @@ public partial class World
         FlushHostReleases(error);
     }
 
-    internal void ReleaseEmptyHost<THost>(THost? host)
-        where THost : class, IReactiveEntityHost
-    {
-        if (host is null) return;
-        (_pendingHostReleases ??= new()).Enqueue(() => {
-            if (TryGetHost<THost>(out var current) && ReferenceEquals(current, host) && host.Count == 0) {
-                ReleaseHost<THost>(host);
-            }
+    internal Outcome<Exception> RollbackHost(HostRegistration registration, Outcome<Exception> result)
+        => result.Attempt((world: this, registration), static (in item) => {
+            (item.world._pendingHostReleases ??= new()).Enqueue(item.registration);
+            item.world.FlushHostReleases();
         });
-        FlushHostReleases();
-    }
 
     internal void FlushHostReleases(Exception? error = null)
     {
-        if (_pendingHostReleases is { } pending) FlushHostReleases(pending, error);
+        if (_pendingHostReleases == null || _hostReleaseScheduled || _hostOperationDepth != 0 || HostsInUse) return;
+        _hostReleaseScheduled = true;
+        if (Dispatcher.IsSending || Dispatcher.IsFlushingAfterSendActions) {
+            Dispatcher.RunAfterSend(() => DrainHostReleases(null));
+        }
+        else {
+            DrainHostReleases(error);
+        }
     }
 
-    private void FlushHostReleases(Queue<Action> pending, Exception? error, bool afterSend = false)
+    private void DrainHostReleases(Exception? error)
     {
-        if (_hostOperationDepth != 0 || HostsInUse || _hostReleaseScheduled) return;
-        if (Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-            || (!afterSend && Dispatcher.IsFlushingAfterSendActions)) {
-            _hostReleaseScheduled = true;
-            Dispatcher.RunAfterSend(() => {
-                _hostReleaseScheduled = false;
-                FlushHostReleases(_pendingHostReleases!, null, afterSend: true);
-            });
-            return;
-        }
-        _hostReleaseScheduled = true;
+        var pending = _pendingHostReleases!;
         var result = Outcome<Exception>.Success;
         try {
-            while (pending.TryDequeue(out var release)) {
-                result = result.Attempt(release);
-                if (Dispatcher.PendingAfterSendActionCount != 0) break;
+            while (Dispatcher.PendingAfterSendActionCount == 0 && pending.TryDequeue(out var registration)) {
+                result = result.Attempt((world: this, registration), static (in item) =>
+                    item.world.ReleaseHost(item.registration.Index, item.registration.Host));
             }
         }
         finally {
             _hostReleaseScheduled = false;
         }
         if (pending.Count == 0) _pendingHostReleases = null;
-        else FlushHostReleases(pending, null);
+        else FlushHostReleases();
         if (!result.IsSuccess) {
             if (error != null) result = Outcome<Exception>.Failure(error).Combine(result);
             result.ThrowFailure();
@@ -182,7 +174,12 @@ public partial class World
 
     public THost AddHost<THost>(Func<World, THost> create)
         where THost : IReactiveEntityHost
+        => AddHost(create, out _);
+
+    internal THost AddHost<THost>(Func<World, THost> create, out HostRegistration? registration)
+        where THost : IReactiveEntityHost
     {
+        registration = null;
         ArgumentNullException.ThrowIfNull(create);
         var index = WorldEntityHostIndexer<THost>.Index;
         if (_hosts.ContainsKey(index)) {
@@ -199,6 +196,7 @@ public partial class World
             IReactiveEntityHost registered = host;
             ArgumentNullException.ThrowIfNull(registered, nameof(host));
             _hosts.Add(index, registered);
+            registration = new(index, registered);
             Version++;
             InvalidateBatchObservers();
             NotifyObservers(OnEntityHostAdded, registered, Outcome<Exception>.Success).ThrowIfFailed();
@@ -216,23 +214,24 @@ public partial class World
 
     public bool ReleaseHost<THost>()
         where THost : IEntityHost
-        => ReleaseHost<THost>(null);
+        => ReleaseHost(WorldEntityHostIndexer<THost>.Index, null);
 
-    private bool ReleaseHost<THost>(IReactiveEntityHost? expectedEmptyHost)
-        where THost : IEntityHost
+    private bool ReleaseHost(int hostIndex, IReactiveEntityHost? expectedEmptyHost)
     {
         EnsureOwnerThread();
-        var hostIndex = WorldEntityHostIndexer<THost>.Index;
         if (!_hosts.TryGetValue(hostIndex, out var host)) return false;
-        if (expectedEmptyHost != null && !ReferenceEquals(host, expectedEmptyHost)) return false;
+        var registration = new HostRegistration(hostIndex, host);
+        if (expectedEmptyHost != null && (!ReferenceEquals(host, expectedEmptyHost) || !IsStillEmpty(registration))) {
+            return false;
+        }
         EnsureHostsCanBeReleased();
         Exception? failure = null;
         try {
             Entity[] entities;
             HostState.CallbackDepth++;
             try {
-                entities = host is IWorldBatchHost { IsExactArrayHost: true }
-                    ? host.UnsafeGetEntitySpan().ToArray() : host.ToArray();
+                entities = host is IWorldBatchHost { IsExactArrayHost: true } batch
+                    ? batch.EntityHandles.ToArray() : host.ToArray();
             }
             finally {
                 HostState.CallbackDepth--;
@@ -249,11 +248,7 @@ public partial class World
                 result.Combine(Outcome<Exception>.Failure(
                     new InvalidOperationException("Cannot release a host that still contains entities."))).ThrowIfFailed();
             }
-            _hosts.Remove(hostIndex);
-            Version++;
-            InvalidateBatchObservers();
-            result = NotifyObservers(OnEntityHostRemoved, host, result);
-            result.Attempt(host, static (in detached) => detached.Dispose()).ThrowIfFailed();
+            DetachHost(registration, result).ThrowIfFailed();
             return true;
         }
         catch (Exception error) {
@@ -282,8 +277,6 @@ public partial class World
         where THost : IEntityHost
         => _hosts.ContainsKey(WorldEntityHostIndexer<THost>.Index);
 
-    /// <summary>Detaches and disposes all hosts. Observers receive one host-removal notification per host.
-    /// Use <see cref="ReleaseHost{THost}()"/> to also dispatch individual entity removals.</summary>
     public void ClearHosts()
     {
         if (!IsDisposed) {
@@ -340,19 +333,19 @@ public partial class World
         if (hosts.Length == 1) {
             var host = hosts[0];
             var key = keys[0];
-            return host.Count == 0 ? ReleaseEmptyHosts([(key, host)]) : 0;
+            return host.Count == 0 ? ReleaseEmptyHosts([new(key, host)]) : 0;
         }
 
-        Span<(int, IReactiveEntityHost)> buffer = [default, default, default, default];
-        var rented = hosts.Length <= buffer.Length ? null : ArrayPool<(int, IReactiveEntityHost)>.Shared.Rent(hosts.Length);
+        Span<HostRegistration> buffer = [default, default, default, default];
+        var rented = hosts.Length <= buffer.Length ? null : ArrayPool<HostRegistration>.Shared.Rent(hosts.Length);
         var snapshot = rented is null ? buffer[..hosts.Length] : rented.AsSpan(0, hosts.Length);
         try {
-            for (var i = 0; i < hosts.Length; i++) snapshot[i] = (keys[i], hosts[i]);
+            for (var i = 0; i < hosts.Length; i++) snapshot[i] = new(keys[i], hosts[i]);
             var version = Version;
             var count = 0;
-            foreach (var (index, host) in snapshot) {
-                if ((version == Version || IsRegisteredHost(index, host)) && host.Count == 0) {
-                    snapshot[count++] = (index, host);
+            foreach (var registration in snapshot) {
+                if ((version == Version || IsRegisteredHost(registration)) && registration.Host.Count == 0) {
+                    snapshot[count++] = registration;
                 }
             }
             return count == 0 ? 0 : ReleaseEmptyHosts(snapshot[..count]);
@@ -360,27 +353,36 @@ public partial class World
         finally {
             if (rented != null) {
                 snapshot.Clear();
-                ArrayPool<(int, IReactiveEntityHost)>.Shared.Return(rented);
+                ArrayPool<HostRegistration>.Shared.Return(rented);
             }
         }
     }
 
-    private bool IsRegisteredHost(int index, IReactiveEntityHost host)
-        => _hosts.TryGetValue(index, out var current) && ReferenceEquals(current, host);
+    private bool IsRegisteredHost(HostRegistration registration)
+        => _hosts.TryGetValue(registration.Index, out var current) && ReferenceEquals(current, registration.Host);
 
-    private int ReleaseEmptyHosts(ReadOnlySpan<(int Index, IReactiveEntityHost Host)> hosts)
+    // A custom Count getter can replace the registration.
+    private bool IsStillEmpty(HostRegistration registration)
+        => registration.Host.Count == 0 && IsRegisteredHost(registration);
+
+    private Outcome<Exception> DetachHost(HostRegistration registration, Outcome<Exception> result)
+    {
+        _hosts.Remove(registration.Index);
+        Version++;
+        InvalidateBatchObservers();
+        return NotifyObservers(OnEntityHostRemoved, registration.Host, result)
+            .Attempt(registration.Host, static (in host) => host.Dispose());
+    }
+
+    private int ReleaseEmptyHosts(ReadOnlySpan<HostRegistration> hosts)
     {
         var result = Outcome<Exception>.Success;
         var removed = 0;
         try {
-            foreach (var (index, host) in hosts) {
-                if (!IsRegisteredHost(index, host) || host.Count != 0 || !IsRegisteredHost(index, host)) continue;
-                _closingHost = host;
-                _hosts.Remove(index);
-                Version++;
-                InvalidateBatchObservers();
-                result = NotifyObservers(OnEntityHostRemoved, host, result);
-                result = result.Attempt(host, static (in detached) => detached.Dispose());
+            foreach (var registration in hosts) {
+                if (!IsRegisteredHost(registration) || !IsStillEmpty(registration)) continue;
+                _closingHost = registration.Host;
+                result = DetachHost(registration, result);
                 _closingHost = null;
                 removed++;
             }

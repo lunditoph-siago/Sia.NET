@@ -19,7 +19,6 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
 
     private static class StringState
     {
-        // The exact built-in StringFormatter uses encoding options and leaves reference tables alone.
         internal static readonly MemoryPackWriterOptionalState Writer =
             MemoryPackWriterOptionalStatePool.Rent(MemoryPackSerializerOptions.Default);
         internal static readonly MemoryPackReaderOptionalState Reader =
@@ -151,7 +150,6 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
         if (RuntimeHelpers.IsReferenceOrContainsReferences<T>()) {
             return false;
         }
-        // The provider can replace a formatter even after its first use.
         var type = default(MemoryPackReader).GetFormatter<T>().GetType();
         if (ReferenceEquals(type, Volatile.Read(ref FormatterType<T>.Unmanaged))) {
             return true;

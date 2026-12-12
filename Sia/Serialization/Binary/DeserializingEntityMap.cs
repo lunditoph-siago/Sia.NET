@@ -1,6 +1,5 @@
 namespace Sia.Serialization.Binary;
 
-// Entity handles captured by component formatters keep their identity when a later block publishes them.
 internal sealed class DeserializingEntityMap(World world) : Dictionary<EntityId, Entity>
 {
     private World? _world = world;

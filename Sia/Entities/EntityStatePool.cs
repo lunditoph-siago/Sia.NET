@@ -6,13 +6,7 @@ internal sealed class EntityState
 {
     public enum MoveStatus : byte { None, Pending, MovedOut }
 
-    public IEntityHost? Host {
-        get;
-        set {
-            field = value;
-            Move = MoveStatus.None;
-        }
-    }
+    public IEntityHost? Host { get; private set; }
     public IEventSink<Entity>? EventSink;
     public int Slot = -1;
     public MoveStatus Move;
@@ -22,6 +16,14 @@ internal sealed class EntityState
     public ulong Token;
 
     public bool IsTransitioning => Releasing || NotifyingMigration;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Publish(IEntityHost? host, int slot)
+    {
+        Host = host;
+        Slot = slot;
+        Move = MoveStatus.None;
+    }
 
     public MoveStatus BeginMove()
     {
@@ -99,8 +101,7 @@ internal sealed class EntityStatePool
     public void Return(EntityState state)
     {
         state.EventSink = null;
-        state.Host = null;
-        state.Slot = -1;
+        state.Publish(null, -1);
         if ((uint)(state.Token >> 32) == uint.MaxValue || _retired) {
             return;
         }

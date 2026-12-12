@@ -71,9 +71,7 @@ public static class EntityDescriptor<TEntity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ComponentOffset<TComponent> GetOffset<TComponent>()
     {
-        var offsetSlots = OffsetSlots;
-        var index = InternalComponentIndexer<TComponent>.Index;
-        var offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
+        var offset = EntityIndexer<TEntity, TComponent>.Offset;
         if (offset < 0) {
             throw new ComponentNotFoundException("Component does not exist: " + typeof(TComponent));
         }
@@ -138,10 +136,7 @@ public record EntityDescriptor
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ComponentOffset<TComponent> GetOffset<TComponent>()
     {
-        var offsetSlots = OffsetSlots;
-        var index = InternalComponentIndexer<TComponent>.Index;
-        var offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
-        if (offset < 0) {
+        if (!TryGetOffset<TComponent>(out var offset)) {
             throw new ComponentNotFoundException("Component does not exist: " + typeof(TComponent));
         }
         return new(offset);
@@ -153,18 +148,16 @@ public record EntityDescriptor
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGetOffset<TComponent>(out nint offset)
+        => TryGetOffset(InternalComponentIndexer<TComponent>.Index, out offset);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGetOffset(int index, out nint offset)
     {
         var offsetSlots = OffsetSlots;
-        var index = InternalComponentIndexer<TComponent>.Index;
         offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
         return offset >= 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Contains<TComponent>()
-    {
-        var index = InternalComponentIndexer<TComponent>.Index;
-        return (uint)index < (uint)OffsetSlots.Length
-            && OffsetSlots[index] >= 0;
-    }
+    public bool Contains<TComponent>() => TryGetOffset<TComponent>(out _);
 }

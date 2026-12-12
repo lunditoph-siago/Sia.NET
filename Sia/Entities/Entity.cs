@@ -82,12 +82,17 @@ public readonly partial struct Entity : IEquatable<Entity>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal EntityState GetState()
+    internal EntityState GetState() => GetState(out _);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private EntityState GetState(out IEntityHost host)
     {
         var state = GetCurrentState();
-        if (state.Host == null) {
+        var currentHost = state.Host;
+        if (currentHost == null) {
             ThrowDisposed();
         }
+        host = currentHost;
         return state;
     }
 
@@ -103,6 +108,10 @@ public readonly partial struct Entity : IEquatable<Entity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool References(EntityState state)
         => ReferenceEquals(_state, state) && _token == state.Token;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool References(EntityState state, ulong token)
+        => ReferenceEquals(_state, state) && _token == token;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool ContainsUnchecked<TComponent>()
@@ -154,17 +163,25 @@ public readonly partial struct Entity : IEquatable<Entity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TComponent Get<TComponent>()
     {
-        var host = GetState().Host!;
-        nint offset = host.Descriptor.GetOffset<TComponent>();
-        ref var byteRef = ref GetRowRef(host);
-        return ref Unsafe.As<byte, TComponent>(
-            ref Unsafe.AddByteOffset(ref byteRef, offset));
+        var state = GetState(out var host);
+        ref var component = ref host.BorrowArrayComponentOrNull(state, _token, InternalComponentIndexer<TComponent>.Index);
+        if (!Unsafe.IsNullRef(ref component)) return ref Unsafe.As<byte, TComponent>(ref component);
+
+        var offset = host.Descriptor.GetOffset<TComponent>();
+        return ref offset.Get(ref BorrowRowWithVersionCheck(host, GetStateInHost(host)));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TComponent GetOrNullRef<TComponent>()
     {
-        var host = GetState().Host!;
+        var state = GetState(out var host);
+        ref var component = ref host.BorrowArrayComponentOrNull(state, _token, InternalComponentIndexer<TComponent>.Index);
+        if (!Unsafe.IsNullRef(ref component)) return ref Unsafe.As<byte, TComponent>(ref component);
+        return ref GetOrNullRef<TComponent>(host);
+    }
+
+    private ref TComponent GetOrNullRef<TComponent>(IEntityHost host)
+    {
         nint offset;
         try {
             if (!host.Descriptor.TryGetOffset<TComponent>(out offset)) return ref Unsafe.NullRef<TComponent>();
@@ -172,7 +189,7 @@ public readonly partial struct Entity : IEquatable<Entity>
         catch {
             return ref Unsafe.NullRef<TComponent>();
         }
-        ref var byteRef = ref GetRowRef(host);
+        ref var byteRef = ref BorrowRowWithVersionCheck(host, GetStateInHost(host));
         return ref Unsafe.As<byte, TComponent>(
             ref Unsafe.AddByteOffset(ref byteRef, offset));
     }
@@ -180,22 +197,47 @@ public readonly partial struct Entity : IEquatable<Entity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetRowRef(IEntityHost host)
     {
-        var state = GetState();
-        if (!ReferenceEquals(state.Host, host)) {
+        var state = GetStateInHost(host);
+        if (host is IWorldBatchHost { IsExactArrayHost: true }) {
+            return ref host.GetByteRef(state.Slot);
+        }
+        return ref BorrowRowWithVersionCheck(host, state);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private EntityState GetStateInHost(IEntityHost host)
+    {
+        var state = GetCurrentState();
+        var currentHost = state.Host;
+        if (!ReferenceEquals(currentHost, host)) {
+            if (currentHost is null) {
+                ThrowDisposed();
+            }
             throw new InvalidOperationException("The entity changed hosts during component access.");
         }
-        var slot = state.Slot;
-        if (host is IWorldBatchHost { IsExactArrayHost: true }) return ref host.GetByteRef(slot);
+        return state;
+    }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte BorrowRowWithVersionCheck(IEntityHost host, EntityState state)
+    {
+        var slot = state.Slot;
         var version = host.Version;
-        if (host.GetEntity(slot) == this && host.Version == version
-            && state.Slot == slot && ReferenceEquals(Host, host)) {
+        if (host.GetEntity(slot) == this && host.Version == version && IsCurrentRow(state, host, slot)) {
             ref var row = ref host.GetByteRef(slot);
-            if (host.Version == version && state.Slot == slot && ReferenceEquals(Host, host)) {
+            if (host.Version == version && IsCurrentRow(state, host, slot)) {
                 return ref row;
             }
         }
         throw new InvalidOperationException("The entity changed rows during component access.");
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsCurrentRow(EntityState state, IEntityHost host, int slot)
+    {
+        if (state.Slot != slot) return false;
+        var current = _state;
+        return current != null && current.Token == _token && ReferenceEquals(current.Host, host);
     }
 
     public Entity Add<TComponent>()

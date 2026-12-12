@@ -106,7 +106,6 @@ public static class Planner
             entryOrGroupIndex = entryIndex;
         }
         else if (entryOrGroupIndex >= 0) {
-            // Nonnegative values are entry indices. Negative values encode a slot in duplicateGroups.
             var groups = duplicateGroups ??= [];
             var groupIndex = groups.Count;
             groups.Add([entryOrGroupIndex, entryIndex]);
