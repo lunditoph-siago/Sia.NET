@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Sia;
 
@@ -28,7 +29,7 @@ public partial class World
             get {
                 var count = 0;
                 if (_world is { } world) {
-                    var hosts = world._hosts.UnsafeRawValues;
+                    var hosts = world._hosts;
                     for (var i = 0; i < hosts.Count && _world is not null; i++) {
                         count += hosts[i].Count;
                     }
@@ -55,7 +56,7 @@ public partial class World
         private ReadOnlySpan<IReactiveEntityHost> Items {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => _world is { } world
-                ? world._hosts.ValueSpan : new ReadOnlySpan<IReactiveEntityHost>(_matches, 0, Count);
+                ? CollectionsMarshal.AsSpan(world._hosts) : new ReadOnlySpan<IReactiveEntityHost>(_matches, 0, Count);
         }
 
         public QueryHostView(World world, IEntityMatcher matcher)
@@ -133,7 +134,7 @@ public partial class World
         void ICollection.CopyTo(Array array, int index)
         {
             if (_world is { } world) {
-                ((ICollection)world._hosts.UnsafeRawValues).CopyTo(array, index);
+                ((ICollection)world._hosts).CopyTo(array, index);
                 return;
             }
             if (array is { Rank: not 1 }) throw new ArgumentException("Expected a one-dimensional array.");
