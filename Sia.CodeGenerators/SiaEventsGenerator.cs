@@ -32,23 +32,14 @@ internal partial class SiaEventsGenerator : IIncrementalGenerator
                 SiaEventsAttributeName,
                 static (syntaxNode, _) =>
                     ((TypeDeclarationSyntax)syntaxNode).Modifiers.Any(SyntaxKind.PartialKeyword),
-                static (syntax, _) =>
-                    (syntax, parentTypes: GetParentTypes(syntax.TargetNode)))
-            .Select(static (t, token) => {
-                var (syntax, parentTypes) = t;
-                var model = syntax.SemanticModel;
-                var targetType = (TypeDeclarationSyntax)syntax.TargetNode;
-                var targetSymbol = model.GetDeclaredSymbol(targetType, token)!;
-
-                static IEnumerable<INamedTypeSymbol> GetEventTypes(INamedTypeSymbol symbol)
-                    => symbol.GetTypeMembers().Where(IsValidEventType);
-
-                return new CodeGenerationInfo(
-                    Namespace: syntax.TargetSymbol.ContainingNamespace,
-                    ComponentType: targetType,
-                    ParentTypes: parentTypes,
-                    EventTypes: [..GetEventTypes(targetSymbol)]);
-            });
+                static (syntax, _) => {
+                    var symbol = (INamedTypeSymbol)syntax.TargetSymbol;
+                    return new CodeGenerationInfo(
+                        Namespace: symbol.ContainingNamespace,
+                        ComponentType: (TypeDeclarationSyntax)syntax.TargetNode,
+                        ParentTypes: GetParentTypes(syntax.TargetNode),
+                        EventTypes: [..symbol.GetTypeMembers().Where(IsValidEventType)]);
+                });
 
         context.RegisterSourceOutput(codeGenInfos, static (context, info) => {
             using var source = CreateFileSource(out var builder);
@@ -63,7 +54,8 @@ internal partial class SiaEventsGenerator : IIncrementalGenerator
                 }
             }
 
-            context.AddSource(GenerateFileName(info), builder.ToString());
+            var fileName = GenerateFileName(info.Namespace, info.ParentTypes, info.ComponentType, "Events");
+            context.AddSource(fileName, builder.ToString());
         });
     }
 
@@ -71,20 +63,6 @@ internal partial class SiaEventsGenerator : IIncrementalGenerator
     private static bool IsValidEventType(INamedTypeSymbol symbol)
         => symbol is { DeclaredAccessibility: Accessibility.Public, IsAbstract: false }
            && symbol.AllInterfaces.Any(t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::Sia.IEvent");
-
-    private static string GenerateFileName(CodeGenerationInfo info)
-    {
-        var builder = new StringBuilder();
-        AppendHintNamespace(builder, info.Namespace);
-        foreach (var parentType in info.ParentTypes) {
-            builder.Append(parentType.Identifier.ToString());
-            builder.Append('.');
-        }
-        builder.Append(info.ComponentType.Identifier.ToString());
-        builder.Append('.');
-        builder.Append("Events.g.cs");
-        return builder.ToString();
-    }
 
     private static EnclosingDisposable GenerateInComponentType(IndentedTextWriter source, TypeDeclarationSyntax componentType)
     {
@@ -120,16 +98,8 @@ internal partial class SiaEventsGenerator : IIncrementalGenerator
         source.Indent++;
         source.Write("= new global::Sia.TypeUnion(");
 
-        var lastIndex = eventTypes.Length - 1;
-        for (var i = 0; i != lastIndex; ++i) {
-            source.Write("typeof(");
-            source.Write(eventTypes[i].Name);
-            source.Write("), ");
-        }
-
-        source.Write("typeof(");
-        source.Write(eventTypes[lastIndex].Name);
-        source.WriteLine("));");
+        source.Write(string.Join(", ", eventTypes.Select(static type => $"typeof({GetDisplayType(type)})")));
+        source.WriteLine(");");
         source.Indent--;
 
         source.WriteLine("public global::Sia.ITypeUnion EventTypes => StaticEventTypes;");
@@ -144,7 +114,7 @@ internal partial class SiaEventsGenerator : IIncrementalGenerator
 
         foreach (var eventType in eventTypes) {
             source.Write("handler.Handle<");
-            source.Write(eventType.Name);
+            source.Write(GetDisplayType(eventType));
             source.WriteLine(">();");
         }
 

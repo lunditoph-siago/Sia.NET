@@ -6,7 +6,7 @@ public sealed class WorldActor : IDisposable
     private static WorldActor? s_current;
 
     [ThreadStatic]
-    internal static WorldActor? BlockingActor;
+    internal static WorldActor? s_blockingActor;
 
     [ThreadStatic]
     private static ActorRuntime? s_workerRuntime;
@@ -22,7 +22,7 @@ public sealed class WorldActor : IDisposable
         public ExecutionScope(WorldActor actor)
         {
             _previousActor = s_current;
-            var enclosing = _previousActor ?? BlockingActor;
+            var enclosing = _previousActor ?? s_blockingActor;
             if (enclosing is not null && !ReferenceEquals(enclosing, actor)) {
                 _pushedEnclosingActor = true;
                 var holdsWorker = s_workerRuntime is not null && ReferenceEquals(enclosing._runtime, s_workerRuntime);
@@ -46,7 +46,7 @@ public sealed class WorldActor : IDisposable
         public AsyncExecution? Previous { get; } = previous;
         public (WorldActor Actor, bool HoldsWorker)[]? EnclosingActors { get; } = enclosingActors;
 #if !BROWSER
-        public WorldActor? BlockingActor { get; } = actor._runtime is null ? WorldActor.BlockingActor : null;
+        public WorldActor? BlockingActor { get; } = actor._runtime is null ? s_blockingActor : null;
 #endif
         public Task? Completion;
 
@@ -71,7 +71,7 @@ public sealed class WorldActor : IDisposable
 
         public static BlockingExecution? FindCurrent(ActorRuntime runtime)
         {
-            if (BlockingActor is { } actor && ReferenceEquals(actor._runtime, runtime)) return new(actor, null);
+            if (s_blockingActor is { } actor && ReferenceEquals(actor._runtime, runtime)) return new(actor, null);
             for (var execution = s_asyncExecution.Value; execution is not null; execution = execution.Previous) {
                 if (execution.BlockingActor is { } enclosing && ReferenceEquals(enclosing._runtime, runtime)
                     && execution.IsActive) return new(enclosing, execution);
@@ -107,7 +107,7 @@ public sealed class WorldActor : IDisposable
         }
 
         holdsRuntimeWorker = false;
-        if (Matches(s_current) || Matches(BlockingActor)) {
+        if (Matches(s_current) || Matches(s_blockingActor)) {
             return true;
         }
         if (s_enclosingActors is { } enclosingActors) {
@@ -140,7 +140,6 @@ public sealed class WorldActor : IDisposable
     private int _completed;
     private int _completionSeen;
     private bool _scheduled;
-    private bool _suspended;
     private Task? _pendingAsync;
 #if !BROWSER
     private Action? _resumeAsync;
@@ -171,7 +170,9 @@ public sealed class WorldActor : IDisposable
         ArgumentNullException.ThrowIfNull(message);
 
         lock (_gate) {
-            ThrowIfClosed();
+            if (IsCompleted || Failure != null || (Volatile.Read(ref _completePosted) != 0 && !IsOwnerThread)) {
+                throw new ObjectDisposedException(nameof(WorldActor));
+            }
             if (ReferenceEquals(message, CompleteMessage.Instance)) {
                 _completePosted = 1;
             }
@@ -292,7 +293,6 @@ public sealed class WorldActor : IDisposable
                 }
 
                 if (message is IAsyncWorldMessage asyncMessage) {
-                    SuspendForAsync();
                     try {
                         var task = _pendingAsync = ExecuteAsync(asyncMessage, context);
                         if (task.IsCompleted) {
@@ -316,7 +316,6 @@ public sealed class WorldActor : IDisposable
                 }
 
                 if (message is IBlockingWorldMessage blockingMessage) {
-                    SuspendForAsync();
                     try {
                         runtime.ExecuteBlocking(this, blockingMessage, context);
                     }
@@ -341,14 +340,6 @@ public sealed class WorldActor : IDisposable
         }
         finally {
             s_workerRuntime = previousWorkerRuntime;
-        }
-    }
-
-    private void SuspendForAsync()
-    {
-        lock (_gate) {
-            _suspended = true;
-            _scheduled = false;
         }
     }
 
@@ -385,7 +376,6 @@ public sealed class WorldActor : IDisposable
             return;
         }
         lock (_gate) {
-            _suspended = false;
             ContinueOrCompleteUnderLock();
         }
     }
@@ -408,7 +398,6 @@ public sealed class WorldActor : IDisposable
         lock (_gate) {
             Volatile.Write(ref _failure, error);
             _completePosted = 1;
-            _suspended = false;
             _scheduled = false;
         }
 
@@ -430,7 +419,6 @@ public sealed class WorldActor : IDisposable
     private void TryScheduleUnderLock()
     {
         if (_runtime != null
-            && !_suspended
             && !_scheduled
             && Volatile.Read(ref _completed) == 0) {
             ScheduleUnderLock();
@@ -451,14 +439,6 @@ public sealed class WorldActor : IDisposable
         Volatile.Write(ref _completed, 1);
         _completion.Set();
         _runtime?.OnActorCompleted(this);
-    }
-
-    private void ThrowIfClosed()
-    {
-        if (Volatile.Read(ref _completed) != 0 || Failure != null
-            || (Volatile.Read(ref _completePosted) != 0 && !IsOwnerThread)) {
-            throw new ObjectDisposedException(nameof(WorldActor));
-        }
     }
 
     public bool WaitUntilRunning(TimeSpan timeout)

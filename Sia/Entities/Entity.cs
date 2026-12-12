@@ -31,16 +31,17 @@ public readonly partial struct Entity : IEquatable<Entity>
         get => new(unchecked((int)_token));
     }
 
-    public IEntityHost Host {
+    internal EntityOwner? Owner {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get {
             var state = _state;
-            return state != null
-                && state.Token == _token
-                && state.Host != null
-                ? state.Host
-                : null!;
+            return state != null && state.Token == _token ? state.Owner : null;
         }
+    }
+
+    public IEntityHost Host {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Owner?.Host!;
     }
 
     public int Slot {
@@ -58,17 +59,12 @@ public readonly partial struct Entity : IEquatable<Entity>
 
     public bool IsValid {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get {
-            var state = _state;
-            return state != null
-                && state.Token == _token
-                && state.Host != null;
-        }
+        get => Owner is not null;
     }
 
     public EntityDescriptor Descriptor {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => GetState().Host!.Descriptor;
+        get => GetState().Owner!.Descriptor;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -85,9 +81,7 @@ public readonly partial struct Entity : IEquatable<Entity>
     internal EntityState GetState()
     {
         var state = GetCurrentState();
-        if (state.Host == null) {
-            ThrowDisposed();
-        }
+        if (state.Owner is null) ThrowDisposed();
         return state;
     }
 
@@ -106,24 +100,13 @@ public readonly partial struct Entity : IEquatable<Entity>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool ContainsUnchecked<TComponent>()
-        => _state!.Host!.Descriptor.Contains<TComponent>();
+        => _state!.Owner!.Descriptor.Contains<TComponent>();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref TComponent GetUnchecked<TComponent>()
-    {
-        var state = _state!;
-        var host = state.Host!;
-        ref var byteRef = ref host.GetByteRef(state.Slot);
-        nint offset = host.Descriptor.GetOffsetUnchecked<TComponent>();
-        return ref Unsafe.As<byte, TComponent>(
-            ref Unsafe.AddByteOffset(ref byteRef, offset));
-    }
+        => ref _state!.GetUnchecked<TComponent>();
 
-    public void Destroy()
-    {
-        var state = GetState();
-        state.Host!.Release(this);
-    }
+    public void Destroy() => GetState().Host!.Release(this);
 
     public override string ToString()
         => "[Entity " + Id + "]";
@@ -154,48 +137,27 @@ public readonly partial struct Entity : IEquatable<Entity>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TComponent Get<TComponent>()
     {
-        var host = GetState().Host!;
-        nint offset = host.Descriptor.GetOffset<TComponent>();
-        ref var byteRef = ref GetRowRef(host);
-        return ref Unsafe.As<byte, TComponent>(
-            ref Unsafe.AddByteOffset(ref byteRef, offset));
+        var owner = GetState().Owner!;
+        var offset = owner.Descriptor.GetOffset<TComponent>();
+        return ref offset.Get(ref owner.GetByteRef(in this));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TComponent GetOrNullRef<TComponent>()
     {
-        var host = GetState().Host!;
-        nint offset;
-        try {
-            if (!host.Descriptor.TryGetOffset<TComponent>(out offset)) return ref Unsafe.NullRef<TComponent>();
-        }
-        catch {
-            return ref Unsafe.NullRef<TComponent>();
-        }
-        ref var byteRef = ref GetRowRef(host);
-        return ref Unsafe.As<byte, TComponent>(
-            ref Unsafe.AddByteOffset(ref byteRef, offset));
+        var owner = GetState().Owner!;
+        if (!owner.TryGetOffset<TComponent>(out var offset)) return ref Unsafe.NullRef<TComponent>();
+        return ref offset.Get(ref owner.GetByteRef(in this));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetRowRef(IEntityHost host)
     {
-        var state = GetState();
-        if (!ReferenceEquals(state.Host, host)) {
+        var owner = GetState().Owner!;
+        if (!ReferenceEquals(owner.Host, host)) {
             throw new InvalidOperationException("The entity changed hosts during component access.");
         }
-        var slot = state.Slot;
-        if (host is IWorldBatchHost { IsExactArrayHost: true }) return ref host.GetByteRef(slot);
-
-        var version = host.Version;
-        if (host.GetEntity(slot) == this && host.Version == version
-            && state.Slot == slot && ReferenceEquals(Host, host)) {
-            ref var row = ref host.GetByteRef(slot);
-            if (host.Version == version && state.Slot == slot && ReferenceEquals(Host, host)) {
-                return ref row;
-            }
-        }
-        throw new InvalidOperationException("The entity changed rows during component access.");
+        return ref owner.GetByteRef(in this);
     }
 
     public Entity Add<TComponent>()
@@ -237,11 +199,7 @@ public readonly partial struct Entity : IEquatable<Entity>
         return this;
     }
 
-    public Entity Remove<TComponent>()
-    {
-        GetState().Host!.Remove<TComponent>(this, out _);
-        return this;
-    }
+    public Entity Remove<TComponent>() => Remove<TComponent>(out _);
 
     public Entity Remove<TComponent>(out bool success)
     {

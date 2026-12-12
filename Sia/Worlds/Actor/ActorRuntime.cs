@@ -88,8 +88,8 @@ public sealed class ActorRuntime : IDisposable
         IBlockingWorldMessage message,
         WorldContext context)
         => _blocking.Post(() => {
-            var previous = WorldActor.BlockingActor;
-            WorldActor.BlockingActor = actor;
+            var previous = WorldActor.s_blockingActor;
+            WorldActor.s_blockingActor = actor;
             try {
                 message.ExecuteBlocking(context);
             }
@@ -98,7 +98,7 @@ public sealed class ActorRuntime : IDisposable
                 return;
             }
             finally {
-                WorldActor.BlockingActor = previous;
+                WorldActor.s_blockingActor = previous;
             }
             actor.ResumeFromSuspension();
         });

@@ -1,64 +1,79 @@
-#pragma warning disable CS8500 // This takes the address of, gets the size of, or declares a pointer to a managed type
-
+using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Sia;
 
-public sealed class UnmanagedArrayBuffer<T>(int initialCapacity) : IBuffer<T>
+public sealed unsafe class UnmanagedArrayBuffer<T> : IBuffer<T>
 {
+    private void* _memory;
+    private int _allocatedLength;
+    private int _count;
+
     public bool IsManaged => false;
     public int Capacity => int.MaxValue;
     internal bool IsReservingRows { get; set; }
 
     public int Count {
-        get;
+        get => _count;
         set {
-            if (value == field) return;
-            if (IsReservingRows) throw new InvalidOperationException("Cannot change the buffer count during entity storage growth.");
-            if (value > _length) {
-                _length = CalculateArraySize(value);
-                var newMem = Marshal.AllocHGlobal(_length * Unsafe.SizeOf<T>());
-                unsafe {
-                    AsSpan().CopyTo(new Span<T>((void*)newMem, _length));
-                }
-                Marshal.FreeHGlobal(_mem);
-                _mem = newMem;
-            }
-            field = value;
+            if (value == _count) return;
+            if (IsReservingRows) ThrowRowsReserved();
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            if (value > _allocatedLength) Grow(value);
+            _count = value;
         }
     }
 
-    private int _length = initialCapacity;
-    private IntPtr _mem = !RuntimeHelpers.IsReferenceOrContainsReferences<T>()
-        ? Marshal.AllocHGlobal(initialCapacity * Unsafe.SizeOf<T>())
-        : throw new NotSupportedException("Unmanaged storage requires elements without managed references.");
+    public UnmanagedArrayBuffer(int initialCapacity)
+    {
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>()) {
+            throw new NotSupportedException("Unmanaged storage requires elements without managed references.");
+        }
+        ArgumentOutOfRangeException.ThrowIfNegative(initialCapacity);
+        if (initialCapacity != 0) {
+            _memory = NativeMemory.Alloc((nuint)initialCapacity, (nuint)Unsafe.SizeOf<T>());
+        }
+        _allocatedLength = initialCapacity;
+    }
 
     public UnmanagedArrayBuffer() : this(0) {}
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CalculateArraySize(int requiredCapacity)
+    private void Grow(int count)
     {
-        var size = 8;
-        while (size < requiredCapacity) { size *= 2; }
-        return size;
+        ObjectDisposedException.ThrowIf(_allocatedLength < 0, this);
+        var powerOfTwo = BitOperations.RoundUpToPowerOf2((uint)count);
+        var length = (int)Math.Clamp(powerOfTwo, 8u, (uint)int.MaxValue);
+        var bytes = checked((nuint)length * (nuint)Unsafe.SizeOf<T>());
+        _memory = NativeMemory.Realloc(_memory, bytes);
+        _allocatedLength = length;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public unsafe ref T GetRef(int index)
-        => ref new Span<T>((void*)_mem, Count)[index];
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    private static void ThrowRowsReserved()
+        => throw new InvalidOperationException("Cannot modify the buffer during entity storage growth.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public unsafe ref T GetRefOrNullRef(int index)
-        => ref index < 0 || index >= Count ? ref Unsafe.NullRef<T>() : ref ((T*)_mem)[index];
+    public ref T GetRef(int index) => ref AsSpan()[index];
 
-    public unsafe Span<T> AsSpan() => new((void*)_mem, Count);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref T GetRefOrNullRef(int index)
+    {
+        var span = AsSpan();
+        return ref (uint)index < (uint)span.Length ? ref span[index] : ref Unsafe.NullRef<T>();
+    }
+
+    public Span<T> AsSpan() => MemoryMarshal.CreateSpan(ref Unsafe.AsRef<T>(_memory), Count);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Dispose()
     {
-        if (_mem == IntPtr.Zero) return;
-        Marshal.FreeHGlobal(_mem);
-        _mem = IntPtr.Zero;
+        if (IsReservingRows) ThrowRowsReserved();
+        NativeMemory.Free(_memory);
+        _memory = null;
+        _allocatedLength = -1;
+        _count = 0;
     }
 }

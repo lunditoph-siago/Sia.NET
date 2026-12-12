@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -12,24 +13,23 @@ internal sealed class EntityHandleList
     private int _version;
     private bool _borrowed;
 
-    internal int Count { get; private set; }
-    internal int Capacity => _items.Length;
+    public int Count { get; private set; }
+    public int Capacity => _items.Length;
     private Span<Entity> ActiveItems => _items.AsSpan(0, Count);
 
-    internal Entity this[int index] {
+    public Entity this[int index] {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get {
             if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
             return _items[index];
         }
-        set {
-            if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
-            _items[index] = value;
-            _version++;
-        }
     }
 
-    internal void EnsureCapacity(int count)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool ContainsAt(int index, scoped in Entity entity)
+        => (uint)index < (uint)Count && _items[index] == entity;
+
+    public void EnsureCapacity(int count)
     {
         if (count <= _items.Length) return;
         var items = _items;
@@ -46,15 +46,14 @@ internal sealed class EntityHandleList
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void AddWithinCapacity(Entity entity)
+    public void AddWithinCapacity(Entity entity)
     {
-        // The host reserves both handle and component storage before publishing a row.
         _items[Count] = entity;
         Count++;
         _version++;
     }
 
-    internal void AddRangeWithinCapacity(EntityHandleList source)
+    public void AddRangeWithinCapacity(EntityHandleList source)
     {
         var end = checked(Count + source.Count);
         source.AsSpan().CopyTo(_items.AsSpan(Count));
@@ -62,28 +61,30 @@ internal sealed class EntityHandleList
         _version++;
     }
 
-    internal void RemoveAt(int index)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void RemoveAt(int slot)
     {
-        if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
-        var items = _items;
-        var remaining = --Count - index;
-        if (remaining != 0) items.AsSpan(index + 1, remaining).CopyTo(items.AsSpan(index));
-        items[Count] = default;
+        var lastSlot = Count - 1;
+        if (slot != lastSlot) {
+            var last = _items[lastSlot];
+            last.GetStateUnchecked().Slot = slot;
+            _items[slot] = last;
+        }
+        _items[lastSlot] = default;
+        Count = lastSlot;
         _version++;
     }
 
-    internal void Clear()
+    public void Clear()
     {
         ActiveItems.Clear();
         Count = 0;
         _version++;
     }
 
-    // Immediate access by the storage owner does not retain the array.
-    internal ReadOnlySpan<Entity> AsSpan() => ActiveItems;
+    public ReadOnlySpan<Entity> AsSpan() => ActiveItems;
 
-    // An escaping span keeps this backing out of the pool after growth or disposal.
-    internal Span<Entity> BorrowSpan()
+    public Span<Entity> BorrowSpan()
     {
         lock (this) {
             if (_items.Length != 0) _borrowed = true;
@@ -91,7 +92,7 @@ internal sealed class EntityHandleList
         }
     }
 
-    internal void Dispose()
+    public void Dispose()
     {
         Entity[] items;
         bool borrowed;
@@ -124,7 +125,7 @@ internal sealed class EntityHandleList
 
         public bool MoveNext()
         {
-            if (_version != owner._version) throw new InvalidOperationException("The entity collection changed.");
+            if (_version != owner._version) ThrowCollectionChanged();
             if ((uint)_index < (uint)owner.Count) {
                 Current = owner._items[_index++];
                 return true;
@@ -136,10 +137,15 @@ internal sealed class EntityHandleList
 
         void IEnumerator.Reset()
         {
-            if (_version != owner._version) throw new InvalidOperationException("The entity collection changed.");
+            if (_version != owner._version) ThrowCollectionChanged();
             _index = 0;
             Current = default;
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [DoesNotReturn]
+        private static void ThrowCollectionChanged()
+            => throw new InvalidOperationException("The entity collection changed.");
 
         public readonly void Dispose() {}
     }

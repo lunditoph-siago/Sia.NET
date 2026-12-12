@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -7,6 +8,8 @@ public partial class World
 {
     private sealed class QueryHostView : IReadOnlyList<IReactiveEntityHost>, ICollection
     {
+        private static readonly Enumerator s_detachedEnumerator = new(null);
+
         private World? _world;
         private IReactiveEntityHost[]? _matches;
         private Enumerator? _emptyEnumerator;
@@ -34,7 +37,7 @@ public partial class World
                     var version = Version;
                     foreach (var host in _matches.AsSpan(0, Count)) {
                         count += host.Count;
-                        if (Version != version) throw new InvalidOperationException("The host collection changed.");
+                        if (Version != version) ThrowHostsChanged();
                     }
                 }
                 return count;
@@ -90,24 +93,22 @@ public partial class World
         public bool Remove(IReactiveEntityHost host)
         {
             if (_matches is null) return true;
-            var index = Array.IndexOf(_matches, host, 0, Count);
-            if (index < 0) return false;
-            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
-            var last = Count - 1;
-            Array.Copy(_matches, index + 1, _matches, index, last - index);
-            _matches[last] = null!;
-            Count = last;
-            Version++;
-            return true;
+            var matches = _matches.AsSpan(0, Count);
+            for (var index = 0; index < matches.Length; index++) {
+                if (!ReferenceEquals(matches[index], host)) continue;
+                matches[(index + 1)..].CopyTo(matches[index..]);
+                matches[^1] = null!;
+                Count--;
+                Version++;
+                return true;
+            }
+            return false;
         }
 
         public void Detach()
         {
             _world = null;
-            if (_matches is not null) {
-                Array.Clear(_matches, 0, Count);
-                _matches = [];
-            }
+            if (_matches is not null) _matches = [];
             Count = 0;
             _emptyEnumerator = null;
         }
@@ -116,7 +117,7 @@ public partial class World
         {
             if (Count != 0) return new Enumerator(this);
             if (_world is null) {
-                return _matches is null ? Enumerator.Empty : Enumerable.Empty<IReactiveEntityHost>().GetEnumerator();
+                return _matches is null ? s_detachedEnumerator : Enumerable.Empty<IReactiveEntityHost>().GetEnumerator();
             }
             if (_emptyEnumerator is null || _emptyEnumerator.Version != Version) {
                 _emptyEnumerator = new Enumerator(this);
@@ -144,9 +145,13 @@ public partial class World
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [DoesNotReturn]
+        private static void ThrowHostsChanged()
+            => throw new InvalidOperationException("The host collection changed.");
+
         private sealed class Enumerator(QueryHostView? hosts) : IEnumerator<IReactiveEntityHost>
         {
-            public static readonly Enumerator Empty = new(null);
             public readonly int Version = hosts?.Version ?? 0;
             private int _index;
 
@@ -158,7 +163,7 @@ public partial class World
             public bool MoveNext()
             {
                 if (hosts is null) return false;
-                if (Version != hosts.Version) throw new InvalidOperationException("The host collection changed.");
+                if (Version != hosts.Version) ThrowHostsChanged();
                 var items = hosts.Items;
                 var index = _index;
                 if ((uint)index < (uint)items.Length) {
@@ -173,7 +178,7 @@ public partial class World
             public void Reset()
             {
                 if (hosts is null) return;
-                if (Version != hosts.Version) throw new InvalidOperationException("The host collection changed.");
+                if (Version != hosts.Version) ThrowHostsChanged();
                 _index = 0;
                 Current = null!;
             }

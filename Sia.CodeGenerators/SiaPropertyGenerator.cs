@@ -1,7 +1,6 @@
-using System.Text;
 using System.CodeDom.Compiler;
 using System.Collections.Immutable;
-using System.Diagnostics;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -15,8 +14,8 @@ namespace Sia.CodeGenerators;
 internal partial class SiaPropertyGenerator : IIncrementalGenerator
 {
     private record CodeGenerationInfo(
-        INamespaceSymbol Namespace,
-        TypeDeclarationSyntax ComponentType,
+        INamedTypeSymbol Component,
+        TypeDeclarationSyntax Declaration,
         ImmutableArray<TypeDeclarationSyntax> ParentTypes,
         PropertyInfo Property);
 
@@ -27,99 +26,66 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                 SourceText.From(SiaPropertyAttributeSource, Encoding.UTF8));
         });
 
-        var codeGenInfos = context.SyntaxProvider.ForAttributeWithMetadataName(
+        var properties = context.SyntaxProvider.ForAttributeWithMetadataName(
             SiaPropertyAttributeName,
-            static (syntaxNode, token) =>
-                FindParentNode<TypeDeclarationSyntax>(syntaxNode, out var parent)
-                    && (parent.IsKind(SyntaxKind.StructDeclaration) || parent.IsKind(SyntaxKind.RecordStructDeclaration))
-                    && parent.Modifiers.Any(SyntaxKind.PartialKeyword)
-                    && CheckWritable(syntaxNode),
-            static (syntax, token) => {
-                FindParentNode<TypeDeclarationSyntax>(syntax.TargetNode, out var componentType);
-                return (syntax, componentType!, parentTypes: GetParentTypes(componentType!));
-            })
-            .Where(static t => t.parentTypes.All(
-                static typeDecl => typeDecl.Modifiers.Any(SyntaxKind.PartialKeyword)))
-            .Select(static (t, token) => {
-                var (syntax, containtingType, parentTypes) = t;
+            static (node, _) => node is PropertyDeclarationSyntax or VariableDeclaratorSyntax or ParameterSyntax,
+            static (syntax, _) => GetProperty(syntax))
+            .Where(static info => info != null)
+            .Select(static (info, _) => info!)
+            .Collect();
 
-                var model = syntax.SemanticModel;
-                var targetSymbol = model.GetDeclaredSymbol(containtingType, token)!;
+        context.RegisterSourceOutput(properties, static (context, infos) => {
+            foreach (var group in infos.GroupBy(static info => info.Component, SymbolEqualityComparer.Default)) {
+                var info = group.First();
+                var component = info.Declaration;
+                var name = component.Identifier.Text;
+                var parameters = component.TypeParameterList;
 
-                return new CodeGenerationInfo(
-                    Namespace: syntax.TargetSymbol.ContainingNamespace,
-                    ComponentType: containtingType,
-                    ParentTypes: parentTypes,
-                    Property: new(syntax.TargetSymbol.Name,
-                        syntax.TargetNode switch {
-                            PropertyDeclarationSyntax propSyntax =>
-                                GetNodeType(syntax.SemanticModel, propSyntax.Type, token),
-                            VariableDeclaratorSyntax varSyntax =>
-                                GetVariableType(syntax.SemanticModel, varSyntax, token),
-                            ParameterSyntax paramSyntax =>
-                                GetNodeType(syntax.SemanticModel, paramSyntax.Type!, token),
-                            _ => throw new InvalidDataException("Invalid syntax")
-                        }, syntax.Attributes)
-                );
-            }).Collect();
-
-        context.RegisterSourceOutput(codeGenInfos, static (context, infos) => {
-            var componentTypes = new HashSet<TypeDeclarationSyntax>();
-
-            foreach (var info in infos) {
                 using var source = CreateFileSource(out var builder);
-                var componentType = info.ComponentType;
-
-                using (GenerateInNamespace(source, info.Namespace)) {
-                    using (GenerateInPartialTypes(source, info.ParentTypes.Append(componentType))) {
-                        var compTypeStr = componentType.Identifier.ToString();
-                        var compTypeParams = componentType.TypeParameterList;
-
-                        if (componentTypes.Add(componentType)) {
-                            GenerateViewMainDecl(source, compTypeStr, compTypeParams);
-                            source.WriteLine();
-                        }
-
-                        GenerateProperty(
-                            source, info.Property, compTypeStr, compTypeParams);
+                using (GenerateInNamespace(source, info.Component.ContainingNamespace))
+                using (GenerateInPartialTypes(source, info.ParentTypes.Append(component))) {
+                    GenerateViewMainDecl(source, name, parameters);
+                    foreach (var member in group) {
+                        source.WriteLine();
+                        GenerateProperty(source, member.Property, name, parameters);
                     }
                 }
-
-                Debug.Assert(source.Indent == 0);
-                context.AddSource(GenerateFileName(info), builder.ToString());
+                var fileName = GenerateFileName(info.Component.ContainingNamespace, info.ParentTypes, component, "Properties");
+                context.AddSource(fileName, builder.ToString());
             }
         });
     }
 
-    private static bool CheckWritable(SyntaxNode node)
-        => node switch {
-            PropertyDeclarationSyntax propSyntax =>
-                !propSyntax.Modifiers.Any(SyntaxKind.StaticKeyword)
-                    && propSyntax.AccessorList!.Accessors.Any(a => a.IsKind(SyntaxKind.SetAccessorDeclaration)),
-            VariableDeclaratorSyntax varSyntax =>
-                FindParentNode<FieldDeclarationSyntax>(varSyntax, out var fieldDecl)
-                    && !fieldDecl!.Modifiers.Any(m =>
-                        m.IsKind(SyntaxKind.StaticKeyword) || m.IsKind(SyntaxKind.ReadOnlyKeyword)),
-            ParameterSyntax paramSyntax =>
-                paramSyntax.Parent!.Parent is RecordDeclarationSyntax recordDecl
-                    && !recordDecl.Modifiers.Any(SyntaxKind.ReadOnlyKeyword),
-            _ => false
-        };
-
-    private static string GenerateFileName(CodeGenerationInfo info)
+    private static CodeGenerationInfo? GetProperty(GeneratorAttributeSyntaxContext syntax)
     {
-        var builder = new StringBuilder();
-        AppendHintNamespace(builder, info.Namespace);
-        foreach (var parentType in info.ParentTypes) {
-            builder.Append(parentType.Identifier.ToString());
-            builder.Append('.');
+        if (syntax.TargetNode.FirstAncestorOrSelf<TypeDeclarationSyntax>() is not { } component
+            || !component.Modifiers.Any(SyntaxKind.PartialKeyword)
+            || syntax.TargetSymbol.ContainingType is not { TypeKind: TypeKind.Struct } type) {
+            return null;
         }
-        builder.Append(info.ComponentType.Identifier.ToString());
-        builder.Append('.');
-        builder.Append(info.Property.Name);
-        builder.Append(".g.cs");
-        return builder.ToString();
+
+        var memberType = syntax.TargetSymbol switch {
+            IPropertySymbol { IsStatic: false, GetMethod: not null, SetMethod.IsInitOnly: false } property => property.Type,
+            IFieldSymbol { IsStatic: false, IsReadOnly: false } field => field.Type,
+            IParameterSymbol parameter when syntax.TargetNode.Parent?.Parent is RecordDeclarationSyntax
+                && !type.IsReadOnly => parameter.Type,
+            _ => null
+        };
+        if (memberType == null) return null;
+
+        var parents = GetParentTypes(component);
+        if (parents.Any(static parent => !parent.Modifiers.Any(SyntaxKind.PartialKeyword))) return null;
+
+        return new(type, component, parents,
+            new(syntax.TargetSymbol.Name, memberType, syntax.Attributes));
     }
+
+    private static string GetComponentType(string name, TypeParameterListSyntax? parameters)
+        => parameters == null ? name
+            : $"{name}<{string.Join(", ", parameters.Parameters.Select(static p => p.Identifier.Text))}>";
+
+    private static string Identifier(string name)
+        => SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
 
     public static void GenerateProperty(
         IndentedTextWriter source, PropertyInfo info,
@@ -129,27 +95,23 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
         if (info.GetArgument("NoCommands", false)) {
             return;
         }
+        var component = GetComponentType(componentType, componentTypeParams);
         if (info.GetArgument("GenerateSetCommand", true)) {
-            GenerateSetCommand(
-                source, info, componentType, componentTypeParams);
+            GenerateSetCommand(source, info, component);
 
             source.WriteLine();
-            GenerateViewProperty(source, info);
+            GenerateViewProperty(source, info, component);
 
             generatedCommands?.Add("Set" + info.Name);
         }
 
-        var immutableType = info.ImmutableContainerType;
-        if (immutableType == null) { return; }
+        if (info.GetArgument<string?>("Item", null) is not { } itemName
+            || info.ImmutableContainerType is not { } immutableType) return;
 
-        var itemName = info.GetArgument<string?>("Item", null);
-        if (itemName == null) { return; }
-
-        string? keyType, valueType;
-
+        string valueType;
         switch (immutableType) {
             case "Dictionary":
-                keyType = info.TypeArguments[0];
+                var keyType = info.TypeArguments[0];
                 valueType = info.TypeArguments[1];
 
                 if (info.GetArgument("GenerateAddItemCommand", true)) {
@@ -157,12 +119,12 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                     var command = "Add" + itemName;
                     generatedCommands?.Add(command);
                     GenerateImmutableContainerCommand(
-                        source, info, componentType, componentTypeParams, command,
+                        source, info, component, command,
                         $"{keyType} Key, {valueType} Value",
                         ".Add(Key, Value);");
                     source.WriteLine();
                     GenerateImmutableContainerViewMethods(
-                        source, info, componentType, componentTypeParams, command,
+                        source, component, command,
                         $"{keyType} key, {valueType} value",
                         "key, value");
                 }
@@ -171,12 +133,12 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                     var command = "Set" + itemName;
                     generatedCommands?.Add(command);
                     GenerateImmutableContainerCommand(
-                        source, info, componentType, componentTypeParams, command,
+                        source, info, component, command,
                         $"{keyType} Key, {valueType} Value",
                         ".SetItem(Key, Value);");
                     source.WriteLine();
                     GenerateImmutableContainerViewMethods(
-                        source, info, componentType, componentTypeParams, command,
+                        source, component, command,
                         $"{keyType} key, {valueType} value",
                         "key, value");
                 }
@@ -185,12 +147,12 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                     var command = "Remove" + itemName;
                     generatedCommands?.Add(command);
                     GenerateImmutableContainerCommand(
-                        source, info, componentType, componentTypeParams, command,
+                        source, info, component, command,
                         $"{keyType} Key",
                         ".Remove(Key);");
                     source.WriteLine();
                     GenerateImmutableContainerViewMethods(
-                        source, info, componentType, componentTypeParams, command,
+                        source, component, command,
                         $"{keyType} key",
                         "key");
                 }
@@ -204,12 +166,12 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                     var command = "Enqueue" + itemName;
                     generatedCommands?.Add(command);
                     GenerateImmutableContainerCommand(
-                        source, info, componentType, componentTypeParams, command,
+                        source, info, component, command,
                         $"{valueType} Value",
                         ".Enqueue(Value);");
                     source.WriteLine();
                     GenerateImmutableContainerViewMethods(
-                        source, info, componentType, componentTypeParams, command,
+                        source, component, command,
                         $"{valueType} value",
                         "value");
                 }
@@ -223,12 +185,12 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                     var command = "Push" + itemName;
                     generatedCommands?.Add(command);
                     GenerateImmutableContainerCommand(
-                        source, info, componentType, componentTypeParams, command,
+                        source, info, component, command,
                         $"{valueType} Value",
                         ".Push(Value);");
                     source.WriteLine();
                     GenerateImmutableContainerViewMethods(
-                        source, info, componentType, componentTypeParams, command,
+                        source, component, command,
                         $"{valueType} value",
                         "value");
                 }
@@ -243,12 +205,12 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                     var command = "Add" + itemName;
                     generatedCommands?.Add(command);
                     GenerateImmutableContainerCommand(
-                        source, info, componentType, componentTypeParams, command,
+                        source, info, component, command,
                         $"{valueType} Value",
                         ".Add(Value);");
                     source.WriteLine();
                     GenerateImmutableContainerViewMethods(
-                        source, info, componentType, componentTypeParams, command,
+                        source, component, command,
                         $"{valueType} value",
                         "value");
                 }
@@ -257,12 +219,12 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                     var command = "Set" + itemName;
                     generatedCommands?.Add(command);
                     GenerateImmutableContainerCommand(
-                        source, info, componentType, componentTypeParams, command,
+                        source, info, component, command,
                         $"int Index, {valueType} Value",
                         ".SetItem(Index, Value);");
                     source.WriteLine();
                     GenerateImmutableContainerViewMethods(
-                        source, info, componentType, componentTypeParams, command,
+                        source, component, command,
                         $"int index, {valueType} value",
                         "index, value");
                 }
@@ -271,12 +233,12 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
                     var command = "Remove" + itemName;
                     generatedCommands?.Add(command);
                     GenerateImmutableContainerCommand(
-                        source, info, componentType, componentTypeParams, command,
+                        source, info, component, command,
                         $"{valueType} Value",
                         ".Remove(Value);");
                     source.WriteLine();
                     GenerateImmutableContainerViewMethods(
-                        source, info, componentType, componentTypeParams, command,
+                        source, component, command,
                         $"{valueType} value",
                         "value");
                 }
@@ -284,52 +246,26 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
         }
     }
 
-    private static void WriteEntityContextHead(IndentedTextWriter source)
-    {
-        source.WriteLine("var prevEntity = global::Sia.Context<global::Sia.Entity>.Current;");
-        source.WriteLine("try {");
-        source.Indent++;
-    }
-
-    private static void WriteEntityContextTail(IndentedTextWriter source)
-    {
-        source.Indent--;
-        source.WriteLine("}");
-        source.WriteLine("finally {");
-        source.Indent++;
-        source.WriteLine("global::Sia.Context<global::Sia.Entity>.Current = prevEntity;");
-        source.Indent--;
-        source.WriteLine("}");
-    }
-
     public static void GenerateSetCommand(
-        IndentedTextWriter source, PropertyInfo info,
-        string componentType, TypeParameterListSyntax? componentTypeParams = null)
+        IndentedTextWriter source, PropertyInfo info, string component)
     {
-        void WriteComponentType()
-        {
-            source.Write(componentType);
-            if (componentTypeParams != null) {
-                WriteTypeParameters(source, componentTypeParams);
-            }
-        }
-
+        var member = Identifier(info.Name);
         var commandName = "Set" + info.Name;
 
         source.Write("public readonly record struct ");
         source.Write(commandName);
         source.Write('(');
         source.Write(info.DisplayType);
-        source.Write(" Value) : global::Sia.IReconstructableCommand<");
+        source.WriteLine(" Value)");
+        source.Write("    : global::Sia.IReconstructableCommand<");
         source.Write(commandName);
         source.Write(">, global::Sia.IPureCommand<");
-        WriteComponentType();
+        source.Write(component);
         source.Write(">, global::Sia.IPropertyCommand<");
         source.Write(info.DisplayType);
         source.WriteLine('>');
         source.WriteLine('{');
         source.Indent++;
-
 
         source.Write("public static string PropertyName => \"");
         source.Write(info.Name);
@@ -340,49 +276,20 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
         source.WriteLine(" ReconstructFromCurrentState(global::Sia.Entity entity)");
         source.Indent++;
         source.Write("=> new(entity.Get<");
-        WriteComponentType();
+        source.Write(component);
         source.Write(">().");
-        source.Write(info.Name);
+        source.Write(member);
         source.WriteLine(");");
         source.Indent--;
 
-        source.WriteLine("public void Execute(global::Sia.World _, global::Sia.Entity target)");
-        if (info.GetArgument("InjectContext", false)) {
-            source.WriteLine("{");
-            source.Indent++;
-
-            WriteEntityContextHead(source);
-
-            source.Write("Execute(ref target.Get<");
-            WriteComponentType();
-            source.WriteLine(">());");
-
-            WriteEntityContextTail(source);
-
-            source.Indent--;
-            source.WriteLine("}");
-        }
-        else {
-            source.Indent++;
-            source.Write("=> Execute(ref target.Get<");
-            WriteComponentType();
-            source.WriteLine(">());");
-            source.Indent--;
-        }
-
-        source.Write("public void Execute(global::Sia.World _, global::Sia.Entity target, ref ");
-        WriteComponentType();
-        source.WriteLine(" component)");
-        source.Indent++;
-        source.WriteLine("=> Execute(ref component);");
-        source.Indent--;
+        GenerateExecute(source, info, component, "Execute(ref component);");
 
         source.Write("public void Execute(ref ");
-        WriteComponentType();
+        source.Write(component);
         source.WriteLine(" component)");
         source.Indent++;
         source.Write("=> component.");
-        source.Write(info.Name);
+        source.Write(member);
         source.WriteLine(" = Value;");
         source.Indent--;
 
@@ -392,68 +299,45 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
 
     public static void GenerateImmutableContainerCommand(
         IndentedTextWriter source, PropertyInfo info,
-        string componentType, TypeParameterListSyntax? componentTypeParams,
-        string commandName, string arguments, string call)
+        string component, string commandName, string arguments, string call)
     {
-        void WriteComponentType()
-        {
-            source.Write(componentType);
-            if (componentTypeParams != null) {
-                WriteTypeParameters(source, componentTypeParams);
-            }
-        }
-
         source.Write("public readonly record struct ");
         source.Write(commandName);
-
         source.Write('(');
         source.Write(arguments);
         source.Write(") : global::Sia.ICommand<");
-        WriteComponentType();
+        source.Write(component);
         source.WriteLine('>');
         source.WriteLine('{');
         source.Indent++;
 
-        source.WriteLine("public void Execute(global::Sia.World _, global::Sia.Entity target)");
-        source.WriteLine('{');
-        source.Indent++;
-
-        source.Write("ref var component = ref target.Get<");
-        WriteComponentType();
-        source.WriteLine(">();");
-
-        var injectContext = info.GetArgument("InjectContext", false);
-        if (injectContext) {
-            WriteEntityContextHead(source);
-        }
-
-        source.Write("component.");
-        source.Write(info.Name);
-        source.Write(" = component.");
-        source.Write(info.Name);
-        source.WriteLine(call);
-
-        if (injectContext) {
-            WriteEntityContextTail(source);
-        }
+        var member = Identifier(info.Name);
+        GenerateExecute(source, info, component, $"component.{member} = component.{member}{call}");
 
         source.Indent--;
         source.WriteLine("}");
+    }
 
-        source.WriteLine();
+    private static void GenerateExecute(IndentedTextWriter source, PropertyInfo info, string component, string write)
+    {
+        source.WriteLine("public void Execute(global::Sia.World _, global::Sia.Entity target)");
+        source.WriteLine($"    => Execute(_, target, ref target.Get<{component}>());");
+        source.WriteLine($"public void Execute(global::Sia.World _, global::Sia.Entity target, ref {component} component)");
+        if (!info.GetArgument("InjectContext", false)) {
+            source.WriteLine($"    => {write}");
+            return;
+        }
 
-        source.Write("public void Execute(global::Sia.World _, global::Sia.Entity target, ref ");
-        WriteComponentType();
-        source.WriteLine(" component)");
-
+        source.WriteLine("{");
         source.Indent++;
-        source.Write("=> component.");
-        source.Write(info.Name);
-        source.Write(" = component.");
-        source.Write(info.Name);
-        source.WriteLine(call);
-        source.Indent--;
-
+        source.WriteLine("var previous = global::Sia.Context<global::Sia.Entity>.Current;");
+        source.WriteLine("global::Sia.Context<global::Sia.Entity>.Current = target;");
+        source.WriteLine("try {");
+        source.WriteLine($"    {write}");
+        source.WriteLine("}");
+        source.WriteLine("finally {");
+        source.WriteLine("    global::Sia.Context<global::Sia.Entity>.Current = previous;");
+        source.WriteLine("}");
         source.Indent--;
         source.WriteLine("}");
     }
@@ -461,77 +345,45 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
     public static void GenerateViewMainDecl(
         IndentedTextWriter source, string componentType, TypeParameterListSyntax? componentTypeParams = null)
     {
-        void WriteComponentType()
-        {
-            source.Write(componentType);
-            if (componentTypeParams != null) {
-                WriteTypeParameters(source, componentTypeParams);
-            }
-        }
-
+        var component = GetComponentType(componentType, componentTypeParams);
         source.WriteLine("public readonly ref partial struct View(global::Sia.Entity entity, global::Sia.World world = null)");
         source.WriteLine("{");
         source.Indent++;
-
+        source.WriteLine("private readonly global::Sia.Entity _entity = entity;");
         source.WriteLine("private readonly global::Sia.World _world = world ?? entity.Host?.World ?? throw new global::System.InvalidOperationException(\"The entity is not attached to a world.\");");
-        source.Write("private readonly ref ");
-        WriteComponentType();
-        source.Write(" _component = ref entity.Get<");
-        WriteComponentType();
-        source.WriteLine(">();");
-
         source.WriteLine();
         source.WriteLine("public readonly global::Sia.World GetWorld() => _world;");
-        source.Write("public readonly ref ");
-        WriteComponentType();
-        source.WriteLine(" GetRef() => ref _component;");
-
+        source.WriteLine("/// <summary>Borrow the current component until the next structural change. Direct writes bypass commands and notifications.</summary>");
+        source.WriteLine($"public readonly ref {component} GetRef() => ref _entity.Get<{component}>();");
         source.Indent--;
         source.WriteLine("}");
     }
 
     public static void GenerateViewProperty(
-        IndentedTextWriter source, PropertyInfo info)
+        IndentedTextWriter source, PropertyInfo info, string component)
     {
+        var member = Identifier(info.Name);
         source.WriteLine("public readonly ref partial struct View");
         source.WriteLine("{");
         source.Indent++;
 
         source.Write("public ");
-        source.Write(GetDisplayType(info.Type));
+        source.Write(info.DisplayType);
 
         source.Write(" ");
-        source.Write(info.Name);
+        source.Write(member);
         source.WriteLine(" {");
 
         source.Indent++;
-        source.Write("get => _component.");
-        source.Write(info.Name);
+        source.Write("get => GetRef().");
+        source.Write(member);
         source.WriteLine(';');
 
-        if (info.GetArgument("GenerateSetCommand", true)) {
-            source.WriteLine("set {");
-            source.Indent++;
-
-            var injectContext = info.GetArgument("InjectContext", false);
-            if (injectContext) {
-                WriteEntityContextHead(source);
-            }
-
-            source.Write("_component.");
-            source.Write(info.Name);
-            source.WriteLine(" = value;");
-
-            if (injectContext) {
-                WriteEntityContextTail(source);
-            }
-
-            source.Write("_world.Dispatcher.Send(entity, new Set");
-            source.Write(info.Name);
-            source.WriteLine("(value));");
-            source.Indent--;
-            source.WriteLine('}');
-        }
+        source.Write("set => _world.Execute(_entity, new ");
+        source.Write(component);
+        source.Write(".Set");
+        source.Write(info.Name);
+        source.WriteLine("(value));");
 
         source.Indent--;
         source.WriteLine("}");
@@ -541,8 +393,7 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
     }
 
     public static void GenerateImmutableContainerViewMethods(
-        IndentedTextWriter source, PropertyInfo info,
-        string componentType, TypeParameterListSyntax? componentTypeParams,
+        IndentedTextWriter source, string component,
         string commandName, string arguments, string parameters)
     {
         source.WriteLine("public readonly ref partial struct View");
@@ -556,11 +407,8 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
         source.WriteLine(')');
 
         source.Indent++;
-        source.Write("=> _world.Execute(entity, ref _component, new ");
-        source.Write(componentType);
-        if (componentTypeParams != null) {
-            WriteTypeParameters(source, componentTypeParams);
-        }
+        source.Write("=> _world.Execute(_entity, new ");
+        source.Write(component);
         source.Write(".");
         source.Write(commandName);
         source.Write('(');

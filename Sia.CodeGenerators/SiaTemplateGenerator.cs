@@ -2,9 +2,7 @@ using System.Text;
 using System.Diagnostics;
 using System.CodeDom.Compiler;
 using System.Collections.Immutable;
-using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
@@ -34,37 +32,26 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
 
         var codeGenInfos = context.SyntaxProvider.ForAttributeWithMetadataName(
             SiaTemplateAttributeName,
-            static (syntaxNode, token) => true,
-            static (syntax, token) =>
-                (syntax, ParentTypes: GetParentTypes(syntax.TargetNode)))
-            .Select(static (t, token) => {
-                var (syntax, parentTypes) = t;
-                var model = syntax.SemanticModel;
+            static (node, _) => node is TypeDeclarationSyntax,
+            static (syntax, _) => {
                 var targetType = (TypeDeclarationSyntax)syntax.TargetNode;
-                var targetSymbol = model.GetDeclaredSymbol(targetType, token)!;
+                var targetSymbol = (INamedTypeSymbol)syntax.TargetSymbol;
                 var templateAttr = syntax.Attributes[0];
 
-                static IEnumerable<PropertyInfo> GetProperties(INamedTypeSymbol symbol)
-                    => symbol.GetMembers()
-                        .Where(IsValidTemplateMember)
-                        .Select<ISymbol, PropertyInfo?>(member => member switch {
-                            IFieldSymbol fieldSymbol => new(fieldSymbol.Name, fieldSymbol.Type, fieldSymbol.GetAttributes()),
-                            IPropertySymbol propSymbol => new(propSymbol.Name, propSymbol.Type, propSymbol.GetAttributes()),
-                            _ => null
-                        })
-                        .Where(c => c != null)
-                        .Concat(symbol.BaseType != null ? GetProperties(symbol.BaseType) : [])!;
-
                 return new CodeGenerationInfo(
-                    Namespace: syntax.TargetSymbol.ContainingNamespace,
-                    ParentTypes: parentTypes,
+                    Namespace: targetSymbol.ContainingNamespace,
+                    ParentTypes: GetParentTypes(targetType),
                     TemplateType: targetType,
                     TypeConstraints:
                         targetType.TypeParameterList != null
                             ? GetTypeConstraints(targetSymbol) : null,
                     ComponentName: templateAttr.ConstructorArguments[0].Value as string
                         ?? throw new InvalidDataException("Invalid attribute"),
-                    Properties: GetProperties(targetSymbol).ToImmutableArray(),
+                    Properties: GetPublicDataMembers(targetSymbol)
+                        .Where(static member => !member.Symbol.GetAttributes().Any(static attr =>
+                            attr.AttributeClass?.ToDisplayString() == SiaIgnoreAttributeName))
+                        .Select(static member => new PropertyInfo(member.Symbol.Name, member.Type, member.Symbol.GetAttributes()))
+                        .ToImmutableArray(),
                     Immutable: templateAttr.NamedArguments.Any(
                         p => p.Key == "Immutable" && (bool)p.Value.Value! == true)
                 );
@@ -79,14 +66,14 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
                         var templateType = info.TemplateType;
                         var compName = info.ComponentName;
                         var properties = info.Properties;
-                        var immutable = info.Immutable;
+                        var commands = new List<string>();
 
                         GenerateConstructor(source, templateType, compName, properties);
 
                         source.WriteLine();
                         GenerateConstructMethod(source, templateType, compName, properties);
 
-                        if (!immutable) {
+                        if (!info.Immutable) {
                             source.WriteLine();
 
                             GenerateResetCommand(source,
@@ -98,43 +85,24 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
                                 SiaPropertyGenerator.GenerateViewMainDecl(
                                     source, compName, templateType.TypeParameterList);
 
-                                var commands = new List<string>();
-
                                 foreach (var prop in properties) {
                                     source.WriteLine();
                                     SiaPropertyGenerator.GenerateProperty(
                                         source, prop, compName, templateType.TypeParameterList, commands);
                                 }
-
-                                source.WriteLine();
-                                GenerateHandleCommandTypesMethod(source, templateType, compName, commands);
                             }
                         }
+
+                        source.WriteLine();
+                        GenerateHandleCommandTypesMethod(source, templateType, compName, commands);
                     }
                 }
             }
 
             Debug.Assert(source.Indent == 0);
-            context.AddSource(GenerateFileName(info), builder.ToString());
+            var fileName = GenerateFileName(info.Namespace, info.ParentTypes, info.TemplateType, "Template");
+            context.AddSource(fileName, builder.ToString());
         });
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsValidTemplateMember(ISymbol symbol)
-        => symbol is { IsStatic: false, DeclaredAccessibility: Accessibility.Public }
-           && !symbol.GetAttributes().Any(attr =>
-               attr.AttributeClass?.ToDisplayString() == SiaIgnoreAttributeName);
-    private static string GenerateFileName(CodeGenerationInfo info)
-    {
-        var builder = new StringBuilder();
-        AppendHintNamespace(builder, info.Namespace);
-        foreach (var parentType in info.ParentTypes) {
-            builder.Append(parentType.Identifier.ToString());
-            builder.Append('.');
-        }
-        builder.Append(info.ComponentName);
-        builder.Append(".g.cs");
-        return builder.ToString();
     }
 
     private static EnclosingDisposable GenerateInComponentType(

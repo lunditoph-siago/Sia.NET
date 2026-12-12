@@ -1,6 +1,7 @@
-#pragma warning disable CS8500 // This takes the address of, gets the size of, or declares a pointer to a managed type
+#pragma warning disable CS8500
 
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 using static Sia.WorldHostUtils;
@@ -12,15 +13,17 @@ internal interface IWorldBatchHost
     World World { get; }
     bool IsExactArrayHost { get; }
     bool HasMigrationObservers { get; }
+    ReadOnlySpan<Entity> EntityHandles { get; }
 }
 
 internal interface IDeserializingEntityHost
 {
+    bool HasFixedLayout { get; }
     bool TryCreate(Entity reserved, out Entity entity);
 }
 
 public sealed class WorldEntityHost<TEntity, TInnerHost>
-    : IEntityHost<TEntity>, IReactiveEntityHost, IWorldBatchHost, IDeserializingEntityHost, IEntityHost.IMembership
+    : IEntityHost<TEntity>, IReactiveEntityHost, IWorldBatchHost, IDeserializingEntityHost
     where TEntity : struct, IHList
     where TInnerHost : IEntityHost<TEntity>, new()
 {
@@ -39,6 +42,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     private EntityMigrationHandler? _onEntityMovedIn;
     private bool _disposed;
     private Outcome<Exception> _releaseResult;
+    private PendingReleases? _pendingReleases;
 
     public event EntityMigrationHandler? OnEntityMovedOut {
         add => World.UpdateBatchObservers(ref _onEntityMovedOut, value, add: true);
@@ -50,14 +54,28 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     }
     public event Action<IEntityHost>? OnDisposed;
 
-    internal bool HasMigrationObservers
-        => Volatile.Read(ref _onEntityMovedOut) is not null || Volatile.Read(ref _onEntityMovedIn) is not null;
+    internal bool HasMoveOutObservers => Volatile.Read(ref _onEntityMovedOut) is not null;
+    internal bool HasMigrationObservers => HasMoveOutObservers || Volatile.Read(ref _onEntityMovedIn) is not null;
 
-    bool IWorldBatchHost.IsExactArrayHost => typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
-        && InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>);
+    bool IWorldBatchHost.IsExactArrayHost => ManagedHost is not null;
+    bool IDeserializingEntityHost.HasFixedLayout => ManagedHost is not null || NativeHost is not null;
+
+    ReadOnlySpan<Entity> IWorldBatchHost.EntityHandles
+        => ManagedHost is { } managed ? managed.EntityHandles
+            : NativeHost is { } native ? native.EntityHandles : UnsafeGetEntitySpan();
+
+    internal ArrayEntityHost<TEntity>? ManagedHost { get; }
+    internal UnmanagedArrayEntityHost<TEntity>? NativeHost { get; }
+
+    private static THost? ExactHost<THost>(TInnerHost inner) where THost : class, IEntityHost<TEntity>
+        => typeof(TInnerHost) == typeof(THost) && inner.GetType() == typeof(THost)
+            ? Unsafe.As<THost>(inner) : null;
+
+    internal EntityOwner Owner { get; }
+
     bool IWorldBatchHost.HasMigrationObservers => HasMigrationObservers;
 
-    bool IEntityHost.IMembership.Contains(Entity entity) => InnerHost.ContainsEntity(entity);
+    bool IEntityHost.Contains(Entity entity) => InnerHost.Contains(entity);
 
     public World World { get; }
     public TInnerHost InnerHost { get; }
@@ -80,6 +98,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         World = world;
         innerHost.OnInitialize(world);
         InnerHost = innerHost;
+        ManagedHost = ExactHost<ArrayEntityHost<TEntity>>(innerHost);
+        NativeHost = ExactHost<UnmanagedArrayEntityHost<TEntity>>(innerHost);
+        Owner = EntityOwner.Bind(this);
     }
 
     public WorldEntityHost(World world)
@@ -94,17 +115,18 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             throw;
         }
         InnerHost = inner;
+        ManagedHost = ExactHost<ArrayEntityHost<TEntity>>(inner);
+        NativeHost = ExactHost<UnmanagedArrayEntityHost<TEntity>>(inner);
+        Owner = EntityOwner.Bind(this);
     }
 
     public unsafe IEntityHost<UEntity> GetSiblingHost<UEntity>()
         where UEntity : struct, IHList
     {
-        if (typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
-            && InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>)) {
+        if (ManagedHost is not null) {
             return World.AcquireHost<UEntity, ArrayEntityHost<UEntity>>();
         }
-        if (typeof(TInnerHost) == typeof(UnmanagedArrayEntityHost<TEntity>)
-            && InnerHost.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>)) {
+        if (NativeHost is not null) {
             return World.AcquireHost<UEntity, UnmanagedArrayEntityHost<UEntity>>();
         }
         IEntityHost<UEntity>? host = null;
@@ -229,13 +251,18 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
     }
 
+    // Custom lists can execute user code in HandleTypes even with no listeners.
+    private bool HasEntityEvents(EntityState state)
+        => !TEntity.IsStandard || state.EventSink is not null || World.Dispatcher.MayHaveListeners || World.Actor is not null;
+
     private void PublishCreated(Entity entity)
     {
-        entity.GetStateUnchecked().Host = this;
+        var state = entity.GetStateUnchecked();
+        state.Publish(Owner, state.Slot);
         World.Count++;
         OnEntityCreated?.Invoke(entity);
-        if (!entity.IsValid) return;
-        World.Dispatcher.Send(entity, WorldEvents.Add.Instance);
+        if (!entity.IsValid || !HasEntityEvents(state)) return;
+        World.Dispatcher.Send<WorldEvents.Add>(entity);
         if (entity.IsValid) {
             TEntity.HandleTypes(new EntityAddEventSender(entity, World.Dispatcher));
         }
@@ -261,27 +288,38 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         Release(entity, state);
     }
 
+    private sealed class PendingReleases(Action release) : Queue<Entity>
+    {
+        public readonly Action Release = release;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DeferRelease(Entity entity)
-        => World.Dispatcher.RunAfterSend(() => {
-            if (!entity.IsValid) return;
-            var state = entity.GetStateUnchecked();
-            if (!ReferenceEquals(state.Host, this)) {
-                state.Releasing = false;
-                throw new InvalidOperationException("Entity changed its host while release was pending.");
-            }
-            Release(entity, state);
-        });
+    {
+        var pending = _pendingReleases ??= new(ReleasePending);
+        pending.EnsureCapacity(pending.Count + 1);
+        World.Dispatcher.RunAfterSend(pending.Release);
+        pending.Enqueue(entity);
+    }
 
-    /// <summary>Gets a row reference after checking the owner thread and the entity's current host.</summary>
+    private void ReleasePending()
+    {
+        var entity = _pendingReleases!.Dequeue();
+        if (!entity.IsValid) return;
+        var state = entity.GetStateUnchecked();
+        if (!ReferenceEquals(state.Host, this)) {
+            state.Releasing = false;
+            throw new InvalidOperationException("Entity changed its host while release was pending.");
+        }
+        Release(entity, state);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TEntity GetOwnedRef(Entity entity)
     {
         World.EnsureOwnerThread();
         var state = entity.GetState();
-        if (!ReferenceEquals(state.Host, this)) {
-            throw new InvalidOperationException("Owned output changed its host.");
-        }
+        if (!ReferenceEquals(state.Host, this)) ThrowOwnedHostChanged();
         return ref InnerHost.GetRef(state.Slot);
     }
 
@@ -289,11 +327,14 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public void NotifyOwnedSet<T>(Entity entity)
     {
         World.EnsureOwnerThread();
-        if (!ReferenceEquals(entity.Host, this)) {
-            throw new InvalidOperationException("Owned output changed its host.");
-        }
-        World.Dispatcher.Send(entity, WorldEvents.Set<T>.Instance);
+        if (!ReferenceEquals(entity.Host, this)) ThrowOwnedHostChanged();
+        World.Dispatcher.Send<WorldEvents.Set<T>>(entity);
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    private static void ThrowOwnedHostChanged()
+        => throw new InvalidOperationException("Owned output changed its host.");
 
     private void Release(Entity entity, EntityState state)
     {
@@ -303,19 +344,19 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         Exception? failure = null;
         try {
             var dispatcher = World.Dispatcher;
-            try {
-                TEntity.HandleTypes(new ReleaseEventSender(this, entity));
-            }
-            catch (Exception error) {
-                RecordReleaseError(error);
-            }
-            try {
-                if (entity.GetStateUnchecked().EventSink is not null || !dispatcher.HasNoListeners<WorldEvents.Remove>()) {
-                    dispatcher.Send(entity, WorldEvents.Remove.Instance, owned: true);
+            if (HasEntityEvents(state)) {
+                try {
+                    TEntity.HandleTypes(new ReleaseEventSender(this, entity));
                 }
-            }
-            catch (Exception error) {
-                RecordReleaseError(error);
+                catch (Exception error) {
+                    RecordReleaseError(error);
+                }
+                try {
+                    dispatcher.Send<WorldEvents.Remove>(entity);
+                }
+                catch (Exception error) {
+                    RecordReleaseError(error);
+                }
             }
             try {
                 dispatcher.DetachEntityListeners(entity);
@@ -357,8 +398,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             throw;
         }
         finally {
-            _releaseResult = default;
-            if (!previousResult.IsSuccess) _releaseResult = previousResult;
+            _releaseResult = previousResult;
             if (entity.References(state)) state.Releasing = false;
             World.EndHostCallback(failure);
         }
@@ -372,16 +412,8 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Handle<T>()
         {
-            var dispatcher = host.World.Dispatcher;
-            if (entity.GetStateUnchecked().EventSink is null && dispatcher.HasNoListeners<WorldEvents.Remove<T>>()) return;
-            Send<T>(dispatcher);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void Send<T>(WorldDispatcher dispatcher)
-        {
             try {
-                dispatcher.Send(entity, WorldEvents.Remove<T>.Instance, owned: true);
+                host.World.Dispatcher.Send<WorldEvents.Remove<T>>(entity);
             }
             catch (Exception error) {
                 host.RecordReleaseError(error);
@@ -394,22 +426,22 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     {
         World.EnsureOwnerThread();
         var state = GetEntityState(entity);
-        if (state.IsTransitioning) {
-            throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
-        }
-        if (typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
-            && InnerHost is ArrayEntityHost<TEntity> managed && managed.GetType() == typeof(ArrayEntityHost<TEntity>))
+        state.EnsureCanMigrate();
+        if (ManagedHost is { } managed) {
             managed.AddDefault(entity, state, initial);
-        else if (typeof(TInnerHost) == typeof(UnmanagedArrayEntityHost<TEntity>)
-            && InnerHost is UnmanagedArrayEntityHost<TEntity> unmanaged && unmanaged.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>))
+        }
+        else if (NativeHost is { } unmanaged) {
             unmanaged.AddDefault(entity, state, initial);
-        else InnerHost.Add(entity, initial);
+        }
+        else {
+            InnerHost.Add(entity, initial);
+        }
         World.Dispatcher.SendAddAndSet<TComponent>(entity);
     }
 
     public bool TryAddAll<TComponent>(ReadOnlySpan<Entity> entities, in TComponent initial)
     {
-        if (((IWorldBatchHost)this).IsExactArrayHost) return EntityBatch.TryAdd(this, entities, initial);
+        if (ManagedHost is not null) return new EntityBatch(this, entities).TryAdd(initial);
         if (entities.Length == 1 && InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> small
             && InnerHost.GetType() == typeof(TInnerHost) && small.UsesDefaultBatchAdd<TInnerHost>()) return false;
         if (!World.Dispatcher.HasNoTypedListeners<WorldEvents.Add<TComponent>>()
@@ -417,18 +449,18 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             || !CanTryBatch(entities)) return false;
         if (InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> buffer
             && buffer.TryAutoBatchAdd(this, entities, initial)) return true;
-        return ((IEntityHost)InnerHost).TryAddAll(entities, initial);
+        return InnerHost.TryAddAll(entities, initial);
     }
 
     public bool TryRemoveAll<TComponent>(ReadOnlySpan<Entity> entities)
     {
-        if (((IWorldBatchHost)this).IsExactArrayHost) return EntityBatch.TryRemove<TComponent>(this, entities);
+        if (ManagedHost is not null) return new EntityBatch(this, entities).TryRemove<TComponent>();
         if (entities.Length == 1 && InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> small
             && InnerHost.GetType() == typeof(TInnerHost) && small.UsesDefaultBatchRemove<TInnerHost>()) return false;
         if (!World.Dispatcher.HasNoTypedListeners<WorldEvents.Remove<TComponent>>() || !CanTryBatch(entities)) return false;
         if (InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> buffer
             && buffer.TryAutoBatchRemove<TComponent, TInnerHost>(this, entities)) return true;
-        return ((IEntityHost)InnerHost).TryRemoveAll<TComponent>(entities);
+        return InnerHost.TryRemoveAll<TComponent>(entities);
     }
 
     private bool CanTryBatch(ReadOnlySpan<Entity> entities)
@@ -438,9 +470,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         if (!World.Dispatcher.HasNoUntypedListeners) return false;
         if (IsClosed || !World.HasNoBatchObservers()) return false;
         foreach (var entity in entities) {
+            if (!ReferenceEquals(entity.Host, this)) return false;
             var state = entity.GetStateUnchecked();
-            if (state is null || !entity.References(state) || !ReferenceEquals(state.Host, this)
-                || state.IsTransitioning || state.EventSink is not null) return false;
+            if (state.IsTransitioning || state.EventSink is not null) return false;
         }
         return true;
     }
@@ -450,9 +482,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         where TList : struct, IHList
     {
         World.EnsureOwnerThread();
-        if (GetEntityState(entity).IsTransitioning) {
-            throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
-        }
+        GetEntityState(entity).EnsureCanMigrate();
         InnerHost.AddMany(entity, list);
         TList.HandleTypes(new EntityAddEventSender(entity, World.Dispatcher));
     }
@@ -462,11 +492,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     {
         World.EnsureOwnerThread();
         var state = GetEntityState(entity);
-        if (state.IsTransitioning && !Descriptor.Contains<TComponent>()) {
-            throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
-        }
+        if (state.IsTransitioning && !Descriptor.Contains<TComponent>()) ThrowCannotMigrate();
         InnerHost.Set(entity, value);
-        World.Dispatcher.Send(entity, WorldEvents.Set<TComponent>.Instance);
+        World.Dispatcher.Send<WorldEvents.Set<TComponent>>(entity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -474,18 +502,18 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     {
         World.EnsureOwnerThread();
         var state = GetEntityState(entity);
-        if (state.IsTransitioning && Descriptor.Contains<TComponent>()) {
-            throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
+        if (state.IsTransitioning && Descriptor.Contains<TComponent>()) ThrowCannotMigrate();
+        if (ManagedHost is null && NativeHost is null) {
+            InnerHost.Remove<TComponent>(entity, out success);
         }
-        if (typeof(TInnerHost) == typeof(ArrayEntityHost<TEntity>)
-            && InnerHost is ArrayEntityHost<TEntity> managed && managed.GetType() == typeof(ArrayEntityHost<TEntity>))
-            managed.RemoveDefault<TComponent>(entity, state, out success);
-        else if (typeof(TInnerHost) == typeof(UnmanagedArrayEntityHost<TEntity>)
-            && InnerHost is UnmanagedArrayEntityHost<TEntity> unmanaged && unmanaged.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>))
-            unmanaged.RemoveDefault<TComponent>(entity, state, out success);
-        else InnerHost.Remove<TComponent>(entity, out success);
+        else {
+            success = EntityIndexer<TEntity, TComponent>.Offset != -1;
+            if (!success) return;
+            if (ManagedHost is { } managed) managed.RemoveAt<TComponent>(entity, state.Slot);
+            else NativeHost!.RemoveAt<TComponent>(entity, state.Slot);
+        }
         if (success) {
-            World.Dispatcher.Send(entity, WorldEvents.Remove<TComponent>.Instance);
+            World.Dispatcher.Send<WorldEvents.Remove<TComponent>>(entity);
         }
     }
 
@@ -497,15 +525,18 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         var state = GetEntityState(entity);
         if (state.IsTransitioning) {
             foreach (var component in EntityDescriptor<TList>.Components) {
-                if (Descriptor.Offsets.ContainsKey(component.Type)) {
-                    throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
-                }
+                if (Descriptor.Offsets.ContainsKey(component.Type)) ThrowCannotMigrate();
             }
             return;
         }
         InnerHost.RemoveMany<TList>(entity);
         TList.HandleTypes(new ExEntityRemoveEventSender(entity, Descriptor, World.Dispatcher));
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    private static void ThrowCannotMigrate()
+        => throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
 
     public void MoveIn(Entity entity, in TEntity data, IEntityHost source)
         => MoveInCore(entity, data, source);
@@ -514,31 +545,23 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     {
         World.EnsureOwnerThread();
         var state = entity.GetCurrentState();
-        if (state.IsTransitioning) {
-            throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
-        }
-        var previous = state.BeginMove();
+        state.EnsureCanMigrate();
         World.BeginHostOperation();
         Exception? operationFailure = null;
         try {
+            using var move = state.BeginMove(entity);
             ObjectDisposedException.ThrowIf(IsClosed, this);
             if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
                 throw new InvalidOperationException("Migration source does not own the entity or belongs to another world.");
             }
-            state.EnsureMovePending(entity);
+            move.EnsurePending();
             InnerHost.MoveIn(entity, data, source);
-            var owner = entity.Host;
-            var adopted = state.Move != EntityState.MoveStatus.MovedOut
-                && (ReferenceEquals(owner, InnerHost) || ReferenceEquals(owner, this));
-            if (!adopted && !CanCompleteMoveIn(entity, state, source)) {
-                throw new InvalidOperationException("The entity changed during migration.");
-            }
+            move.EnsureAdopted(source, this);
             ObjectDisposedException.ThrowIf(IsDisposed || World.IsClosingHost(this), this);
-            state.Host = this;
-            if (source is IReactiveEntityHost reactive) NotifyMigration(entity, state, reactive, incoming: true);
+            state.Publish(Owner, state.Slot);
+            if (source is IReactiveEntityHost reactive) NotifyMovedIn(entity, state, reactive);
         }
         catch (Exception error) {
-            state.EndMove(entity, previous);
             operationFailure = error;
             throw;
         }
@@ -547,39 +570,37 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
     }
 
-    private bool CanCompleteMoveIn(Entity entity, EntityState state, IEntityHost source)
-    {
-        var owner = entity.Host;
-        if (owner == null) return false;
-        if (state.Move == EntityState.MoveStatus.Pending && ReferenceEquals(owner, source)) return true;
-        var previous = state.BeginMove();
-        try {
-            return InnerHost.ContainsEntity(entity) && state.Move == EntityState.MoveStatus.Pending;
-        }
-        finally {
-            state.EndMove(entity, previous);
-        }
-    }
-
     public void MoveOut(Entity entity, IEntityHost destination)
     {
         World.EnsureOwnerThread();
         var state = GetEntityState(entity);
-        if (state.IsTransitioning) {
-            throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
-        }
+        state.EnsureCanMigrate();
         state.ValidateDestination(entity, destination, World);
-        if (destination is IReactiveEntityHost reactive && NotifyMigration(entity, state, reactive, incoming: false)) {
+        if (destination is IReactiveEntityHost reactive && NotifyMovedOut(entity, state, reactive)) {
             state.ValidateDestination(entity, destination, World);
         }
         InnerHost.MoveOut(entity, destination);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool NotifyMigration(Entity entity, EntityState state, IReactiveEntityHost other, bool incoming)
+    internal bool NotifyMovedOut(Entity entity, EntityState state, IReactiveEntityHost destination)
     {
-        var observer = incoming ? Volatile.Read(ref _onEntityMovedIn) : Volatile.Read(ref _onEntityMovedOut);
-        if (observer is null) return false;
+        if (Volatile.Read(ref _onEntityMovedOut) is not { } observer) return false;
+        NotifyMigration(entity, state, destination, observer);
+        if (!entity.References(state) || !ReferenceEquals(state.Host, this)) {
+            throw new InvalidOperationException("Entity changed its host during its migration callback.");
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void NotifyMovedIn(Entity entity, EntityState state, IReactiveEntityHost source)
+    {
+        if (Volatile.Read(ref _onEntityMovedIn) is { } observer) NotifyMigration(entity, state, source, observer);
+    }
+
+    private void NotifyMigration(Entity entity, EntityState state, IReactiveEntityHost other, EntityMigrationHandler observer)
+    {
         state.NotifyingMigration = true;
         World.BeginHostCallback();
         Exception? failure = null;
@@ -594,10 +615,6 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             if (entity.References(state)) state.NotifyingMigration = false;
             World.EndHostCallback(failure);
         }
-        if (!incoming && (!entity.References(state) || !ReferenceEquals(state.Host, this))) {
-            throw new InvalidOperationException("Entity changed its host during its migration callback.");
-        }
-        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

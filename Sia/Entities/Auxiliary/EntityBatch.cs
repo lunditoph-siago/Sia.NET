@@ -1,76 +1,57 @@
-using System.Buffers;
-using System.Runtime.CompilerServices;
-
 namespace Sia;
 
-internal static class EntityBatch
+internal readonly ref struct EntityBatch(IEntityHost host, int count)
 {
-    private ref struct AddBatch<TComponent>(IEntityHost host, ReadOnlySpan<Entity> entities, TComponent initial)
-        : IGenericStructTypeHandler<IHList>
-    {
-        private readonly ReadOnlySpan<Entity> _entities = entities;
-        public bool Applied;
+    private readonly ReadOnlySpan<Entity> _snapshot;
 
-        public void Handle<TEntity>() where TEntity : struct, IHList
-        {
-            if (host is not WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source
-                || source.InnerHost.GetType() != typeof(ArrayEntityHost<TEntity>)
-                || !CanStartBatch(source, _entities)) return;
-            source.World.EnsureOwnerThread();
-            if (EntityIndexer<TEntity, TComponent>.Offset != -1) return;
-            if (!source.World.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)) return;
-            var dispatcher = source.World.Dispatcher;
-            if (source.HasMigrationObservers || target.HasMigrationObservers
-                || !dispatcher.HasNoUntypedListeners
-                || !dispatcher.HasNoTypedListeners<WorldEvents.Add<TComponent>>()
-                || !dispatcher.HasNoTypedListeners<WorldEvents.Set<TComponent>>()) return;
-            if (!CanBatch(source, _entities)) return;
-            if (RuntimeFeature.IsDynamicCodeSupported
-                && source.InnerHost.TryBulkAddUniform(source, _entities, initial)) {
-                Applied = true;
-                return;
-            }
-            var values = ArrayPool<TComponent>.Shared.Rent(_entities.Length);
-            try {
-                var span = values.AsSpan(0, _entities.Length);
-                span.Fill(initial);
-                Applied = source.InnerHost.TryBulkAddAll(source, target, span);
-            }
-            finally {
-                ArrayPool<TComponent>.Shared.Return(values,
-                    clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TComponent>());
-            }
-        }
-    }
+    public EntityBatch(IEntityHost host, ReadOnlySpan<Entity> snapshot) : this(host, snapshot.Length)
+        => _snapshot = snapshot;
 
-    private ref struct RemoveBatch<TComponent>(IEntityHost host, ReadOnlySpan<Entity> entities)
-        : IGenericStructTypeHandler<IHList>
-    {
-        private readonly ReadOnlySpan<Entity> _entities = entities;
-        public bool Applied;
-
-        public void Handle<TEntity>() where TEntity : struct, IHList
-        {
-            if (host is not WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source
-                || source.InnerHost.GetType() != typeof(ArrayEntityHost<TEntity>)
-                || !CanBatch(source, _entities)
-                || !typeof(TEntity).IsGenericType
-                || typeof(TEntity).GetGenericTypeDefinition() != typeof(HList<,>)
-                || source.Descriptor.Components[0].Type != typeof(TComponent)) return;
-            source.World.EnsureOwnerThread();
-            var handler = new RemoveHead<TComponent, TEntity>(source);
-            default(TEntity).Remove(TypeProxy<TComponent>._, handler);
-            Applied = handler.Applied;
-        }
-    }
-
-    private sealed class RemoveHead<TComponent, TEntity>(WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source)
-        : IGenericStructHandler<IHList>
+    private WorldEntityHost<TEntity, ArrayEntityHost<TEntity>>? GetSource<TEntity>()
         where TEntity : struct, IHList
     {
-        public bool Applied { get; private set; }
+        if (host is not WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> { ManagedHost: { } storage } source
+            || count == 0 || count != storage.Count) return null;
+        var handles = storage.EntityHandles;
+        if (handles.Length != count || !ReferenceEquals(handles[0].Host, source)
+            || (!_snapshot.IsEmpty && !_snapshot.SequenceEqual(handles))) return null;
+        source.World.EnsureOwnerThread();
+        return source;
+    }
 
-        public void Handle<TTail>(in TTail tail) where TTail : struct, IHList
+    private ref struct AddBatch<TComponent>(EntityBatch rows, TComponent initial) : IGenericStructTypeHandler<IHList>
+    {
+        private readonly EntityBatch _rows = rows;
+        public bool Applied;
+
+        public void Handle<TEntity>() where TEntity : struct, IHList
+        {
+            if (_rows.GetSource<TEntity>() is not { } source
+                || !source.World.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)) return;
+            Applied = source.InnerHost.TryBulkAddAll(source, target, new BatchRows<TEntity>.AddHead<TComponent>(initial));
+        }
+    }
+
+    private ref struct RemoveBatch<TComponent>(EntityBatch rows) : IGenericStructTypeHandler<IHList>
+    {
+        private readonly EntityBatch _rows = rows;
+        public bool Applied;
+
+        public void Handle<TEntity>() where TEntity : struct, IHList
+        {
+            if (_rows.GetSource<TEntity>() is not { } source) return;
+            var remove = new RemoveHead<TComponent, TEntity>(source);
+            TEntity.HandleTailType(TypeProxy<TComponent>._, ref remove);
+            Applied = remove.Applied;
+        }
+    }
+
+    private struct RemoveHead<TComponent, TEntity>(WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source)
+        : IGenericStructTypeHandler<IHList> where TEntity : struct, IHList
+    {
+        public bool Applied;
+
+        public void Handle<TTail>() where TTail : struct, IHList
         {
             if (source.World.TryGetHost<TTail, ArrayEntityHost<TTail>>(out var target)) {
                 Applied = source.InnerHost.TryBulkRemoveHeadAll<TComponent, TTail>(source, target);
@@ -78,36 +59,23 @@ internal static class EntityBatch
         }
     }
 
-    internal static bool TryAdd<TComponent>(IEntityHost host, ReadOnlySpan<Entity> entities, TComponent value)
+    public bool TryAdd<TComponent>(TComponent value)
     {
-        if (!MayBatch(host)) return false;
-        var batch = new AddBatch<TComponent>(host, entities, value);
+        var batch = new AddBatch<TComponent>(this, value);
         host.Descriptor.HandleType(ref batch);
         return batch.Applied;
     }
 
-    internal static bool TryRemove<TComponent>(IEntityHost host, ReadOnlySpan<Entity> entities)
+    public bool TryRemove<TComponent>()
     {
-        if (!MayBatch(host)) return false;
-        var batch = new RemoveBatch<TComponent>(host, entities);
+        var batch = new RemoveBatch<TComponent>(this);
         host.Descriptor.HandleType(ref batch);
         return batch.Applied;
     }
 
-    private static bool MayBatch(IEntityHost host)
+    public static void CopyTo(IEntityHost host, scoped Span<Entity> destination)
     {
-        if (host is IWorldBatchHost { IsExactArrayHost: true }) return true;
-        var type = host.GetType();
-        if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(WorldEntityHost<,>)) return false;
-        var inner = type.GenericTypeArguments[1];
-        return inner.IsGenericType && inner.GetGenericTypeDefinition() == typeof(ArrayEntityHost<>);
+        var handles = host is IWorldBatchHost batch ? batch.EntityHandles : host.UnsafeGetEntitySpan();
+        handles[..destination.Length].CopyTo(destination);
     }
-
-    private static bool CanStartBatch(IEntityHost host, ReadOnlySpan<Entity> entities)
-        => entities.Length != 0 && entities.Length == host.Count
-            && entities[0].IsValid && ReferenceEquals(entities[0].Host, host);
-
-    private static bool CanBatch(IEntityHost host, ReadOnlySpan<Entity> entities)
-        => entities.Length != 0 && entities.SequenceEqual(host.UnsafeGetEntitySpan())
-            && entities[0].IsValid && ReferenceEquals(entities[0].Host, host);
 }

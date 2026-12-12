@@ -48,7 +48,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         => listeners ?? new() { Targeted = true };
 
     private ListenerList? FindEventListeners(int typeIndex)
-        => typeIndex < _eventListeners.Count ? _eventListeners.GetRef(typeIndex) : null;
+        => typeIndex < _eventListeners.Count ? _eventListeners.GetOwnedRef(typeIndex) : null;
 
     public void Listen(IEventListener<TTarget> listener)
     {
@@ -62,7 +62,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         if (typeIndex >= _eventListeners.Count) {
             _eventListeners.Count = typeIndex + 1;
         }
-        var listeners = _eventListeners.GetRef(typeIndex) ??= [];
+        var listeners = _eventListeners.GetOwnedRef(typeIndex) ??= [];
         listeners.Add(listener);
     }
 
@@ -173,6 +173,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     }
 
     internal bool HasNoUntypedListeners => _globalListeners.Count == 0 && _targetListeners.Count == 0;
+    internal bool MayHaveListeners => _eventListeners.Count != 0 || !HasNoUntypedListeners;
 
     internal bool HasNoTypedListeners<UEvent>() where UEvent : TEvent
         => !EventTypeIndexState<UEvent>.TryGetIndex(out var typeIndex)
@@ -242,7 +243,9 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
 
     public virtual void Send<UEvent>(TTarget target, in UEvent e)
         where UEvent : TEvent
-        => SendToListeners(target, e, null);
+    {
+        if (MayHaveListeners) SendToListeners(target, e, null);
+    }
 
     protected void SendToListeners<UEvent>(TTarget target, in UEvent e, IEventSink<TTarget, UEvent>? owner)
         where UEvent : TEvent

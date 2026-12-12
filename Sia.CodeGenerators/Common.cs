@@ -41,11 +41,11 @@ internal static class Common
                 ? (T)value.Value! : defaultValue;
     }
 
-    public static readonly AssemblyName AssemblyName = typeof(Common).Assembly.GetName();
+    private static readonly AssemblyName s_assemblyName = typeof(Common).Assembly.GetName();
     public static readonly string GeneratedCodeAttribute =
-        $@"global::System.CodeDom.Compiler.GeneratedCodeAttribute(""{AssemblyName.Name}"", ""{AssemblyName.Version}"")";
+        $@"global::System.CodeDom.Compiler.GeneratedCodeAttribute(""{s_assemblyName.Name}"", ""{s_assemblyName.Version}"")";
 
-    public static readonly SymbolDisplayFormat QualifiedTypeNameWithTypeConstraints = new(
+    private static readonly SymbolDisplayFormat s_qualifiedTypeNameWithTypeConstraints = new(
             globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Included,
             typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
             genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters
@@ -60,22 +60,15 @@ internal static class Common
         return displayName;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool FindParentNode<TNode>(
-        SyntaxNode node, out TNode? result)
-        where TNode : SyntaxNode
+    public static IEnumerable<(ISymbol Symbol, ITypeSymbol Type)> GetPublicDataMembers(INamedTypeSymbol symbol)
     {
-        var currNode = node;
-        while (currNode != null) {
-            var parent = currNode.Parent;
-            if (parent is TNode casted) {
-                result = casted;
-                return true;
+        for (var type = symbol; type != null; type = type.BaseType) {
+            foreach (var member in type.GetMembers()) {
+                if (member.IsStatic || member.DeclaredAccessibility != Accessibility.Public) continue;
+                if (member is IFieldSymbol field) yield return (field, field.Type);
+                else if (member is IPropertySymbol property) yield return (property, property.Type);
             }
-            currNode = parent;
         }
-        result = default;
-        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -91,6 +84,7 @@ internal static class Common
             parent = parent.Parent;
         }
 
+        builder.Reverse();
         return builder.ToImmutable();
     }
 
@@ -142,12 +136,22 @@ internal static class Common
         }
     }
 
-    public static void AppendHintNamespace(StringBuilder builder, INamespaceSymbol ns)
+    public static string GenerateFileName(
+        INamespaceSymbol ns, ImmutableArray<TypeDeclarationSyntax> parents,
+        TypeDeclarationSyntax declaration, string suffix)
     {
+        var builder = new StringBuilder();
         if (!ns.IsGlobalNamespace) {
-            builder.Append(ns.ToDisplayString());
+            builder.Append(ns.ToDisplayString()).Append('.');
+        }
+        foreach (var type in parents.Append(declaration)) {
+            builder.Append(type.Identifier.ValueText);
+            if (type.TypeParameterList is { } parameters) {
+                builder.Append('.').Append(parameters.Parameters.Count);
+            }
             builder.Append('.');
         }
+        return builder.Append(suffix).Append(".g.cs").ToString();
     }
 
     public static IDisposable GenerateInNamespace(IndentedTextWriter source, INamespaceSymbol ns)
@@ -239,7 +243,7 @@ internal static class Common
     public static string? GetTypeConstraints(INamedTypeSymbol targetSymbol)
     {
         var fullTemplateTypeString =
-            targetSymbol.ToDisplayString(QualifiedTypeNameWithTypeConstraints);
+            targetSymbol.ToDisplayString(s_qualifiedTypeNameWithTypeConstraints);
         var endIndex = fullTemplateTypeString.IndexOf('>');
         if (endIndex == -1) {
             return null;

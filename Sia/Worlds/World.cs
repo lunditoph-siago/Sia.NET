@@ -41,8 +41,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             }
 
             if (disposing) {
-                if (HostCallbackDepth != 0 || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-                    || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0
+                if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
                     || _clearingAddons || _addonOperations.Count != 0) {
                     throw new InvalidOperationException("Cannot dispose the world during host or addon lifecycle operations.");
                 }
@@ -96,6 +95,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         where TCommand : ICommand
     {
         EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
         command.Execute(this, target);
         if (!IsDisposed) Dispatcher.Send(target, command);
@@ -107,6 +107,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         where TCommand : ICommand<TComponent>
     {
         EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
         command.Execute(this, target, ref component);
         if (!IsDisposed) Dispatcher.Send(target, command);
@@ -136,24 +137,18 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     public WorldActor? Actor => Volatile.Read(ref _actor);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Post(IWorldMessage message)
-        => (Actor ?? throw new InvalidOperationException(
-                "The world is not bound to an actor."))
-            .Post(message);
+    private WorldActor BoundActor => Actor ?? throw new InvalidOperationException("The world is not bound to an actor.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Post(in CommandRequest request)
-        => (Actor ?? throw new InvalidOperationException(
-                "The world is not bound to an actor."))
-            .Post(request);
+    public void Post(IWorldMessage message) => BoundActor.Post(message);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Post(in CommandRequest request) => BoundActor.Post(request);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Post<TEvent>(Entity target, in TEvent e)
         where TEvent : IEvent
-        => (Actor ?? throw new InvalidOperationException(
-                "The world is not bound to an actor."))
-            .Post(target, e);
+        => BoundActor.Post(target, e);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void EnsureOwnerThread()

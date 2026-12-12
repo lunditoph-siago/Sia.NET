@@ -5,9 +5,6 @@ namespace Sia;
 
 public static partial class EntityHostExtensions
 {
-    internal static bool ContainsEntity(this IEntityHost host, Entity entity)
-        => host is IEntityHost.IMembership membership ? membership.Contains(entity) : host.Contains(entity);
-
     public ref struct Enumerator(IEntityHost host)
     {
         public readonly Entity Current {
@@ -37,5 +34,5 @@ public static partial class EntityHostExtensions
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Span<byte> GetBytes(this IEntityHost host, int slot)
-        => MemoryMarshal.CreateSpan(ref host.GetByteRef(slot), host.Descriptor.MemorySize);
+        => MemoryMarshal.CreateSpan(length: host.Descriptor.MemorySize, reference: ref host.GetByteRef(slot));
 }
