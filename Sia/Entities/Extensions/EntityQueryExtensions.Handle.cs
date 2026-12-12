@@ -29,10 +29,7 @@ public static partial class EntityQueryExtensions
             }
 
             var take = Math.Min(remaining, count - from);
-            HostVersionGuard version = default;
-            version.Capture(host);
-            handler(host, data, from, from + take);
-            version.Check(host);
+            EntityHostExtensions.HandleRange(host, data, handler, (from, from + take));
 
             remaining -= take;
             if (remaining == 0) return;
@@ -51,9 +48,7 @@ public static partial class EntityQueryExtensions
         }
         runner.Run(count, new HandleData(query, handler),
             static (in HandleData data, (int, int) range) =>
-                HandleRange(data.Query, data.Handler,
-                    static (IEntityHost host, in EntityHostRangeHandler handler, int from, int to) =>
-                        handler(host, from, to), range),
+                HandleRange(data.Query, data.Handler, InvokeRangeHandler, range),
             barrier);
     }
 
@@ -63,7 +58,7 @@ public static partial class EntityQueryExtensions
         TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
     {
-        var count = runner is RecordingRange partition ? partition.Count : query.Count;
+        var count = query.Count;
         if (count == 0) {
             return;
         }
@@ -92,20 +87,14 @@ public static partial class EntityQueryExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void HandleOnParallel(
         this IEntityQuery query, EntityHostRangeHandler handler)
-    {
-        var barrier = RunnerBarrier.Get();
-        query.Handle(handler, ParallelRunner.Default, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((query, handler), static (args, barrier) =>
+            args.query.Handle(args.handler, ParallelRunner.Default, barrier));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void HandleOnParallel<TData>(
         this IEntityQuery query, in TData data, EntityHostRangeHandler<TData> handler)
-    {
-        var barrier = RunnerBarrier.Get();
-        query.Handle(data, handler, ParallelRunner.Default, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((query, data, handler), static (args, barrier) =>
+            args.query.Handle(args.data, args.handler, ParallelRunner.Default, barrier));
 
     #endregion // ParallelRunner
 }

@@ -4,9 +4,9 @@ namespace Sia;
 
 public sealed class RunnerBarrier
 {
-    private sealed class PoolPolicy(bool isRecording = false) : IPooledObjectPolicy<RunnerBarrier>
+    private sealed class PoolPolicy(bool isOwned = false) : IPooledObjectPolicy<RunnerBarrier>
     {
-        public RunnerBarrier Create() => new(isRecording);
+        public RunnerBarrier Create() => new(isOwned);
         public bool Return(RunnerBarrier barrier)
         {
             var parCount = barrier.ParticipantCount;
@@ -80,7 +80,7 @@ public sealed class RunnerBarrier
                     lock (this) {
                         count = _count;
                         if (index != count) continue;
-                        if (result.PrimaryError is { } primary && barrier.IsRecording) {
+                        if (result.PrimaryError is { } primary && barrier.IsOwned) {
                             barrier.RecordFailure(primary);
                             foreach (var error in result.SecondaryErrors) barrier.RecordFailure(error);
                             result = default;
@@ -125,23 +125,42 @@ public sealed class RunnerBarrier
     private static readonly DefaultObjectPool<RunnerBarrier> s_barrierPool
         = new(new PoolPolicy());
 
-    private static readonly DefaultObjectPool<RunnerBarrier> s_recordingBarrierPool
-        = new(new PoolPolicy(isRecording: true));
+    private static readonly DefaultObjectPool<RunnerBarrier> s_ownedBarrierPool
+        = new(new PoolPolicy(isOwned: true));
 
     public static RunnerBarrier Get() => s_barrierPool.Get();
 
-    internal static RunnerBarrier GetForRecording()
+    internal bool IsOwned { get; }
+
+    internal RunnerBarrier(bool isOwned = false) => IsOwned = isOwned;
+
+    internal static void Run<TData>(in TData data, Action<TData, RunnerBarrier> submit)
     {
-        var barrier = s_recordingBarrierPool.Get();
-#if !BROWSER
-        barrier.Raw.AddParticipant();
-#endif
-        return barrier;
+        var barrier = s_ownedBarrierPool.Get();
+        var result = Outcome<Exception>.Success;
+        try {
+            submit(data, barrier);
+        }
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
+        }
+
+        // Join after submission so a handler can itself wait for a group of jobs.
+        try {
+            barrier.WaitForParticipants();
+        }
+        catch (ThreadInterruptedException error) {
+            barrier.DrainAfterInterruption();
+            result = result.Combine(Outcome<Exception>.Failure(error));
+        }
+
+        try {
+            barrier.InvokeCallbacksAndThrow(result);
+        }
+        finally {
+            s_ownedBarrierPool.Return(barrier);
+        }
     }
-
-    internal bool IsRecording { get; }
-
-    internal RunnerBarrier(bool isRecording = false) => IsRecording = isRecording;
 
     public void AddCallback(Action<object?> callback, object? userData = null)
         => AddCallback(callback, userData, participantCount: 0);
@@ -192,35 +211,44 @@ public sealed class RunnerBarrier
 
     public void Wait()
     {
+        WaitForParticipants();
+        InvokeCallbacksAndThrow();
+    }
+
+    private void WaitForParticipants()
+    {
 #if BROWSER
         var spinner = new SpinWait();
- 
         while (Volatile.Read(ref _remaining) > 0) {
             spinner.SpinOnce();
         }
 #else
         AddParticipants(1);
-        Raw.SignalAndWait();
-        if (IsRecording) {
-            // A waiter joining during cleanup must not wait for us to signal a second time.
-            RemoveParticipants(1);
+        try {
+            Raw.SignalAndWait();
+        }
+        finally {
+            // A nested waiter must not leave the owner waiting for another signal.
+            if (IsOwned) RemoveParticipants(1);
         }
 #endif
-        InvokeCallbacksAndThrow();
     }
 
-    private void InvokeCallbacksAndThrow()
+    private void InvokeCallbacksAndThrow(Outcome<Exception> pending = default)
     {
-        var result = _callbacks?.Invoke(this) ?? default;
+        var callbacks = _callbacks?.Invoke(this) ?? default;
         if (Exception is { } error) {
-            result = Outcome<Exception>.Failure(error).Combine(result);
+            pending = pending.Combine(Outcome<Exception>.Failure(error));
+            if (_secondaryFailures is { } failures) {
+                List<Exception> errors = [pending.PrimaryError!, .. pending.SecondaryErrors, .. failures];
+                if (callbacks.PrimaryError is { } cleanupError) {
+                    errors.Add(cleanupError);
+                    errors.AddRange(callbacks.SecondaryErrors.AsSpan());
+                }
+                throw new AggregateException(errors);
+            }
         }
-        var secondaryFailures = _secondaryFailures?.ToArray();
-        if (secondaryFailures != null) {
-            throw new AggregateException(
-                [result.PrimaryError!, .. secondaryFailures, .. result.SecondaryErrors]);
-        }
-        result.ThrowIfFailed();
+        pending.Combine(callbacks).ThrowIfFailed();
     }
 
     internal void RequestCallbackCompletion()
@@ -245,44 +273,20 @@ public sealed class RunnerBarrier
             Wait();
         }
         finally {
-            if (!IsRecording) {
+            if (!IsOwned) {
                 s_barrierPool.Return(this);
             }
         }
     }
 
-    internal void WaitAndReturnRecording()
+    private void DrainAfterInterruption()
     {
-#if BROWSER
-        const int callerParticipants = 0;
-#else
-        const int callerParticipants = 1;
-#endif
         var spinner = new SpinWait();
-        try {
-#if BROWSER
-            while (ParticipantCount > callerParticipants) {
+        while (ParticipantCount != 0) {
+            try {
                 spinner.SpinOnce();
             }
-#else
-            Raw.SignalAndWait();
-#endif
-        }
-        catch (ThreadInterruptedException error) {
-            while (ParticipantCount > callerParticipants) {
-                try {
-                    spinner.SpinOnce();
-                }
-                catch (ThreadInterruptedException) { }
-            }
-            Outcome<Exception>.Failure(error).Attempt(InvokeCallbacksAndThrow).ThrowFailure();
-        }
-
-        try {
-            InvokeCallbacksAndThrow();
-        }
-        finally {
-            s_recordingBarrierPool.Return(this);
+            catch (ThreadInterruptedException) { }
         }
     }
 }

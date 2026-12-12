@@ -23,8 +23,7 @@ internal partial class SiaBundleGenerator : IIncrementalGenerator
         INamespaceSymbol Namespace,
         TypeDeclarationSyntax BundleType,
         ImmutableArray<TypeDeclarationSyntax> ParentTypes,
-        ImmutableArray<ComponentInfo> Components,
-        INamedTypeSymbol NamedTypeSymbol);
+        ImmutableArray<ComponentInfo> Components);
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -61,8 +60,7 @@ internal partial class SiaBundleGenerator : IIncrementalGenerator
                     Namespace: syntax.TargetSymbol.ContainingNamespace,
                     BundleType: targetType,
                     ParentTypes: parentTypes,
-                    Components: GetComponents(targetSymbol).ToImmutableArray(),
-                    NamedTypeSymbol: targetSymbol);
+                    Components: GetComponents(targetSymbol).ToImmutableArray());
             });
 
         context.RegisterSourceOutput(codeGenInfos, static (context, info) => {
@@ -82,27 +80,14 @@ internal partial class SiaBundleGenerator : IIncrementalGenerator
                 }
             }
 
-            context.AddSource(GenerateFileName(info), builder.ToString());
+            var fileName = GenerateFileName(info.Namespace, info.ParentTypes, info.BundleType, "Bundle");
+            context.AddSource(fileName, builder.ToString());
         });
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsValidBundleElement(ISymbol symbol)
         => !symbol.IsStatic && symbol.DeclaredAccessibility == Accessibility.Public;
-
-    private static string GenerateFileName(CodeGenerationInfo info)
-    {
-        var builder = new StringBuilder();
-        AppendHintNamespace(builder, info.Namespace);
-        foreach (var parentType in info.ParentTypes) {
-            builder.Append(parentType.Identifier.ToString());
-            builder.Append('.');
-        }
-        builder.Append(info.NamedTypeSymbol.Name);
-        builder.Append('.');
-        builder.Append("Bundle.g.cs");
-        return builder.ToString();
-    }
 
     private static EnclosingDisposable GenerateInBundleType(IndentedTextWriter source, TypeDeclarationSyntax bundleType)
     {

@@ -208,12 +208,12 @@ public class ParallelRunner : IRunner
         }
     }
 
-    private bool IsRecordingOnCurrentWorker(RunnerBarrier? barrier)
-        => barrier is { IsRecording: true } && IsCurrentWorker;
+    private bool MustRunInline(RunnerBarrier? barrier)
+        => barrier is { IsOwned: true } && IsCurrentWorker;
 
     public void Run(Action action, RunnerBarrier? barrier = null)
     {
-        if (IsRecordingOnCurrentWorker(barrier)) {
+        if (MustRunInline(barrier)) {
             action();
             return;
         }
@@ -222,20 +222,12 @@ public class ParallelRunner : IRunner
         var job = s_actionJobPool.Get();
         job.Action = action;
 
-        if (barrier != null) {
-            job.Barrier = barrier;
-            barrier.AddParticipants(1);
-        }
-
-        _jobs.Enqueue(job);
-#if BROWSER
-        SpawnDrainers(1);
-#endif
+        Enqueue(job, s_actionJobPool, barrier);
     }
 
     public void Run<TData>(in TData data, InAction<TData> action, RunnerBarrier? barrier = null)
     {
-        if (IsRecordingOnCurrentWorker(barrier)) {
+        if (MustRunInline(barrier)) {
             action(data);
             return;
         }
@@ -245,12 +237,22 @@ public class ParallelRunner : IRunner
         job.Data = data;
         job.Action = action;
 
-        if (barrier != null) {
-            job.Barrier = barrier;
-            barrier.AddParticipants(1);
-        }
+        Enqueue(job, ActionJob<TData>.Pool, barrier);
+    }
 
-        _jobs.Enqueue(job);
+    private void Enqueue<TJob>(TJob job, ObjectPool<TJob> pool, RunnerBarrier? barrier)
+        where TJob : JobBase
+    {
+        try {
+            barrier?.AddParticipants(1);
+            job.Barrier = barrier;
+            _jobs.Enqueue(job);
+        }
+        catch {
+            job.Barrier?.Signal();
+            pool.Return(job);
+            throw;
+        }
 #if BROWSER
         SpawnDrainers(1);
 #endif
@@ -258,7 +260,7 @@ public class ParallelRunner : IRunner
 
     public void Run(int taskCount, GroupAction action, RunnerBarrier? barrier = null)
     {
-        if (IsRecordingOnCurrentWorker(barrier)) {
+        if (MustRunInline(barrier)) {
             if (taskCount > 0) action((0, taskCount));
             return;
         }
@@ -307,7 +309,7 @@ public class ParallelRunner : IRunner
     public void Run<TData>(
         int taskCount, in TData data, GroupAction<TData> action, RunnerBarrier? barrier = null)
     {
-        if (IsRecordingOnCurrentWorker(barrier)) {
+        if (MustRunInline(barrier)) {
             if (taskCount > 0) action(data, (0, taskCount));
             return;
         }

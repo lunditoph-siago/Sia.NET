@@ -17,10 +17,18 @@ internal partial class SiaSystemGenerator : IIncrementalGenerator
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    private static readonly DiagnosticDescriptor SystemMustBeVisibleToProvider = new(
+        id: "SIA002",
+        title: "Sia system must be usable by the generated provider",
+        messageFormat: "Type '{0}' marked with [SiaSystem] must be non-generic and accessible from the assembly-level provider",
+        category: "Sia.Systems",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     private readonly record struct SystemInfo(
         string Type,
         string DisplayName,
-        bool IsValid,
+        DiagnosticDescriptor? Error,
         Location? Location,
         ImmutableArray<string> InSets,
         ImmutableArray<string> BeforeSystems,
@@ -41,7 +49,7 @@ internal partial class SiaSystemGenerator : IIncrementalGenerator
                 static (node, _) => node is TypeDeclarationSyntax,
                 static (context, token) => {
                     var symbol = (INamedTypeSymbol)context.TargetSymbol;
-                    return CreateSystemInfo(symbol, token);
+                    return CreateSystemInfo(symbol, context.SemanticModel.Compilation, token);
                 })
             .Collect();
 
@@ -51,9 +59,9 @@ internal partial class SiaSystemGenerator : IIncrementalGenerator
             }
 
             foreach (var info in infos) {
-                if (!info.IsValid) {
+                if (info.Error is { } error) {
                     context.ReportDiagnostic(Diagnostic.Create(
-                        SystemMustImplementISystem,
+                        error,
                         info.Location,
                         info.DisplayName));
                 }
@@ -72,6 +80,7 @@ internal partial class SiaSystemGenerator : IIncrementalGenerator
 
     private static SystemInfo CreateSystemInfo(
         INamedTypeSymbol symbol,
+        Compilation compilation,
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -114,7 +123,7 @@ internal partial class SiaSystemGenerator : IIncrementalGenerator
         return new(
             symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             symbol.ToDisplayString(),
-            IsSystem(symbol),
+            ValidateSystem(symbol, compilation),
             symbol.Locations.FirstOrDefault(),
             inSets.ToImmutable(),
             beforeSystems.ToImmutable(),
@@ -123,10 +132,18 @@ internal partial class SiaSystemGenerator : IIncrementalGenerator
             afterSets.ToImmutable());
     }
 
-    private static bool IsSystem(INamedTypeSymbol symbol)
-        => symbol.AllInterfaces.Any(static type =>
-            type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                == "global::Sia.ISystem");
+    private static DiagnosticDescriptor? ValidateSystem(INamedTypeSymbol symbol, Compilation compilation)
+    {
+        var system = compilation.GetTypeByMetadataName("Sia.ISystem");
+        if (!symbol.AllInterfaces.Any(type => SymbolEqualityComparer.Default.Equals(type, system))) {
+            return SystemMustImplementISystem;
+        }
+        for (var type = symbol; type != null; type = type.ContainingType) {
+            if (type.Arity != 0 || type.IsFileLocal) return SystemMustBeVisibleToProvider;
+        }
+        return compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly)
+            ? null : SystemMustBeVisibleToProvider;
+    }
 
     private static ImmutableArray<SystemInfo> SortAndDistinct(
         ImmutableArray<SystemInfo> infos)
@@ -135,7 +152,7 @@ internal partial class SiaSystemGenerator : IIncrementalGenerator
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var info in infos
-            .Where(static info => info.IsValid)
+            .Where(static info => info.Error == null)
             .OrderBy(static info => info.Type, StringComparer.Ordinal)) {
             if (seen.Add(info.Type)) {
                 builder.Add(info);

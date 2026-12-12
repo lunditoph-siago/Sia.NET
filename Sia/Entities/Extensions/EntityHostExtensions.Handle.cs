@@ -5,30 +5,23 @@ namespace Sia;
 
 public static partial class EntityHostExtensions
 {
-    private readonly record struct HandleData(
-        IEntityHost Host, EntityHostRangeHandler Handler);
     private readonly record struct HandleData<TData>(
         IEntityHost Host, TData UserData, EntityHostRangeHandler<TData> Handler);
+
+    internal static void HandleRange<TData>(
+        IEntityHost host, in TData data, EntityHostRangeHandler<TData> handler, (int, int) range)
+    {
+        HostVersionGuard version = default;
+        version.Capture(host);
+        handler(host, data, range.Item1, range.Item2);
+        version.Check(host);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Handle<TRunner>(
         this IEntityHost host, EntityHostRangeHandler handler, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-    {
-        var count = host.Count;
-        if (count == 0) {
-            return;
-        }
-        runner.Run(count, new(host, handler),
-            static (in HandleData data, (int, int) range) => {
-                var host = data.Host;
-                HostVersionGuard version = default;
-                version.Capture(host);
-                data.Handler(host, range.Item1, range.Item2);
-                version.Check(host);
-            },
-            barrier);
-    }
+        => host.Handle(handler, InvokeRangeHandler, runner, barrier);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Handle<TRunner, TData>(
@@ -36,18 +29,13 @@ public static partial class EntityHostExtensions
         TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
     {
-        var count = runner is RecordingRange partition ? partition.Count : host.Count;
+        var count = host.Count;
         if (count == 0) {
             return;
         }
         runner.Run(count, new(host, userData, handler),
-            static (in HandleData<TData> data, (int, int) range) => {
-                var host = data.Host;
-                HostVersionGuard version = default;
-                version.Capture(host);
-                data.Handler(host, data.UserData, range.Item1, range.Item2);
-                version.Check(host);
-            },
+            static (in HandleData<TData> data, (int, int) range) =>
+                HandleRange(data.Host, data.UserData, data.Handler, range),
             barrier);
     }
 
@@ -70,20 +58,14 @@ public static partial class EntityHostExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void HandleOnParallel(
         this IEntityHost host, EntityHostRangeHandler handler)
-    {
-        var barrier = RunnerBarrier.Get();
-        host.Handle(handler, ParallelRunner.Default, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((host, handler), static (args, barrier) =>
+            args.host.Handle(args.handler, ParallelRunner.Default, barrier));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void HandleOnParallel<TData>(
         this IEntityHost host, in TData data, EntityHostRangeHandler<TData> handler)
-    {
-        var barrier = RunnerBarrier.Get();
-        host.Handle(data, handler, ParallelRunner.Default, barrier);
-        barrier.WaitAndReturn();
-    }
+        => RunnerBarrier.Run((host, data, handler), static (args, barrier) =>
+            args.host.Handle(args.data, args.handler, ParallelRunner.Default, barrier));
 
     #endregion // ParallelRunner
 }

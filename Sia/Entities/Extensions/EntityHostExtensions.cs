@@ -37,5 +37,8 @@ public static partial class EntityHostExtensions
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Span<byte> GetBytes(this IEntityHost host, int slot)
-        => MemoryMarshal.CreateSpan(ref host.GetByteRef(slot), host.Descriptor.MemorySize);
+    {
+        var size = host.Descriptor.MemorySize;
+        return MemoryMarshal.CreateSpan(ref host.GetByteRef(slot), size);
+    }
 }

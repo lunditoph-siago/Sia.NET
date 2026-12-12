@@ -5,18 +5,45 @@ namespace Sia;
 
 internal static class EntityExtensionsCommon
 {
-    public readonly struct RecordData<TRecorder, TResult>(TRecorder recorder, RecordingOutput<TResult> output)
+    public static void InvokeRangeHandler(IEntityHost host, in EntityHostRangeHandler handler, int from, int to)
+        => handler(host, from, to);
+
+    public static void VisitEntities(IEntityHost host, in EntityHandler handler, int from, int to)
     {
-        public readonly TRecorder Recorder = recorder;
+        for (var i = from; i < to; i++) {
+            handler(host.GetEntity(i));
+        }
+    }
+
+    public static void VisitEntities<TData>(
+        IEntityHost host, in (TData Data, EntityHandler<TData> Handler) entry, int from, int to)
+    {
+        for (var i = from; i < to; i++) {
+            entry.Handler(entry.Data, host.GetEntity(i));
+        }
+    }
+
+    public readonly struct RecordData<TData, TResult>(TData value, RecordingOutput<TResult> output)
+    {
+        public readonly TData Value = value;
         public readonly RecordingOutput<TResult> Output = output;
     }
 
-    public readonly struct RecordData<TData, TRecorder, TResult>(
-        in TData userData, TRecorder recorder, RecordingOutput<TResult> output)
+    public static void RecordEntities<TResult>(
+        IEntityHost host, in RecordData<EntityRecorder<TResult>, TResult> data, int from, int to)
     {
-        public readonly TData UserData = userData;
-        public readonly TRecorder Recorder = recorder;
-        public readonly RecordingOutput<TResult> Output = output;
+        for (var i = from; i < to; i++) {
+            data.Value(host.GetEntity(i), out data.Output.Next());
+        }
+    }
+
+    public static void RecordEntities<TData, TResult>(
+        IEntityHost host, in RecordData<(TData UserData, EntityRecorder<TData, TResult> Recorder), TResult> data,
+        int from, int to)
+    {
+        for (var i = from; i < to; i++) {
+            data.Value.Recorder(data.Value.UserData, host.GetEntity(i), out data.Output.Next());
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -41,26 +68,7 @@ internal static class EntityExtensionsCommon
 
 #pragma warning disable CS8500 // Recording borrows a pinned Span<TResult>, including managed result types.
     internal delegate void RecordAction<TData, TResult>(
-        in TData data, RecordingOutput<TResult> output, RecordingRange partition);
-
-    // Reuse Handle and ForSlice with the range already assigned by the outer runner.
-    internal readonly struct RecordingRange(int count, (int, int) range) : IRunner
-    {
-        public readonly int Count = count;
-
-        public void Run(Action action, RunnerBarrier? barrier) => action();
-
-        public void Run<TData>(in TData data, InAction<TData> action, RunnerBarrier? barrier)
-            => action(data);
-
-        public void Run(int taskCount, GroupAction action, RunnerBarrier? barrier)
-            => action(range);
-
-        public void Run<TData>(int taskCount, in TData data, GroupAction<TData> action, RunnerBarrier? barrier)
-            => action(data, range);
-
-        public void Dispose() { }
-    }
+        in TData data, RecordingOutput<TResult> output, (int, int) range);
 
     internal readonly unsafe struct RecordingOutput<TResult>(TResult** cursor)
     {
@@ -78,7 +86,7 @@ internal static class EntityExtensionsCommon
         {
             // The same cursor follows a query partition across all of its hosts.
             var cursor = destination + offset;
-            action(_data, new(&cursor), new(Count, range));
+            action(_data, new(&cursor), range);
         }
     }
 
@@ -95,7 +103,7 @@ internal static class EntityExtensionsCommon
         if (runner is CurrentThreadRunner || parallel?.IsCurrentWorker == true) {
             fixed (TResult* pointer = destination) {
                 var cursor = pointer;
-                action(data, new(&cursor), new(count, (0, count)));
+                action(data, new(&cursor), (0, count));
             }
             return;
         }
@@ -118,28 +126,16 @@ internal static class EntityExtensionsCommon
     }
 
     private static void RunParallel<TData, TResult>(ParallelRunner runner, in RecordingJob<TData, TResult> job)
-    {
-        var completion = RunnerBarrier.GetForRecording();
-        try {
-            runner.Run(job.Count, job,
+        => RunnerBarrier.Run((runner, job), static (args, barrier) =>
+            args.runner.Run(args.job.Count, args.job,
                 static (in RecordingJob<TData, TResult> job, (int, int) range) => job.Record(range, range.Item1),
-                completion);
-        }
-        catch {
-            try {
-                completion.WaitAndReturnRecording();
-            }
-            catch { }
-            throw;
-        }
-        completion.WaitAndReturnRecording();
-    }
+                barrier));
 
     private static void RunWithLease<TRunner, TData, TResult>(TRunner runner, in RecordingJob<TData, TResult> job)
         where TRunner : IRunner
     {
         var lease = new RecordingLease<TData, TResult>(job);
-        var completion = new RunnerBarrier(isRecording: true);
+        var completion = new RunnerBarrier(isOwned: true);
         try {
             runner.Run(job.Count, lease,
                 static (in RecordingLease<TData, TResult> lease, (int, int) range) => lease.Invoke(range),

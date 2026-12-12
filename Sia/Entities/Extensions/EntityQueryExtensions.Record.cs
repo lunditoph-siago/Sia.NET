@@ -4,38 +4,25 @@ namespace Sia;
 
 public static partial class EntityQueryExtensions
 {
+    private static void RecordRange<TRunner, TData, TResult>(
+        IEntityQuery query, Span<TResult> destination, in TData data,
+        EntityHostRangeHandler<RecordData<TData, TResult>> handler, TRunner runner, RunnerBarrier? barrier)
+        where TRunner : IRunner
+        => EntityExtensionsCommon.RecordRange(destination, query.Count, (query, data, handler), runner, barrier,
+            static (in args, output, range) => HandleRange(args.query,
+                new RecordData<TData, TResult>(args.data, output), args.handler, range));
+
     #region Record
 
     public static void Record<TRunner, TResult>(
         this IEntityQuery query, Span<TResult> span, EntityRecorder<TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.Handle(
-                new(args.recorder, output),
-                static (IEntityHost host, in RecordData<EntityRecorder<TResult>, TResult> data, int from, int to) => {
-                    var recorder = data.Recorder;
-
-                    for (var i = from; i != to; ++i) {
-                        recorder(host.GetEntity(i),
-                            out data.Output.Next());
-                    }
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, RecordEntities<TResult>, runner, barrier);
 
     public static void Record<TRunner, TData, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, EntityRecorder<TData, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.Handle(
-                new(in args.userData, args.recorder, output),
-                static (IEntityHost host, in RecordData<TData, EntityRecorder<TData, TResult>, TResult> data, int from, int to) => {
-                    var recorder = data.Recorder;
-                    ref readonly var userData = ref data.UserData;
-
-                    for (var i = from; i != to; ++i) {
-                        recorder(userData, host.GetEntity(i),
-                            out data.Output.Next());
-                    }
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), RecordEntities<TData, TResult>, runner, barrier);
 
     private static void IdEntityRecorder(Entity entity, out Entity result)
         => result = entity;
@@ -84,149 +71,62 @@ public static partial class EntityQueryExtensions
     public static void RecordSlices<TRunner, C1, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorder<C1, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (in RecordData<ComponentRecorder<C1, TResult>, TResult> data, ref C1 c1) => {
-                    data.Recorder(ref c1,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1>.Record<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorder<C1, C2, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (in RecordData<ComponentRecorder<C1, C2, TResult>, TResult> data, ref C1 c1, ref C2 c2) => {
-                    data.Recorder(ref c1, ref c2,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2>.Record<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, C3, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorder<C1, C2, C3, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (in RecordData<ComponentRecorder<C1, C2, C3, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3) => {
-                    data.Recorder(ref c1, ref c2, ref c3,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2, C3>.Record<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, C3, C4, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorder<C1, C2, C3, C4, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (in RecordData<ComponentRecorder<C1, C2, C3, C4, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4) => {
-                    data.Recorder(ref c1, ref c2, ref c3, ref c4,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2, C3, C4>.Record<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, C3, C4, C5, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorder<C1, C2, C3, C4, C5, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (in RecordData<ComponentRecorder<C1, C2, C3, C4, C5, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5) => {
-                    data.Recorder(ref c1, ref c2, ref c3, ref c4, ref c5,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2, C3, C4, C5>.Record<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, C3, C4, C5, C6, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorder<C1, C2, C3, C4, C5, C6, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (in RecordData<ComponentRecorder<C1, C2, C3, C4, C5, C6, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5, ref C6 c6) => {
-                    data.Recorder(ref c1, ref c2, ref c3, ref c4, ref c5, ref c6,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2, C3, C4, C5, C6>.Record<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorder<TData, C1, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (in RecordData<TData, DataComponentRecorder<TData, C1, TResult>, TResult> data, ref C1 c1) => {
-                    data.Recorder(data.UserData,
-                        ref c1,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1>.Record<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorder<TData, C1, C2, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2) => {
-                    data.Recorder(data.UserData,
-                        ref c1, ref c2,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2>.Record<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, C3, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorder<TData, C1, C2, C3, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3) => {
-                    data.Recorder(data.UserData,
-                        ref c1, ref c2, ref c3,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2, C3>.Record<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, C3, C4, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorder<TData, C1, C2, C3, C4, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4) => {
-                    data.Recorder(data.UserData,
-                        ref c1, ref c2, ref c3, ref c4,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2, C3, C4>.Record<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, C3, C4, C5, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorder<TData, C1, C2, C3, C4, C5, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, C5, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5) => {
-                    data.Recorder(data.UserData,
-                        ref c1, ref c2, ref c3, ref c4, ref c5,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2, C3, C4, C5>.Record<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, C3, C4, C5, C6, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorder<TData, C1, C2, C3, C4, C5, C6, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (in RecordData<TData, DataComponentRecorder<TData, C1, C2, C3, C4, C5, C6, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5, ref C6 c6) => {
-                    data.Recorder(data.UserData,
-                        ref c1, ref c2, ref c3, ref c4, ref c5, ref c6,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2, C3, C4, C5, C6>.Record<TData, TResult>, runner, barrier);
 
     #region CurrentThreadRunner
 
@@ -339,168 +239,62 @@ public static partial class EntityQueryExtensions
     public static void RecordSlices<TRunner, C1, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorderWithEntity<C1, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (Entity entity, in RecordData<ComponentRecorderWithEntity<C1, TResult>, TResult> data, ref C1 c1) => {
-                    data.Recorder(entity,
-                        ref c1,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1>.RecordWithEntity<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorderWithEntity<C1, C2, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (Entity entity,
-                    in RecordData<ComponentRecorderWithEntity<C1, C2, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2) => {
-                    data.Recorder(entity,
-                        ref c1, ref c2,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2>.RecordWithEntity<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, C3, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorderWithEntity<C1, C2, C3, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (Entity entity,
-                    in RecordData<ComponentRecorderWithEntity<C1, C2, C3, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3) => {
-                    data.Recorder(entity,
-                        ref c1, ref c2, ref c3,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2, C3>.RecordWithEntity<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, C3, C4, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorderWithEntity<C1, C2, C3, C4, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (Entity entity,
-                    in RecordData<ComponentRecorderWithEntity<C1, C2, C3, C4, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4) => {
-                    data.Recorder(entity,
-                        ref c1, ref c2, ref c3, ref c4,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2, C3, C4>.RecordWithEntity<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, C3, C4, C5, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorderWithEntity<C1, C2, C3, C4, C5, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (Entity entity,
-                    in RecordData<ComponentRecorderWithEntity<C1, C2, C3, C4, C5, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5) => {
-                    data.Recorder(entity,
-                        ref c1, ref c2, ref c3, ref c4, ref c5,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2, C3, C4, C5>.RecordWithEntity<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, C1, C2, C3, C4, C5, C6, TResult>(
         this IEntityQuery query, Span<TResult> span, ComponentRecorderWithEntity<C1, C2, C3, C4, C5, C6, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(args.recorder, output),
-                static (Entity entity,
-                    in RecordData<ComponentRecorderWithEntity<C1, C2, C3, C4, C5, C6, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5, ref C6 c6) => {
-                    data.Recorder(entity,
-                        ref c1, ref c2, ref c3, ref c4, ref c5, ref c6,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, recorder, Slice<C1, C2, C3, C4, C5, C6>.RecordWithEntity<TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorderWithEntity<TData, C1, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (Entity entity,
-                    in RecordData<TData, DataComponentRecorderWithEntity<TData, C1, TResult>, TResult> data,
-                    ref C1 c1) => {
-                    data.Recorder(entity, data.UserData,
-                        ref c1,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1>.RecordWithEntity<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorderWithEntity<TData, C1, C2, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (Entity entity,
-                    in RecordData<TData, DataComponentRecorderWithEntity<TData, C1, C2, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2) => {
-                    data.Recorder(entity, data.UserData,
-                        ref c1, ref c2,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2>.RecordWithEntity<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, C3, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorderWithEntity<TData, C1, C2, C3, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (Entity entity,
-                    in RecordData<TData, DataComponentRecorderWithEntity<TData, C1, C2, C3, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3) => {
-                    data.Recorder(entity, data.UserData,
-                        ref c1, ref c2, ref c3,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2, C3>.RecordWithEntity<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, C3, C4, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorderWithEntity<TData, C1, C2, C3, C4, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (Entity entity,
-                    in RecordData<TData, DataComponentRecorderWithEntity<TData, C1, C2, C3, C4, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4) => {
-                    data.Recorder(entity, data.UserData,
-                        ref c1, ref c2, ref c3, ref c4,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2, C3, C4>.RecordWithEntity<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, C3, C4, C5, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorderWithEntity<TData, C1, C2, C3, C4, C5, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (Entity entity,
-                    in RecordData<TData, DataComponentRecorderWithEntity<TData, C1, C2, C3, C4, C5, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5) => {
-                    data.Recorder(entity, data.UserData,
-                        ref c1, ref c2, ref c3, ref c4, ref c5,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2, C3, C4, C5>.RecordWithEntity<TData, TResult>, runner, barrier);
 
     public static void RecordSlices<TRunner, TData, C1, C2, C3, C4, C5, C6, TResult>(
         this IEntityQuery query, Span<TResult> span, in TData userData, DataComponentRecorderWithEntity<TData, C1, C2, C3, C4, C5, C6, TResult> recorder, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => RecordRange(span, query.Count, (query, userData, recorder), runner, barrier,
-            static (in args, output, partition) => args.query.ForSlice(
-                new(in args.userData, args.recorder, output),
-                static (Entity entity,
-                    in RecordData<TData, DataComponentRecorderWithEntity<TData, C1, C2, C3, C4, C5, C6, TResult>, TResult> data,
-                    ref C1 c1, ref C2 c2, ref C3 c3, ref C4 c4, ref C5 c5, ref C6 c6) => {
-                    data.Recorder(entity, data.UserData,
-                        ref c1, ref c2, ref c3, ref c4, ref c5, ref c6,
-                        out data.Output.Next());
-                }, partition, barrier: null));
+        => RecordRange(query, span, (userData, recorder), Slice<C1, C2, C3, C4, C5, C6>.RecordWithEntity<TData, TResult>, runner, barrier);
 
     #region CurrentThreadRunner
 

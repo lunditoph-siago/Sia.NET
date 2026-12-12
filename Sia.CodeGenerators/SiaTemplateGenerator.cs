@@ -79,14 +79,14 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
                         var templateType = info.TemplateType;
                         var compName = info.ComponentName;
                         var properties = info.Properties;
-                        var immutable = info.Immutable;
+                        var commands = new List<string>();
 
                         GenerateConstructor(source, templateType, compName, properties);
 
                         source.WriteLine();
                         GenerateConstructMethod(source, templateType, compName, properties);
 
-                        if (!immutable) {
+                        if (!info.Immutable) {
                             source.WriteLine();
 
                             GenerateResetCommand(source,
@@ -98,24 +98,23 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
                                 SiaPropertyGenerator.GenerateViewMainDecl(
                                     source, compName, templateType.TypeParameterList);
 
-                                var commands = new List<string>();
-
                                 foreach (var prop in properties) {
                                     source.WriteLine();
                                     SiaPropertyGenerator.GenerateProperty(
                                         source, prop, compName, templateType.TypeParameterList, commands);
                                 }
-
-                                source.WriteLine();
-                                GenerateHandleCommandTypesMethod(source, templateType, compName, commands);
                             }
                         }
+
+                        source.WriteLine();
+                        GenerateHandleCommandTypesMethod(source, templateType, compName, commands);
                     }
                 }
             }
 
             Debug.Assert(source.Indent == 0);
-            context.AddSource(GenerateFileName(info), builder.ToString());
+            var fileName = GenerateFileName(info.Namespace, info.ParentTypes, info.TemplateType, "Template");
+            context.AddSource(fileName, builder.ToString());
         });
     }
 
@@ -124,19 +123,6 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
         => symbol is { IsStatic: false, DeclaredAccessibility: Accessibility.Public }
            && !symbol.GetAttributes().Any(attr =>
                attr.AttributeClass?.ToDisplayString() == SiaIgnoreAttributeName);
-    private static string GenerateFileName(CodeGenerationInfo info)
-    {
-        var builder = new StringBuilder();
-        AppendHintNamespace(builder, info.Namespace);
-        foreach (var parentType in info.ParentTypes) {
-            builder.Append(parentType.Identifier.ToString());
-            builder.Append('.');
-        }
-        builder.Append(info.ComponentName);
-        builder.Append(".g.cs");
-        return builder.ToString();
-    }
-
     private static EnclosingDisposable GenerateInComponentType(
         IndentedTextWriter source, CodeGenerationInfo info)
     {
