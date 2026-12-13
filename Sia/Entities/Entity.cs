@@ -138,7 +138,7 @@ public readonly partial struct Entity : IEquatable<Entity>
     public ref TComponent Get<TComponent>()
     {
         var owner = GetState().Owner!;
-        var offset = owner.Descriptor.GetOffset<TComponent>();
+        var offset = owner.GetOffset<TComponent>();
         return ref offset.Get(ref owner.GetByteRef(in this));
     }
 

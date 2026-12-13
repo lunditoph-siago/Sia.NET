@@ -145,9 +145,12 @@ public record EntityDescriptor
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetOffset<TComponent>(out ComponentOffset<TComponent> offset)
+        => TryGetOffset(OffsetSlots, out offset);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool TryGetOffset<TComponent>(ImmutableArray<nint> offsetSlots, out ComponentOffset<TComponent> offset)
     {
         var index = InternalComponentIndexer<TComponent>.Index;
-        var offsetSlots = OffsetSlots;
         offset = (uint)index < (uint)offsetSlots.Length ? offsetSlots[index] : -1;
         return offset.Value >= 0;
     }

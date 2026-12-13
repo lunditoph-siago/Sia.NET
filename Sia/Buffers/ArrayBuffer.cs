@@ -4,6 +4,15 @@ using System.Runtime.CompilerServices;
 
 namespace Sia;
 
+internal sealed class ArrayPoolState(Array array, int elementSize)
+{
+    public readonly int ElementSize = elementSize;
+    public Array? RetainedArray = array;
+    public int BorrowCount;
+    public int DetachedCapacity;
+    public bool ReturnPending;
+}
+
 public sealed class ArrayBuffer<T> : IBuffer<T>
 {
     public bool IsManaged => true;
@@ -49,22 +58,31 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
     }
 
     private T[] _array;
-    private object? _poolLock;
+    private ArrayPoolState? _pool;
     private World.HostActivity? _hostActivity;
+    private bool _exposed;
+
     internal bool IsReservingRows { get; set; }
+    internal ArrayPoolState? PoolState => _pool;
 
     // Only pooled storage can lack a retained array. Retained arrays never return to the pool.
-    private T[]? _retainedArray;
-    internal ref readonly Array? RetainedArray => ref Unsafe.As<T[]?, Array?>(ref _retainedArray);
-    private bool _exposed;
-    private int _rowBorrows;
-    private int _detachedCapacity;
-    private bool _returnPending;
+    internal ref readonly Array? RetainedArray => ref _pool is { } pool
+        ? ref pool.RetainedArray
+        : ref Unsafe.As<T[], Array?>(ref _array);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private T[]? ReadRetainedArray()
+    {
+        // Read storage first so enabling pooling cannot expose a later rental.
+        var array = Volatile.Read(ref _array);
+        return Volatile.Read(ref _pool) is { } pool
+            ? Unsafe.As<T[]>(Volatile.Read(ref pool.RetainedArray))
+            : array;
+    }
 
     public ArrayBuffer(int initialCapacity)
     {
         _array = initialCapacity == 0 ? [] : new T[initialCapacity];
-        _retainedArray = _array;
     }
 
     public ArrayBuffer() : this(0) {}
@@ -74,7 +92,7 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
         var activity = world.HostState;
         activity.AttachWorld(world);
         _hostActivity = activity;
-        Interlocked.CompareExchange(ref _poolLock, new object(), null);
+        Interlocked.CompareExchange(ref _pool, new(_array, Unsafe.SizeOf<T>()), null);
     }
 
     internal void DetachHost() => _hostActivity = null;
@@ -88,47 +106,47 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
         scoped in TState state, RowsHandler<TDestination, TState> handler)
         where TState : allows ref struct
     {
-        var sourceRows = BorrowRows(out var sourceLock);
+        var sourceRows = BorrowRows(out var sourcePool);
         try {
-            var targetRows = destination.BorrowRows(out var targetLock);
+            var targetRows = destination.BorrowRows(out var targetPool);
             try {
                 handler(sourceRows, targetRows, in state);
             }
             finally {
-                destination.ReleaseRows(targetLock);
+                destination.ReleaseRows(targetPool);
             }
         }
         finally {
-            ReleaseRows(sourceLock);
+            ReleaseRows(sourcePool);
         }
     }
 
-    private Span<T> BorrowRows(out object? poolLock)
+    private Span<T> BorrowRows(out ArrayPoolState? pool)
     {
-        if (Volatile.Read(ref _retainedArray) is { } array) {
-            poolLock = null;
+        if (ReadRetainedArray() is { } array) {
+            pool = null;
             return array.AsSpan(0, Count);
         }
 
-        poolLock = _poolLock!;
-        lock (poolLock) {
+        pool = _pool!;
+        lock (pool) {
             var rows = _array.AsSpan(0, Count);
-            _rowBorrows++;
+            pool.BorrowCount++;
             return rows;
         }
     }
 
-    private void ReleaseRows(object? poolLock)
+    private void ReleaseRows(ArrayPoolState? pool)
     {
-        if (poolLock is null) return;
+        if (pool is null) return;
 
         T[]? rental = null;
-        lock (poolLock) {
-            if (--_rowBorrows == 0 && _returnPending) {
-                _returnPending = false;
-                if (Count == 0 && !Volatile.Read(ref _exposed) && _retainedArray is null) {
+        lock (pool) {
+            if (--pool.BorrowCount == 0 && pool.ReturnPending) {
+                pool.ReturnPending = false;
+                if (Count == 0 && !Volatile.Read(ref _exposed) && pool.RetainedArray is null) {
                     rental = _array;
-                    PublishArray(Array.Empty<T>(), retain: false, detachedCapacity: rental.Length);
+                    PublishArray(pool, Array.Empty<T>(), retain: false, detachedCapacity: rental.Length);
                 }
             }
         }
@@ -137,26 +155,26 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
     internal void ClearRows()
     {
-        var poolLock = Volatile.Read(ref _poolLock);
-        if (poolLock is null) {
+        var pool = Volatile.Read(ref _pool);
+        if (pool is null) {
             _array.AsSpan(0, Count).Clear();
             Count = 0;
             return;
         }
 
         T[]? rental = null;
-        lock (poolLock) {
+        lock (pool) {
             var rows = _array;
-            var canReturn = rows.Length != 0 && !Volatile.Read(ref _exposed) && _retainedArray is null;
-            if (canReturn && _rowBorrows == 0) {
+            var canReturn = rows.Length != 0 && !Volatile.Read(ref _exposed) && pool.RetainedArray is null;
+            if (canReturn && pool.BorrowCount == 0) {
                 Count = 0;
                 rental = rows;
-                PublishArray(Array.Empty<T>(), retain: false, detachedCapacity: rental.Length);
+                PublishArray(pool, Array.Empty<T>(), retain: false, detachedCapacity: rental.Length);
             }
             else {
                 rows.AsSpan(0, canReturn ? rows.Length : Count).Clear();
                 Count = 0;
-                _returnPending = canReturn;
+                pool.ReturnPending = canReturn;
             }
         }
         if (rental is not null) ReturnArray(rental);
@@ -171,10 +189,10 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
         }
     }
 
-    private T[] PublishArray(T[] array, bool retain = true, int detachedCapacity = 0)
+    private T[] PublishArray(ArrayPoolState pool, T[] array, bool retain = true, int detachedCapacity = 0)
     {
-        _detachedCapacity = detachedCapacity;
-        Volatile.Write(ref _retainedArray, retain ? array : null);
+        pool.DetachedCapacity = detachedCapacity;
+        Volatile.Write(ref pool.RetainedArray, retain ? array : null);
         Volatile.Write(ref _array, array);
         return array;
     }
@@ -184,12 +202,13 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
     internal T ReadRow(int slot)
     {
-        if (Volatile.Read(ref _retainedArray) is { } array) {
+        if (ReadRetainedArray() is { } array) {
             return array[slot];
         }
 
-        lock (_poolLock!) {
-            if ((uint)slot < (uint)_detachedCapacity) return default!;
+        var pool = _pool!;
+        lock (pool) {
+            if ((uint)slot < (uint)pool.DetachedCapacity) return default!;
             return _array[slot];
         }
     }
@@ -207,18 +226,18 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
     internal void Resize(int requiredCapacity)
     {
         var capacity = CalculateArraySize(requiredCapacity);
-        var poolLock = Volatile.Read(ref _poolLock);
-        if (poolLock is null) {
+        var pool = Volatile.Read(ref _pool);
+        if (pool is null) {
             var resized = _array;
             Array.Resize(ref resized, capacity);
-            PublishArray(resized);
+            Volatile.Write(ref _array, resized);
             return;
         }
 
-        if (_detachedCapacity != 0) {
-            lock (poolLock) {
-                if (_detachedCapacity != 0) {
-                    PublishArray(new T[Math.Max(_detachedCapacity, capacity)]);
+        if (pool.DetachedCapacity != 0) {
+            lock (pool) {
+                if (pool.DetachedCapacity != 0) {
+                    PublishArray(pool, new T[Math.Max(pool.DetachedCapacity, capacity)]);
                     return;
                 }
                 if (requiredCapacity <= _array.Length) return;
@@ -236,13 +255,13 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
         var next = rental ?? new T[capacity];
         T[]? previousRental;
-        lock (poolLock) {
+        lock (pool) {
             var previous = _array;
             previous.CopyTo(next, 0);
             if (rental is not null) next.AsSpan(previous.Length).Clear();
-            previousRental = previous.Length != 0 && _rowBorrows == 0 && _retainedArray is null ? previous : null;
-            _returnPending = false;
-            PublishArray(next, retain: rental is null);
+            previousRental = previous.Length != 0 && pool.BorrowCount == 0 && pool.RetainedArray is null ? previous : null;
+            pool.ReturnPending = false;
+            PublishArray(pool, next, retain: rental is null);
         }
         if (previousRental is not null) ArrayPool<T>.Shared.Return(previousRental, clearOnReturn);
     }
@@ -250,34 +269,35 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref T GetRef(int index)
     {
-        if (Volatile.Read(ref _retainedArray) is { } array) return ref array[index];
+        if (ReadRetainedArray() is { } array) return ref array[index];
         return ref BorrowLocked((long)(uint)index + 1)[index];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref T GetRefOrNullRef(int index)
     {
-        var array = Volatile.Read(ref _retainedArray) ?? BorrowLocked((long)(uint)index + 1);
+        var array = ReadRetainedArray() ?? BorrowLocked((long)(uint)index + 1);
         return ref (uint)index < (uint)array.Length ? ref array[index] : ref Unsafe.NullRef<T>();
     }
 
     public Span<T> AsSpan()
     {
-        if (Volatile.Read(ref _retainedArray) is { } array) return array;
+        if (ReadRetainedArray() is { } array) return array;
         return BorrowLocked(0);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private T[] BorrowLocked(long requiredLength)
     {
-        lock (_poolLock!) {
-            if (_detachedCapacity != 0) {
-                return requiredLength <= _detachedCapacity
-                    ? PublishArray(new T[_detachedCapacity]) : Array.Empty<T>();
+        var pool = _pool!;
+        lock (pool) {
+            if (pool.DetachedCapacity != 0) {
+                return requiredLength <= pool.DetachedCapacity
+                    ? PublishArray(pool, new T[pool.DetachedCapacity]) : Array.Empty<T>();
             }
 
             var array = _array;
-            if (requiredLength <= array.Length) Volatile.Write(ref _retainedArray, array);
+            if (requiredLength <= array.Length) Volatile.Write(ref pool.RetainedArray, array);
             return array;
         }
     }
