@@ -8,27 +8,25 @@ namespace Sia;
 internal class EntityOwner(IEntityHost host)
 {
     public readonly IEntityHost Host = host;
-    private readonly EntityDescriptor? _layout;
-    private readonly ImmutableArray<nint> _offsets;
-    private readonly nint _stride;
-    private readonly StrongBox<Array?>? _rows;
+    private readonly EntityDescriptor? _descriptor;
+    private readonly ImmutableArray<nint> _offsetSlots;
+    private readonly ArrayPoolState? _pool;
 
-    private EntityOwner(IEntityHost host, EntityDescriptor layout, StrongBox<Array?>? rows = null) : this(host)
+    private EntityOwner(IEntityHost host, EntityDescriptor descriptor, ArrayPoolState? pool = null) : this(host)
     {
-        _layout = layout;
-        _offsets = layout.OffsetSlots;
-        _stride = layout.MemorySize;
-        _rows = rows;
+        _descriptor = descriptor;
+        _offsetSlots = descriptor.OffsetSlots;
+        _pool = pool;
     }
 
-    public EntityDescriptor Descriptor => _layout ?? Host.Descriptor;
+    public EntityDescriptor Descriptor => _descriptor ?? Host.Descriptor;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ComponentOffset<TComponent> GetOffset<TComponent>()
     {
-        var offsets = _offsets;
-        if (offsets.IsDefault) return Host.Descriptor.GetOffset<TComponent>();
-        if (!EntityDescriptor.TryGetOffset(offsets, out ComponentOffset<TComponent> offset)) {
+        var slots = _offsetSlots;
+        if (slots.IsDefault) return Host.Descriptor.GetOffset<TComponent>();
+        if (!EntityDescriptor.TryGetOffset(slots, out ComponentOffset<TComponent> offset)) {
             EntityExceptionHelper.ThrowComponentNotFound<TComponent>();
         }
         return offset;
@@ -37,7 +35,7 @@ internal class EntityOwner(IEntityHost host)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetOffset<TComponent>(out ComponentOffset<TComponent> offset)
     {
-        if (!_offsets.IsDefault) return EntityDescriptor.TryGetOffset(_offsets, out offset);
+        if (!_offsetSlots.IsDefault) return EntityDescriptor.TryGetOffset(_offsetSlots, out offset);
         return TryGetHostOffset(Host, out offset);
 
         static bool TryGetHostOffset(IEntityHost host, out ComponentOffset<TComponent> offset)
@@ -55,12 +53,13 @@ internal class EntityOwner(IEntityHost host)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref byte GetByteRef(scoped in Entity entity)
     {
-        if (_rows is { } rows && Volatile.Read(ref rows.Value) is { } array) {
-            // Only TEntity[] reaches this path. Its length is a row count, even through the byte view.
-            var data = Unsafe.As<byte[]>(array);
+        if (_pool is { } pool && Volatile.Read(ref pool.RetainedArray) is { } array) {
+            // TEntity[] keeps its row count through the byte view.
+            var rows = Unsafe.As<byte[]>(array);
             var slot = entity.GetStateUnchecked().Slot;
-            if ((uint)slot < (uint)data.Length) {
-                return ref Unsafe.AddByteOffset(ref MemoryMarshal.GetArrayDataReference(data), slot * _stride);
+            if ((uint)slot < (uint)rows.Length) {
+                ref var first = ref MemoryMarshal.GetArrayDataReference(rows);
+                return ref Unsafe.AddByteOffset(ref first, (nint)slot * pool.ElementSize);
             }
         }
         return ref BorrowRow(in entity);
@@ -95,18 +94,16 @@ internal class EntityOwner(IEntityHost host)
         where THost : IEntityHost<TEntity>, new()
     {
         if (host.NativeHost is { } native) return new Native<TEntity>(host, native);
-        if (host.ManagedHost is { } managed) return new Managed<TEntity>(host, managed);
+        if (host.ManagedHost is { } managed) return new Managed<TEntity>(host, managed.Storage);
         return new(host);
     }
 
-    private sealed class Managed<TEntity>(IEntityHost host, ArrayEntityHost<TEntity> storage)
-        : EntityOwner(host, storage.Descriptor, storage.Storage.Retained) where TEntity : struct, IHList
+    private sealed class Managed<TEntity>(IEntityHost host, ArrayBuffer<TEntity> buffer)
+        : EntityOwner(host, host.Descriptor, buffer.PoolState) where TEntity : struct, IHList
     {
-        private readonly ArrayBuffer<TEntity> _buffer = storage.Storage;
-
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected override ref byte BorrowRow(scoped in Entity entity)
-            => ref Unsafe.As<TEntity, byte>(ref _buffer.GetRef(entity.GetStateUnchecked().Slot));
+            => ref Unsafe.As<TEntity, byte>(ref buffer.GetRef(entity.GetStateUnchecked().Slot));
     }
 
     private sealed class Native<TEntity>(IEntityHost host, UnmanagedArrayEntityHost<TEntity> storage)
