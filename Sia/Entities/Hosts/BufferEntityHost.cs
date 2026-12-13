@@ -458,12 +458,13 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             throw new InvalidOperationException("Migration destination belongs to another world.");
         }
         ObjectDisposedException.ThrowIf(target.IsDisposed || destination._disposed || source.World.IsClosingHost(target), target);
-        if (source.HasMoveOutObservers || !destination.HasRowCapacity(checked(destination.Storage.Count + 1))) {
+        if (source.HasMoveOutObservers || target.HasMoveInObservers
+            || !destination.HasRowCapacity(checked(destination.Storage.Count + 1))) {
             MoveWithCallbacks(source, target, destination, entity, state, data);
             return;
         }
         destination.ThrowIfGrowingRows();
-        MoveRow(source, target, destination, entity, state, data);
+        MoveRow(target, destination, entity, state, data);
     }
 
     private void MoveWithCallbacks<TDestination, TStorage, TSourceHost, TTargetHost>(
@@ -474,32 +475,37 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where TSourceHost : IEntityHost<TEntity>, new()
         where TTargetHost : IEntityHost<TDestination>, new()
     {
-        source.World.BeginHostOperation();
+        state.NotifyingMigration = true;
+        source.World.BeginHostCallback();
         Exception? failure = null;
+        IndexChanges changes = default;
         try {
-            if (source.NotifyMovedOut(entity, state, target)) {
+            if (source.HasMoveOutObservers) {
+                source.PrepareMove(entity, state, target, ref changes);
                 ObjectDisposedException.ThrowIf(target.IsDisposed || destination._disposed || source.World.IsClosingHost(target), target);
                 GetEntityState(in entity, out _);
             }
             destination.EnsureRowCapacity(checked(destination.Storage.Count + 1));
-            MoveRow(source, target, destination, entity, state, data);
+            MoveRow(target, destination, entity, state, data);
+            target.PublishMove(entity, source, changes);
         }
         catch (Exception error) {
             failure = error;
             throw;
         }
         finally {
-            source.World.EndHostOperation(failure);
+            changes.Dispose();
+            if (entity.References(state)) state.NotifyingMigration = false;
+            source.World.EndHostCallback(failure);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void MoveRow<TDestination, TStorage, TSourceHost, TTargetHost>(
-        WorldEntityHost<TEntity, TSourceHost> source, WorldEntityHost<TDestination, TTargetHost> target,
+    private void MoveRow<TDestination, TStorage, TTargetHost>(
+        WorldEntityHost<TDestination, TTargetHost> target,
         BufferEntityHost<TDestination, TStorage> destination, Entity entity, EntityState state, in TDestination data)
         where TDestination : struct, IHList
         where TStorage : IBuffer<TDestination>
-        where TSourceHost : IEntityHost<TEntity>, new()
         where TTargetHost : IEntityHost<TDestination>, new()
     {
         var slot = destination.Storage.Count++;
@@ -508,7 +514,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         destination._entities.AddWithinCapacity(entity);
         state.Publish(target.Owner, slot);
         destination.Version++;
-        target.NotifyMovedIn(entity, state, source);
     }
 
     private void MoveViaSibling<T>(Entity entity, in T data)

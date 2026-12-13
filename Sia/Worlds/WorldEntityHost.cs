@@ -24,7 +24,7 @@ internal interface IDeserializingEntityHost
 }
 
 public sealed class WorldEntityHost<TEntity, TInnerHost>
-    : IEntityHost<TEntity>, IReactiveEntityHost, IWorldBatchHost, IDeserializingEntityHost
+    : IEntityHost<TEntity>, IReactiveEntityHost, IWorldBatchHost, IDeserializingEntityHost, IIndexedEntityHost
     where TEntity : struct, IHList
     where TInnerHost : IEntityHost<TEntity>, new()
 {
@@ -40,7 +40,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public event EntityHandler? OnEntityCreated;
     public event EntityHandler? OnEntityReleased;
     private EntityMigrationHandler? _onEntityMovedOut;
-    private EntityMigrationHandler? _onEntityLeaving;
+    private volatile IEntityIndex[]? _indexes;
     private EntityMigrationHandler? _onEntityMovedIn;
     private bool _disposed;
     private Outcome<Exception> _releaseResult;
@@ -56,18 +56,57 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     }
     public event Action<IEntityHost>? OnDisposed;
 
-    event EntityHandler? IReactiveEntityHost.OnEntityPublishing {
-        add => ImmutableInterlocked.Update(ref OnEntityCreated, static (handlers, first) => first + handlers, value);
-        remove => OnEntityCreated -= value;
+    void IIndexedEntityHost.AttachIndex(IEntityIndex index)
+    {
+        lock (World.HostState) {
+            if (_indexes is { } indexes) {
+                _indexes = [.. indexes, index];
+            }
+            else {
+                _indexes = [index];
+                ImmutableInterlocked.Update(ref OnEntityCreated,
+                    static (handlers, first) => first + handlers, (EntityHandler)IndexCreated);
+                ImmutableInterlocked.Update(ref OnEntityReleased,
+                    static (handlers, first) => first + handlers, (EntityHandler)IndexReleased);
+            }
+            World.InvalidateBatchObservers();
+        }
     }
 
-    event EntityMigrationHandler? IReactiveEntityHost.OnEntityLeaving {
-        add => World.UpdateBatchObservers(ref _onEntityLeaving, value, add: true);
-        remove => World.UpdateBatchObservers(ref _onEntityLeaving, value, add: false);
+    void IIndexedEntityHost.DetachIndex(IEntityIndex index)
+    {
+        lock (World.HostState) {
+            if (_indexes is not { } indexes) return;
+            var position = Array.IndexOf(indexes, index);
+            if (position < 0) return;
+            if (indexes.Length == 1) {
+                OnEntityCreated -= IndexCreated;
+                OnEntityReleased -= IndexReleased;
+                _indexes = null;
+            }
+            else {
+                _indexes = [.. indexes.AsSpan(0, position), .. indexes.AsSpan(position + 1)];
+            }
+            World.InvalidateBatchObservers();
+        }
+    }
+
+    private void IndexCreated(Entity entity)
+    {
+        if (_indexes is { } indexes) default(IndexChanges).Publish(entity, indexes);
+    }
+
+    private void IndexReleased(Entity entity)
+    {
+        if (_indexes is not { } indexes) return;
+        if (indexes.Length == 1) indexes[0].Remove(entity, null).Publish(entity);
+        else default(IndexChanges).PublishMany(entity, indexes, static (index, member, _) => index.Remove(member, null));
     }
 
     internal bool HasMoveOutObservers
-        => Volatile.Read(ref _onEntityMovedOut) is not null || Volatile.Read(ref _onEntityLeaving) is not null;
+        => _indexes is not null || Volatile.Read(ref _onEntityMovedOut) is not null;
+    internal bool HasMoveInObservers
+        => _indexes is not null || Volatile.Read(ref _onEntityMovedIn) is not null;
     internal bool HasMigrationObservers => HasMoveOutObservers || Volatile.Read(ref _onEntityMovedIn) is not null;
 
     bool IWorldBatchHost.IsExactArrayHost => ManagedHost is not null;
@@ -620,7 +659,20 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             move.EnsureAdopted(source, this);
             ObjectDisposedException.ThrowIf(IsDisposed || World.IsClosingHost(this), this);
             state.Publish(Owner, state.Slot);
-            if (source is IReactiveEntityHost reactive) NotifyMovedIn(entity, state, reactive);
+            if (source is IReactiveEntityHost reactive) {
+                using var changes = World.TakeIndexes(entity);
+                if (!changes.IsEmpty || HasMoveInObservers) {
+                    state.NotifyingMigration = true;
+                    World.BeginHostCallback();
+                    try {
+                        PublishMove(entity, reactive, changes);
+                    }
+                    finally {
+                        if (entity.References(state)) state.NotifyingMigration = false;
+                        World.EndHostCallback(null);
+                    }
+                }
+            }
         }
         catch (Exception error) {
             operationFailure = error;
@@ -637,49 +689,51 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         var state = GetEntityState(entity);
         state.EnsureCanMigrate();
         state.ValidateDestination(entity, destination, World);
-        if (destination is IReactiveEntityHost reactive && NotifyMovedOut(entity, state, reactive)) {
-            state.ValidateDestination(entity, destination, World);
-        }
-        InnerHost.MoveOut(entity, destination);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool NotifyMovedOut(Entity entity, EntityState state, IReactiveEntityHost destination)
-    {
-        var observer = Volatile.Read(ref _onEntityMovedOut);
-        if (observer is not null) NotifyMigration(entity, state, destination, observer);
-        if (Volatile.Read(ref _onEntityLeaving) is { } leaving) {
-            NotifyMigration(entity, state, destination, leaving);
-        }
-        else if (observer is null) return false;
-        if (!entity.References(state) || !ReferenceEquals(state.Host, this)) {
-            throw new InvalidOperationException("Entity changed its host during its migration callback.");
-        }
-        return true;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void NotifyMovedIn(Entity entity, EntityState state, IReactiveEntityHost source)
-    {
-        if (Volatile.Read(ref _onEntityMovedIn) is { } observer) NotifyMigration(entity, state, source, observer);
-    }
-
-    private void NotifyMigration(Entity entity, EntityState state, IReactiveEntityHost other, EntityMigrationHandler observer)
-    {
-        state.NotifyingMigration = true;
-        World.BeginHostCallback();
-        Exception? failure = null;
+        IndexChanges changes = default;
         try {
-            observer(entity, other);
+            if (destination is IReactiveEntityHost reactive && HasMoveOutObservers) {
+                state.NotifyingMigration = true;
+                World.BeginHostCallback();
+                Exception? failure = null;
+                try {
+                    PrepareMove(entity, state, reactive, ref changes);
+                }
+                catch (Exception error) {
+                    failure = error;
+                    throw;
+                }
+                finally {
+                    if (entity.References(state)) state.NotifyingMigration = false;
+                    World.EndHostCallback(failure);
+                }
+                state.ValidateDestination(entity, destination, World);
+            }
+            InnerHost.MoveOut(entity, destination);
+            if (!changes.IsEmpty) World.StageIndexes(entity, changes);
         }
-        catch (Exception error) {
-            failure = error;
+        catch {
+            changes.Dispose();
             throw;
         }
-        finally {
-            if (entity.References(state)) state.NotifyingMigration = false;
-            World.EndHostCallback(failure);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
+    {
+        if (Volatile.Read(ref _onEntityMovedOut) is { } observer) {
+            observer(entity, destination);
+            if (!entity.References(state) || !ReferenceEquals(state.Host, this)) {
+                throw new InvalidOperationException("Entity changed its host during its migration callback.");
+            }
         }
+        if (_indexes is { } indexes) changes.Prepare(entity, destination, indexes);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
+    {
+        changes.Publish(entity, _indexes ?? [], source);
+        Volatile.Read(ref _onEntityMovedIn)?.Invoke(entity, source);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
