@@ -8,8 +8,7 @@ namespace Sia.Reactive;
 
 public sealed class Reconciler : ReactorBase, IScheduleSource
 {
-    private readonly record struct DirtyEntry(EntityReference Cell, NodeIdentity Identity);
-    private readonly record struct PendingEntry(EntityReference Cell, NodeIdentity Identity);
+    private readonly record struct CellEntry(EntityReference Cell, NodeIdentity Identity);
     private readonly struct PendingSetup(IEffectSetup effect, long version)
     {
         public readonly IEffectSetup Effect = effect;
@@ -18,9 +17,9 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     public int MaxFlushPasses { get; set; } = 100;
 
-    private readonly Dictionary<int, Queue<DirtyEntry>> _dirtyByDepth = [];
-    private readonly PriorityQueue<Queue<DirtyEntry>, int> _dirtyDepths = new();
-    private readonly List<PendingEntry> _pendingWork = [];
+    private readonly Dictionary<int, Queue<CellEntry>> _dirtyByDepth = [];
+    private readonly PriorityQueue<Queue<CellEntry>, int> _dirtyDepths = new();
+    private readonly List<CellEntry> _pendingWork = [];
     private List<Action> _effectCleanups = [];
     private List<PendingSetup> _effectSetups = [];
     private List<Action>? _spareEffectCleanups;
@@ -126,10 +125,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                 "Reactive mounts cannot be unmounted while a spec is expanding "
                 + "or its tree is reconciling.");
         }
-        if (!IsCell(cell, identity)) {
-            throw new ObjectDisposedException(nameof(MountHandle<int>));
-        }
-        _roots.Remove(identity.Value);
         var operation = (Owner: this, Cell: cell, Identity: identity);
         var result = Outcome<Exception>.Success
             .Attempt(operation,
@@ -142,12 +137,15 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     internal void UpdateMount<TProps>(Entity cell, in TProps props)
         where TProps : struct
     {
-        cell.GetUnchecked<TProps>() = props;
-        EnqueueDirty(cell);
+        var location = cell.GetState();
+        var host = location.Host!;
+        ref var row = ref host.GetByteRef(location.Slot);
+        var layout = host.Descriptor;
+        layout.GetOffsetUnchecked<TProps>().Get(ref row) = props;
+        if (layout.TryGetOffset<Cell>(out var offset)) {
+            EnqueueDirty(cell, ref offset.Get(ref row));
+        }
     }
-
-    internal void InvalidateMount(Entity cell)
-        => EnqueueDirty(cell);
 
     internal void QueueEffectCleanup(Action cleanup, bool prepend = false)
     {
@@ -163,12 +161,12 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     internal void QueueEffectSetup(IEffectSetup effect, long version)
         => _effectSetups.Add(new(effect, version));
 
-    private void ExpandCell(Entity cell)
+    private void ExpandCell(Entity cell, Expander expander)
     {
         _reconciling = true;
         var mark = _pendingWork.Count;
         try {
-            cell.GetUnchecked<Cell>().Expander.Expand(this, cell);
+            expander.Expand(this, cell);
             cell.GetUnchecked<Cell>().Expanded = true;
         }
         finally {
@@ -240,24 +238,18 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool IsCell(Entity cell, NodeIdentity identity)
+    private static ref Cell ResolveCell(EntityReference cell, NodeIdentity identity)
     {
-        if (!cell.IsValid || !cell.ContainsUnchecked<Cell>()) {
-            return false;
+        if (cell.IsValid && cell.ContainsUnchecked<Cell>()) {
+            ref var data = ref cell.GetUnchecked<Cell>();
+            if (data.Identity == identity && !data.IsDestroying) return ref data;
         }
-        ref var data = ref cell.GetUnchecked<Cell>();
-        return data.Identity == identity && !data.IsDestroying;
+        return ref Unsafe.NullRef<Cell>();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool IsCell(EntityReference cell, NodeIdentity identity)
-    {
-        if (!cell.IsValid || !cell.ContainsUnchecked<Cell>()) {
-            return false;
-        }
-        ref var data = ref cell.GetUnchecked<Cell>();
-        return data.Identity == identity && !data.IsDestroying;
-    }
+        => !Unsafe.IsNullRef(ref ResolveCell(cell, identity));
 
     internal NodeIdentity NextIdentity()
         => new(++_nextIdentity);
@@ -305,9 +297,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
         pool.Push(index);
     }
-
-    internal Entity Validate(in CellSlot slot)
-        => slot.Entity;
 
     internal Entity CreateOutput<TList>(in TList components)
         where TList : struct, IHList
@@ -379,12 +368,16 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         if (!cell.IsValid || !cell.ContainsUnchecked<Cell>()) {
             return;
         }
-        ref var cellData = ref cell.GetUnchecked<Cell>();
+        EnqueueDirty(cell, ref cell.GetUnchecked<Cell>());
+    }
+
+    private void EnqueueDirty(Entity cell, scoped ref Cell cellData)
+    {
         if (cellData.InDirty) {
             return;
         }
         cellData.InDirty = true;
-        var entry = new DirtyEntry(new(cell), cellData.Identity);
+        var entry = new CellEntry(new(cell), cellData.Identity);
         var depth = cellData.Depth;
         if (!_dirtyByDepth.TryGetValue(depth, out var queue)) {
             queue = new();
@@ -395,9 +388,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
         queue.Enqueue(entry);
     }
-
-    private void EnqueuePendingWork(Entity cell)
-        => _pendingWork.Add(new(new(cell), cell.GetUnchecked<Cell>().Identity));
 
     public void Flush()
     {
@@ -413,24 +403,19 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                             var entry = _pendingWork[^1];
                             _pendingWork.RemoveAt(_pendingWork.Count - 1);
 
-                            if (!entry.Cell.TryGet(out var pendingCell)
-                                || !IsCell(pendingCell, entry.Identity)) {
-                                continue;
+                            ref var data = ref ResolveCell(entry.Cell, entry.Identity);
+                            if (!Unsafe.IsNullRef(ref data)) {
+                                ExpandCell(entry.Cell.GetUnchecked(), data.Expander);
                             }
-                            ExpandCell(pendingCell);
                             continue;
                         }
                         if (TryDequeueDirty(out var dirtyEntry)) {
-                            if (!dirtyEntry.Cell.TryGet(out var cell)
-                                || !IsCell(cell, dirtyEntry.Identity)) {
+                            ref var data = ref ResolveCell(dirtyEntry.Cell, dirtyEntry.Identity);
+                            if (Unsafe.IsNullRef(ref data) || !data.InDirty) {
                                 continue;
                             }
-                            ref var cellData = ref cell.GetUnchecked<Cell>();
-                            if (!cellData.InDirty) {
-                                continue;
-                            }
-                            cellData.InDirty = false;
-                            ExpandCell(cell);
+                            data.InDirty = false;
+                            ExpandCell(dirtyEntry.Cell.GetUnchecked(), data.Expander);
                             continue;
                         }
                         if (_rebuildQueue.Count > 0) {
@@ -500,6 +485,8 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     private void DrainEffects()
     {
+        if (_effectCleanups.Count == 0 && _effectSetups.Count == 0) return;
+
         var result = DrainEffectCleanups(Outcome<Exception>.Success);
         if (_effectSetups.Count != 0) {
             var setups = TakeEffectBatch(ref _effectSetups, ref _spareEffectSetups);
@@ -620,21 +607,21 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     internal void DestroySlot(in CellSlot slot)
     {
-        if (Validate(slot) is { IsValid: true } entity) {
+        if (slot.Entity is { IsValid: true } entity) {
             DestroySlot(entity);
         }
     }
 
     private void DestroyCell(Entity cell, NodeIdentity identity)
     {
-        if (!IsCell(cell, identity)) {
-            return;
-        }
+        if (!cell.IsValid || !cell.ContainsUnchecked<Cell>()) return;
+        ref var data = ref cell.GetUnchecked<Cell>();
+        if (data.Identity != identity || data.IsDestroying) return;
 
         var worklist = RentDestroyWorklist();
         Outcome<Exception> result;
         try {
-            PushCellFrame(worklist, cell, identity);
+            PushCellFrame(worklist, cell, ref data);
             result = DrainDestroyWorklist(worklist, Outcome<Exception>.Success);
         }
         finally {
@@ -680,15 +667,16 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    private void PushCellFrame(List<DestroyFrame> worklist, Entity cell, NodeIdentity identity)
+    private void PushCellFrame(List<DestroyFrame> worklist, Entity cell, scoped ref Cell data)
     {
-        ref var data = ref cell.GetUnchecked<Cell>();
         data.IsDestroying = true;
         data.InDirty = false;
-        _roots.Remove(identity.Value);
+        if (data.Depth == 0) {
+            _roots.Remove(data.Identity.Value);
+        }
         if (data.ContextDependencies is { } dependencies) {
             foreach (var scope in dependencies) {
-                scope.RemoveConsumer(identity.Value);
+                scope.RemoveConsumer(data.Identity.Value);
             }
             dependencies.Clear();
         }
@@ -802,7 +790,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     children[frame.Cursor] = default;
                 }
                 else {
-                    entity = Validate(frame.Slots[frame.Cursor]);
+                    entity = frame.Slots[frame.Cursor].Entity;
                     frame.Slots[frame.Cursor] = default;
                 }
                 frame.Cursor += frame.IsEachNode ? 1 : -1;
@@ -812,9 +800,9 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     continue;
                 }
                 if (entity.ContainsUnchecked<Cell>()) {
-                    var identity = entity.GetUnchecked<Cell>().Identity;
-                    if (IsCell(entity, identity)) {
-                        PushCellFrame(worklist, entity, identity);
+                    ref var data = ref entity.GetUnchecked<Cell>();
+                    if (!data.IsDestroying) {
+                        PushCellFrame(worklist, entity, ref data);
                     }
                     continue;
                 }
@@ -979,7 +967,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             : throw new InvalidOperationException("Reactive cell has no parent.");
     }
 
-    private bool TryDequeueDirty(out DirtyEntry entry)
+    private bool TryDequeueDirty(out CellEntry entry)
     {
         if (!_dirtyDepths.TryPeek(out var queue, out _)) {
             entry = default;
@@ -1015,12 +1003,14 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             where TTree : struct, ITerm<TTree>
         {
             ref var typedProps = ref Unsafe.As<TProps, TSpec>(ref _props);
+            var state = TSpec.InitialState(typedProps);
+            var identity = _reconciler.NextIdentity();
             var cell = _reconciler.CreateGraphEntity(HList.From(
                 typedProps,
-                TSpec.InitialState(typedProps),
+                state,
                 new PrevTree<TTree>(),
                 new Cell {
-                    Identity = _reconciler.NextIdentity(),
+                    Identity = identity,
                     Parent = _parent.GetOrDefault(),
                     Depth = _depth,
                     SlotInParent = _slotInParent,
@@ -1031,7 +1021,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     Output = _output,
                 }));
             Result = cell;
-            _reconciler.EnqueuePendingWork(cell);
+            _reconciler._pendingWork.Add(new(new(cell), identity));
         }
     }
 }

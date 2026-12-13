@@ -31,7 +31,7 @@ public ref struct GraphContext(
     public void SetSlot(Entity entity) => _slots[_cursor++].Entity = entity;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly Entity PeekSlot() => Reconciler.Validate(_slots[_cursor]);
+    public readonly Entity PeekSlot() => _slots[_cursor].Entity;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Advance() => _cursor++;
