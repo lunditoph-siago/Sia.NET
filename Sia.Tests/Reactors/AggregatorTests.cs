@@ -10,12 +10,18 @@ public class AggregatorTests
     public void EntitiesSharingASid_MergeIntoOneAggregation()
     {
         using var world = new World();
-        world.AcquireAddon<Aggregator<ObjectId>>();
+        var id = new ObjectId(0);
+        var row = HList.From(Sid.From(id));
+        var first = world.Create(row);
+        world.Create(row);
 
-        world.Create(HList.From(Sid.From(new ObjectId(0))));
-        world.Create(HList.From(Sid.From(new ObjectId(0))));
+        var aggregator = world.AcquireAddon<Aggregator<ObjectId>>();
+        world.Create(row);
 
         Assert.Equal(1, world.Query(Matchers.Of<Aggregation<ObjectId>>()).Count);
+        var group = aggregator[id];
+        Assert.Equal(first, group.First);
+        Assert.Equal(3, group.Count);
     }
 
     [Fact]

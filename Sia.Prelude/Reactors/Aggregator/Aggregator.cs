@@ -16,11 +16,18 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     public override void OnInitialize(World world)
     {
-        base.OnInitialize(world);
-
         _aggregationSubscription = new QuerySubscription(
             world.Query<TypeUnion<Aggregation<TId>>>(),
             OnAggregationCreated, OnAggregationReleased);
+
+        try {
+            base.OnInitialize(world);
+        }
+        catch (Exception error) {
+            Outcome<Exception>.Failure(error)
+                .Attempt(_aggregationSubscription.Dispose)
+                .ThrowFailure();
+        }
 
         Listen((Entity entity, in WorldEvents.Add<Aggregation<TId>> e) => {
             ref var aggr = ref entity.Get<Aggregation<TId>>();
@@ -105,16 +112,14 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     {
         if (!_aggrs.TryGetValue(id, out var aggrEntity)) {
             aggrEntity = CreateAggregationEntity(id);
+        }
 
-            ref var aggr = ref aggrEntity.Get<Aggregation<TId>>();
+        ref var aggr = ref aggrEntity.Get<Aggregation<TId>>();
+        var group = aggr._group!;
+        if (group.Count == 0) {
             aggr.First = entity;
-            aggr._group ??= _groupPool.TryPop(out var pooled) ? pooled : [];
-            aggr._group.Add(entity);
         }
-        else {
-            aggrEntity.Get<Aggregation<TId>>()._group!.Add(entity);
-        }
-
+        group.Add(entity);
         World.Send(aggrEntity, new Aggregation<TId>.EntityAdded(entity));
     }
 
