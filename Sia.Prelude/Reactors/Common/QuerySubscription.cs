@@ -164,27 +164,25 @@ public sealed class QuerySubscription : IDisposable
         }
 
         try {
-            while (cursor.SnapshotIndex < snapshots.Length && !_disposed) {
-                var hostIndex = cursor.SnapshotIndex;
-                var entities = snapshots[cursor.SnapshotIndex].Entities;
-                while (cursor.EntityIndex < entities.Length && !_disposed) {
-                    var entity = entities[cursor.EntityIndex++];
+            for (var i = first; i < snapshots.Length; i++) {
+                var hostIndex = i;
+                cursor.SnapshotIndex = i;
+                cursor.EntityIndex = 0;
+                foreach (ref readonly var entity in snapshots[i].Entities) {
+                    if (_disposed) return;
+                    cursor.EntityIndex++;
                     if (_pendingEntities?.Remove(entity) == false
                         || entity.Host is not { } host) {
                         continue;
                     }
                     if ((uint)hostIndex >= (uint)_memberHosts.Count
                         || !ReferenceEquals(host, _memberHosts[hostIndex])) {
-                        hostIndex = host is IReactiveEntityHost reactive
-                            ? _memberHosts.IndexOf(reactive)
-                            : -1;
+                        if (host is not IReactiveEntityHost reactive) continue;
+                        hostIndex = _memberHosts.IndexOf(reactive);
+                        if (hostIndex < 0) continue;
                     }
-                    if (hostIndex >= 0) {
-                        _onAdded(entity);
-                    }
+                    _onAdded(entity);
                 }
-                cursor.SnapshotIndex++;
-                cursor.EntityIndex = 0;
             }
         }
         catch {
