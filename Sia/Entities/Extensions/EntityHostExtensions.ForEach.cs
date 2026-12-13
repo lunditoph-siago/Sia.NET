@@ -114,14 +114,25 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    var stride = (nint)size;
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), from * stride);
-                    ref C1 c1 = ref c1Offset.Get(ref cursor);
-                    for (var i = from; i < to; i++) {
-                        handler(ref c1);
-                        c1 = ref Unsafe.AddByteOffset(ref c1, stride);
+                    ref var first = ref MemoryMarshal.GetReference(bytes);
+                    if (desc.Type == typeof(HList<C1, EmptyHList>)) {
+                        VisitSequential<HList<C1, EmptyHList>>(ref first, from, to, handler);
+                    }
+                    else {
+                        VisitSequential<byte>(ref first, from, to, handler);
                     }
                     GuardSequentialBytes(host, bytes);
+
+                    [MethodImpl(MethodImplOptions.NoInlining)]
+                    void VisitSequential<TRow>(scoped ref byte first, int from, int to, ComponentHandler<C1> handler)
+                    {
+                        ref var c1 = ref c1Offset.Get(ref first);
+                        var stride = typeof(TRow) == typeof(byte) ? (nint)size : Unsafe.SizeOf<TRow>();
+                        var end = to * stride;
+                        for (var offset = from * stride; offset < end; offset += stride) {
+                            handler(ref Unsafe.AddByteOffset(ref c1, offset));
+                        }
+                    }
                 }
                 else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
@@ -161,16 +172,28 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    var stride = (nint)size;
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), from * stride);
-                    ref C1 c1 = ref c1Offset.Get(ref cursor);
-                    ref C2 c2 = ref c2Offset.Get(ref cursor);
-                    for (var i = from; i < to; i++) {
-                        handler(ref c1, ref c2);
-                        c1 = ref Unsafe.AddByteOffset(ref c1, stride);
-                        c2 = ref Unsafe.AddByteOffset(ref c2, stride);
+                    ref var first = ref MemoryMarshal.GetReference(bytes);
+                    if (desc.Type == typeof(HList<C1, HList<C2, EmptyHList>>)) {
+                        VisitSequential<HList<C1, HList<C2, EmptyHList>>>(ref first, from, to, handler);
+                    }
+                    else {
+                        VisitSequential<byte>(ref first, from, to, handler);
                     }
                     GuardSequentialBytes(host, bytes);
+
+                    [MethodImpl(MethodImplOptions.NoInlining)]
+                    void VisitSequential<TRow>(scoped ref byte first, int from, int to, ComponentHandler<C1, C2> handler)
+                    {
+                        ref var c1 = ref c1Offset.Get(ref first);
+                        ref var c2 = ref c2Offset.Get(ref first);
+                        var stride = typeof(TRow) == typeof(byte) ? (nint)size : Unsafe.SizeOf<TRow>();
+                        var end = to * stride;
+                        for (var offset = from * stride; offset < end; offset += stride) {
+                            handler(
+                                ref Unsafe.AddByteOffset(ref c1, offset),
+                                ref Unsafe.AddByteOffset(ref c2, offset));
+                        }
+                    }
                 }
                 else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
@@ -215,15 +238,30 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), (nint)from * size);
-                    for (var i = from; i < to; i++) {
-                        handler(
-                            ref c1Offset.Get(ref cursor),
-                            ref c2Offset.Get(ref cursor),
-                            ref c3Offset.Get(ref cursor));
-                        cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    ref var first = ref MemoryMarshal.GetReference(bytes);
+                    if (desc.Type == typeof(HList<C1, HList<C2, HList<C3, EmptyHList>>>)) {
+                        VisitSequential<HList<C1, HList<C2, HList<C3, EmptyHList>>>>(ref first, from, to, handler);
+                    }
+                    else {
+                        VisitSequential<byte>(ref first, from, to, handler);
                     }
                     GuardSequentialBytes(host, bytes);
+
+                    [MethodImpl(MethodImplOptions.NoInlining)]
+                    void VisitSequential<TRow>(scoped ref byte first, int from, int to, ComponentHandler<C1, C2, C3> handler)
+                    {
+                        ref var c1 = ref c1Offset.Get(ref first);
+                        ref var c2 = ref c2Offset.Get(ref first);
+                        ref var c3 = ref c3Offset.Get(ref first);
+                        var stride = typeof(TRow) == typeof(byte) ? (nint)size : Unsafe.SizeOf<TRow>();
+                        var end = to * stride;
+                        for (var offset = from * stride; offset < end; offset += stride) {
+                            handler(
+                                ref Unsafe.AddByteOffset(ref c1, offset),
+                                ref Unsafe.AddByteOffset(ref c2, offset),
+                                ref Unsafe.AddByteOffset(ref c3, offset));
+                        }
+                    }
                 }
                 else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
@@ -271,16 +309,32 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), (nint)from * size);
-                    for (var i = from; i < to; i++) {
-                        handler(
-                            ref c1Offset.Get(ref cursor),
-                            ref c2Offset.Get(ref cursor),
-                            ref c3Offset.Get(ref cursor),
-                            ref c4Offset.Get(ref cursor));
-                        cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    ref var first = ref MemoryMarshal.GetReference(bytes);
+                    if (desc.Type == typeof(HList<C1, HList<C2, HList<C3, HList<C4, EmptyHList>>>>)) {
+                        VisitSequential<HList<C1, HList<C2, HList<C3, HList<C4, EmptyHList>>>>>(ref first, from, to, handler);
+                    }
+                    else {
+                        VisitSequential<byte>(ref first, from, to, handler);
                     }
                     GuardSequentialBytes(host, bytes);
+
+                    [MethodImpl(MethodImplOptions.NoInlining)]
+                    void VisitSequential<TRow>(scoped ref byte first, int from, int to, ComponentHandler<C1, C2, C3, C4> handler)
+                    {
+                        ref var c1 = ref c1Offset.Get(ref first);
+                        ref var c2 = ref c2Offset.Get(ref first);
+                        ref var c3 = ref c3Offset.Get(ref first);
+                        ref var c4 = ref c4Offset.Get(ref first);
+                        var stride = typeof(TRow) == typeof(byte) ? (nint)size : Unsafe.SizeOf<TRow>();
+                        var end = to * stride;
+                        for (var offset = from * stride; offset < end; offset += stride) {
+                            handler(
+                                ref Unsafe.AddByteOffset(ref c1, offset),
+                                ref Unsafe.AddByteOffset(ref c2, offset),
+                                ref Unsafe.AddByteOffset(ref c3, offset),
+                                ref Unsafe.AddByteOffset(ref c4, offset));
+                        }
+                    }
                 }
                 else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
@@ -331,17 +385,34 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), (nint)from * size);
-                    for (var i = from; i < to; i++) {
-                        handler(
-                            ref c1Offset.Get(ref cursor),
-                            ref c2Offset.Get(ref cursor),
-                            ref c3Offset.Get(ref cursor),
-                            ref c4Offset.Get(ref cursor),
-                            ref c5Offset.Get(ref cursor));
-                        cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    ref var first = ref MemoryMarshal.GetReference(bytes);
+                    if (desc.Type == typeof(HList<C1, HList<C2, HList<C3, HList<C4, HList<C5, EmptyHList>>>>>)) {
+                        VisitSequential<HList<C1, HList<C2, HList<C3, HList<C4, HList<C5, EmptyHList>>>>>>(ref first, from, to, handler);
+                    }
+                    else {
+                        VisitSequential<byte>(ref first, from, to, handler);
                     }
                     GuardSequentialBytes(host, bytes);
+
+                    [MethodImpl(MethodImplOptions.NoInlining)]
+                    void VisitSequential<TRow>(scoped ref byte first, int from, int to, ComponentHandler<C1, C2, C3, C4, C5> handler)
+                    {
+                        ref var c1 = ref c1Offset.Get(ref first);
+                        ref var c2 = ref c2Offset.Get(ref first);
+                        ref var c3 = ref c3Offset.Get(ref first);
+                        ref var c4 = ref c4Offset.Get(ref first);
+                        ref var c5 = ref c5Offset.Get(ref first);
+                        var stride = typeof(TRow) == typeof(byte) ? (nint)size : Unsafe.SizeOf<TRow>();
+                        var end = to * stride;
+                        for (var offset = from * stride; offset < end; offset += stride) {
+                            handler(
+                                ref Unsafe.AddByteOffset(ref c1, offset),
+                                ref Unsafe.AddByteOffset(ref c2, offset),
+                                ref Unsafe.AddByteOffset(ref c3, offset),
+                                ref Unsafe.AddByteOffset(ref c4, offset),
+                                ref Unsafe.AddByteOffset(ref c5, offset));
+                        }
+                    }
                 }
                 else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
@@ -395,18 +466,36 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), (nint)from * size);
-                    for (var i = from; i < to; i++) {
-                        handler(
-                            ref c1Offset.Get(ref cursor),
-                            ref c2Offset.Get(ref cursor),
-                            ref c3Offset.Get(ref cursor),
-                            ref c4Offset.Get(ref cursor),
-                            ref c5Offset.Get(ref cursor),
-                            ref c6Offset.Get(ref cursor));
-                        cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    ref var first = ref MemoryMarshal.GetReference(bytes);
+                    if (desc.Type == typeof(HList<C1, HList<C2, HList<C3, HList<C4, HList<C5, HList<C6, EmptyHList>>>>>>)) {
+                        VisitSequential<HList<C1, HList<C2, HList<C3, HList<C4, HList<C5, HList<C6, EmptyHList>>>>>>>(ref first, from, to, handler);
+                    }
+                    else {
+                        VisitSequential<byte>(ref first, from, to, handler);
                     }
                     GuardSequentialBytes(host, bytes);
+
+                    [MethodImpl(MethodImplOptions.NoInlining)]
+                    void VisitSequential<TRow>(scoped ref byte first, int from, int to, ComponentHandler<C1, C2, C3, C4, C5, C6> handler)
+                    {
+                        ref var c1 = ref c1Offset.Get(ref first);
+                        ref var c2 = ref c2Offset.Get(ref first);
+                        ref var c3 = ref c3Offset.Get(ref first);
+                        ref var c4 = ref c4Offset.Get(ref first);
+                        ref var c5 = ref c5Offset.Get(ref first);
+                        ref var c6 = ref c6Offset.Get(ref first);
+                        var stride = typeof(TRow) == typeof(byte) ? (nint)size : Unsafe.SizeOf<TRow>();
+                        var end = to * stride;
+                        for (var offset = from * stride; offset < end; offset += stride) {
+                            handler(
+                                ref Unsafe.AddByteOffset(ref c1, offset),
+                                ref Unsafe.AddByteOffset(ref c2, offset),
+                                ref Unsafe.AddByteOffset(ref c3, offset),
+                                ref Unsafe.AddByteOffset(ref c4, offset),
+                                ref Unsafe.AddByteOffset(ref c5, offset),
+                                ref Unsafe.AddByteOffset(ref c6, offset));
+                        }
+                    }
                 }
                 else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
