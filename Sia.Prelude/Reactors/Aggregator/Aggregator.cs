@@ -1,6 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Sia.Reactors;
 
@@ -10,7 +9,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     [AllowNull]
     private QuerySubscription _aggregationSubscription;
     private readonly Dictionary<TId, Entity> _aggrs = [];
-    private readonly Stack<HashSet<Entity>> _groupPool = new();
+    private readonly Stack<EntitySet> _groupPool = new();
 
     public Aggregation<TId> this[in TId component] => _aggrs[component].Get<Aggregation<TId>>();
 
@@ -59,6 +58,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
         _aggregationSubscription.Dispose();
         _aggregationSubscription = null;
+        _aggrs.Clear();
     }
 
     private void OnAggregationCreated(Entity entity)
@@ -126,37 +126,43 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RemoveFromAggregation(Entity entity, in TId id)
     {
-        ref var aggrEntity = ref CollectionsMarshal.GetValueRefOrNullRef(_aggrs, id);
-        if (Unsafe.IsNullRef(ref aggrEntity)) {
+        if (!_aggrs.TryGetValue(id, out var aggrEntity)) {
             return;
         }
 
-        ref var aggr = ref aggrEntity.Get<Aggregation<TId>>();
-        var group = aggr._group!;
-
+        ref var current = ref aggrEntity.Get<Aggregation<TId>>();
+        var group = current._group!;
+        var first = current.First;
         if (!group.Remove(entity)) {
             return;
         }
         World.Send(aggrEntity, new Aggregation<TId>.EntityRemoved(entity));
 
+        if (first != entity && group.Count != 0) return;
+        if (!aggrEntity.IsValid) return;
+        ref var aggr = ref aggrEntity.GetOrNullRef<Aggregation<TId>>();
+        if (Unsafe.IsNullRef(ref aggr) || aggr._group != group) return;
+
         if (group.Count == 0) {
-            var groupEntity = aggrEntity;
-            _aggrs.Remove(id);
+            _aggrs.Remove(aggr.Id);
             _groupPool.Push(group);
             aggr._group = null;
-            ReleaseAggregation(groupEntity);
+
+            var dispatcher = World.Dispatcher;
+            if (dispatcher.IsSending || dispatcher.IsFlushingAfterSendActions) {
+                var pending = aggrEntity;
+                dispatcher.RunAfterSend(() => {
+                    if (pending.IsValid) pending.Destroy();
+                });
+            }
+            else {
+                aggrEntity.Destroy();
+            }
         }
         else if (aggr.First == entity) {
-            aggr.First = group.First();
+            aggr.First = group.First;
         }
     }
-
-    private void ReleaseAggregation(Entity entity)
-        => World.Dispatcher.RunAfterSend(() => {
-            if (entity.IsValid) {
-                entity.Destroy();
-            }
-        });
 }
 
 public class Aggregator<TId> : AggregatorBase<TId>

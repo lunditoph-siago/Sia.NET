@@ -17,5 +17,5 @@ public struct Aggregation<TId>
     public readonly int Count => _group!.Count;
     public readonly bool IsReadOnly => false;
 
-    internal HashSet<Entity>? _group;
+    internal EntitySet? _group;
 }
