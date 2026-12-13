@@ -14,27 +14,26 @@ public sealed class Expander<TSpec, TState, TTree> : Expander
 
     public override void Expand(Reconciler reconciler, Entity cell)
     {
-        var props = cell.GetUnchecked<TSpec>();
-        var state = cell.GetUnchecked<TState>();
-        var cellData = cell.GetUnchecked<Cell>();
-        var prevTree = cell.GetUnchecked<PrevTree<TTree>>();
+        var location = cell.GetStateUnchecked();
+        var host = location.Host!;
+        ref var row = ref host.GetByteRef(location.Slot);
+        var layout = host.Descriptor;
+        var props = layout.GetOffsetUnchecked<TSpec>().Get(ref row);
+        var state = layout.GetOffsetUnchecked<TState>().Get(ref row);
+        var prevTree = layout.GetOffsetUnchecked<PrevTree<TTree>>().Get(ref row);
 
-        reconciler.BeginExpansion(cell);
+        reconciler.BeginExpansion(cell, in layout.GetOffsetUnchecked<Cell>().Get(ref row));
+        GraphContext ctx;
         TTree next;
         try {
             next = TSpec.Expand(props, state, new ExpandContext(reconciler, cell));
-            reconciler.CompleteExpansion(cell);
+            ctx = reconciler.CompleteExpansion(cell);
         }
         catch {
             reconciler.AbortExpansion();
             throw;
         }
 
-        cellData = cell.GetUnchecked<Cell>();
-        var ctx = new GraphContext(
-            reconciler, cell, cellData.Slots, cellData.Depth,
-            cellData.Schedule, cellData.Scope);
-        ctx.Output = cellData.Output;
         if (prevTree.Mounted) {
             TTree.Reconcile(prevTree.Value, next, ref ctx);
         }

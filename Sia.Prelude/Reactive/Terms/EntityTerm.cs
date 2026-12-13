@@ -110,11 +110,9 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
 
         public void Handle<T>()
         {
-            var offset = EntityIndexer<TList, T>.Offset;
-            ref var prevComp = ref Unsafe.As<byte, T>(ref Unsafe.AddByteOffset(
-                ref Unsafe.As<TList, byte>(ref Unsafe.AsRef(in _prev)), offset));
-            ref var nextComp = ref Unsafe.As<byte, T>(ref Unsafe.AddByteOffset(
-                ref Unsafe.As<TList, byte>(ref Unsafe.AsRef(in _next)), offset));
+            ComponentOffset<T> offset = EntityIndexer<TList, T>.Offset;
+            ref var prevComp = ref offset.Get(ref Unsafe.AsRef(in _prev));
+            ref var nextComp = ref offset.Get(ref Unsafe.AsRef(in _next));
             if (!EqualityComparer<T>.Default.Equals(prevComp, nextComp)) {
                 _target.Set(nextComp);
             }

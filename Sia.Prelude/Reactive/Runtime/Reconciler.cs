@@ -179,18 +179,17 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    internal void BeginExpansion(Entity cell)
+    internal void BeginExpansion(Entity cell, scoped in Cell data)
     {
         if (_expandingCell.IsValid) {
             throw new InvalidOperationException("Reactive expansions cannot be nested.");
         }
         _expandingCell = cell;
-        ref var data = ref cell.GetUnchecked<Cell>();
         data.States?.BeginExpansion();
         data.PendingContextDependencies?.Clear();
     }
 
-    internal void CompleteExpansion(Entity cell)
+    internal GraphContext CompleteExpansion(Entity cell)
     {
         try {
             ref var data = ref cell.GetUnchecked<Cell>();
@@ -214,6 +213,9 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             }
             (data.ContextDependencies, data.PendingContextDependencies) =
                 (current, previous);
+            return new GraphContext(this, cell, data.Slots, data.Depth, data.Schedule, data.Scope) {
+                Output = data.Output,
+            };
         }
         finally {
             _expandingCell = default;
