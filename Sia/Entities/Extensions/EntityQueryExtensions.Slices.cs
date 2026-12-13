@@ -15,7 +15,7 @@ public static partial class EntityQueryExtensions
         for (var h = 0; h < hostCount; h++) {
             var host = hosts[h];
             var count = host.Count;
-            if (count == 0) {
+            if (count <= 0) {
                 continue;
             }
             HostVersionGuard version = default;
@@ -25,20 +25,22 @@ public static partial class EntityQueryExtensions
             var size = desc.MemorySize;
 
             if (host.TryGetSequentialBytes(out var bytes)) {
+                var stride = (nint)size;
                 ref var cursor = ref MemoryMarshal.GetReference(bytes);
                 for (var i = 0; i < count; i++) {
                     handler.Handle(ref c1Offset.Get(ref cursor));
-                    cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    cursor = ref Unsafe.AddByteOffset(ref cursor, stride);
                 }
                 GuardSequentialBytes(host, bytes);
             }
             else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
+                    var snapshot = rows;
                     do {
                         handler.Handle(ref c1Offset.Get(ref cursor));
                         cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    } while (++i < end && rows.IsCurrent);
+                    } while (++i < end && snapshot.IsCurrent);
                 }
             }
             else {
@@ -60,7 +62,7 @@ public static partial class EntityQueryExtensions
         for (var h = 0; h < hostCount; h++) {
             var host = hosts[h];
             var count = host.Count;
-            if (count == 0) {
+            if (count <= 0) {
                 continue;
             }
             HostVersionGuard version = default;
@@ -71,24 +73,26 @@ public static partial class EntityQueryExtensions
             var size = desc.MemorySize;
 
             if (host.TryGetSequentialBytes(out var bytes)) {
+                var stride = (nint)size;
                 ref var cursor = ref MemoryMarshal.GetReference(bytes);
                 for (var i = 0; i < count; i++) {
                     handler.Handle(
                         ref c1Offset.Get(ref cursor),
                         ref c2Offset.Get(ref cursor));
-                    cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    cursor = ref Unsafe.AddByteOffset(ref cursor, stride);
                 }
                 GuardSequentialBytes(host, bytes);
             }
             else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
+                    var snapshot = rows;
                     do {
                         handler.Handle(
                             ref c1Offset.Get(ref cursor),
                             ref c2Offset.Get(ref cursor));
                         cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    } while (++i < end && rows.IsCurrent);
+                    } while (++i < end && snapshot.IsCurrent);
                 }
             }
             else {
@@ -112,7 +116,7 @@ public static partial class EntityQueryExtensions
         for (var h = 0; h < hostCount; h++) {
             var host = hosts[h];
             var count = host.Count;
-            if (count == 0) {
+            if (count <= 0) {
                 continue;
             }
             HostVersionGuard version = default;
@@ -124,26 +128,28 @@ public static partial class EntityQueryExtensions
             var size = desc.MemorySize;
 
             if (host.TryGetSequentialBytes(out var bytes)) {
+                var stride = (nint)size;
                 ref var cursor = ref MemoryMarshal.GetReference(bytes);
                 for (var i = 0; i < count; i++) {
                     handler.Handle(
                         ref c1Offset.Get(ref cursor),
                         ref c2Offset.Get(ref cursor),
                         ref c3Offset.Get(ref cursor));
-                    cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    cursor = ref Unsafe.AddByteOffset(ref cursor, stride);
                 }
                 GuardSequentialBytes(host, bytes);
             }
             else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
+                    var snapshot = rows;
                     do {
                         handler.Handle(
                             ref c1Offset.Get(ref cursor),
                             ref c2Offset.Get(ref cursor),
                             ref c3Offset.Get(ref cursor));
                         cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    } while (++i < end && rows.IsCurrent);
+                    } while (++i < end && snapshot.IsCurrent);
                 }
             }
             else {
@@ -168,7 +174,7 @@ public static partial class EntityQueryExtensions
         for (var h = 0; h < hostCount; h++) {
             var host = hosts[h];
             var count = host.Count;
-            if (count == 0) {
+            if (count <= 0) {
                 continue;
             }
             HostVersionGuard version = default;
@@ -181,6 +187,7 @@ public static partial class EntityQueryExtensions
             var size = desc.MemorySize;
 
             if (host.TryGetSequentialBytes(out var bytes)) {
+                var stride = (nint)size;
                 ref var cursor = ref MemoryMarshal.GetReference(bytes);
                 for (var i = 0; i < count; i++) {
                     handler.Handle(
@@ -188,13 +195,14 @@ public static partial class EntityQueryExtensions
                         ref c2Offset.Get(ref cursor),
                         ref c3Offset.Get(ref cursor),
                         ref c4Offset.Get(ref cursor));
-                    cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    cursor = ref Unsafe.AddByteOffset(ref cursor, stride);
                 }
                 GuardSequentialBytes(host, bytes);
             }
             else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
+                    var snapshot = rows;
                     do {
                         handler.Handle(
                             ref c1Offset.Get(ref cursor),
@@ -202,7 +210,7 @@ public static partial class EntityQueryExtensions
                             ref c3Offset.Get(ref cursor),
                             ref c4Offset.Get(ref cursor));
                         cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    } while (++i < end && rows.IsCurrent);
+                    } while (++i < end && snapshot.IsCurrent);
                 }
             }
             else {
@@ -227,7 +235,7 @@ public static partial class EntityQueryExtensions
         for (var h = 0; h < hostCount; h++) {
             var host = hosts[h];
             var count = host.Count;
-            if (count == 0) continue;
+            if (count <= 0) continue;
             HostVersionGuard version = default;
             version.Capture(host);
             var desc = host.Descriptor;
@@ -238,6 +246,7 @@ public static partial class EntityQueryExtensions
             var c5Offset = desc.GetOffset<C5>();
             var size = desc.MemorySize;
             if (host.TryGetSequentialBytes(out var bytes)) {
+                var stride = (nint)size;
                 ref var cursor = ref MemoryMarshal.GetReference(bytes);
                 for (var i = 0; i < count; i++) {
                     handler.Handle(
@@ -246,13 +255,14 @@ public static partial class EntityQueryExtensions
                         ref c3Offset.Get(ref cursor),
                         ref c4Offset.Get(ref cursor),
                         ref c5Offset.Get(ref cursor));
-                    cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    cursor = ref Unsafe.AddByteOffset(ref cursor, stride);
                 }
                 GuardSequentialBytes(host, bytes);
             }
             else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
+                    var snapshot = rows;
                     do {
                         handler.Handle(
                             ref c1Offset.Get(ref cursor),
@@ -261,7 +271,7 @@ public static partial class EntityQueryExtensions
                             ref c4Offset.Get(ref cursor),
                             ref c5Offset.Get(ref cursor));
                         cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    } while (++i < end && rows.IsCurrent);
+                    } while (++i < end && snapshot.IsCurrent);
                 }
             }
             else {
@@ -287,7 +297,7 @@ public static partial class EntityQueryExtensions
         for (var h = 0; h < hostCount; h++) {
             var host = hosts[h];
             var count = host.Count;
-            if (count == 0) continue;
+            if (count <= 0) continue;
             HostVersionGuard version = default;
             version.Capture(host);
             var desc = host.Descriptor;
@@ -299,6 +309,7 @@ public static partial class EntityQueryExtensions
             var c6Offset = desc.GetOffset<C6>();
             var size = desc.MemorySize;
             if (host.TryGetSequentialBytes(out var bytes)) {
+                var stride = (nint)size;
                 ref var cursor = ref MemoryMarshal.GetReference(bytes);
                 for (var i = 0; i < count; i++) {
                     handler.Handle(
@@ -308,13 +319,14 @@ public static partial class EntityQueryExtensions
                         ref c4Offset.Get(ref cursor),
                         ref c5Offset.Get(ref cursor),
                         ref c6Offset.Get(ref cursor));
-                    cursor = ref Unsafe.AddByteOffset(ref cursor, size);
+                    cursor = ref Unsafe.AddByteOffset(ref cursor, stride);
                 }
                 GuardSequentialBytes(host, bytes);
             }
             else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
+                    var snapshot = rows;
                     do {
                         handler.Handle(
                             ref c1Offset.Get(ref cursor),
@@ -324,7 +336,7 @@ public static partial class EntityQueryExtensions
                             ref c5Offset.Get(ref cursor),
                             ref c6Offset.Get(ref cursor));
                         cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    } while (++i < end && rows.IsCurrent);
+                    } while (++i < end && snapshot.IsCurrent);
                 }
             }
             else {
