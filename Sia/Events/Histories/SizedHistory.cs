@@ -60,8 +60,14 @@ public class SizedHistory<TTarget, TEvent>(int capacity) : IHistory<TTarget, TEv
             if (value == field) return;
 
             var count = Math.Min(Count, value);
+            var events = _events.Span[..Count];
+            var newer = Math.Min(_first, count);
+            var older = count - newer;
             var newMem = MemoryOwner<EventPair<TTarget, TEvent>>.Allocate(value);
-            CopyLatestTo(newMem.Span[..count]);
+            var destination = newMem.Span;
+            events[^older..].CopyTo(destination);
+            events.Slice(_first - newer, newer).CopyTo(destination[older..]);
+
             ReleaseEvents();
             _events = newMem;
             _first = 0;
@@ -76,7 +82,8 @@ public class SizedHistory<TTarget, TEvent>(int capacity) : IHistory<TTarget, TEv
             if ((uint)index >= (uint)Count) {
                 throw new IndexOutOfRangeException("Index out of range");
             }
-            return _events.Span[PhysicalIndex(index)];
+            var tail = Capacity - _first;
+            return _events.Span[index < tail ? _first + index : index - tail];
         }
     }
 
@@ -88,12 +95,6 @@ public class SizedHistory<TTarget, TEvent>(int capacity) : IHistory<TTarget, TEv
     public MemoryOwner<EventPair<TTarget, TEvent>> _events = MemoryOwner<EventPair<TTarget, TEvent>>.Allocate(capacity);
 
     private bool _disposed;
-
-    private int PhysicalIndex(int index)
-    {
-        var tail = Capacity - _first;
-        return index < tail ? _first + index : index - tail;
-    }
 
     public void Record(in TTarget target, in TEvent e)
     {
@@ -123,22 +124,18 @@ public class SizedHistory<TTarget, TEvent>(int capacity) : IHistory<TTarget, TEv
         return index < 0 ? -1 : Count - _first + index;
     }
 
-    private void CopyLatestTo(Span<EventPair<TTarget, TEvent>> destination)
-    {
-        var events = _events.Span;
-        var start = PhysicalIndex(Count - destination.Length);
-        var length = Math.Min(destination.Length, Capacity - start);
-        events.Slice(start, length).CopyTo(destination);
-        events[..(destination.Length - length)].CopyTo(destination[length..]);
-    }
-
     public void CopyTo(EventPair<TTarget, TEvent>[] array, int arrayIndex)
-        => CopyLatestTo(array.AsSpan(arrayIndex, Count));
+    {
+        var events = _events.Span[..Count];
+        var destination = array.AsSpan(arrayIndex, Count);
+        events[_first..].CopyTo(destination);
+        events[.._first].CopyTo(destination[^_first..]);
+    }
 
     public EventPair<TTarget, TEvent>[] ToArray()
     {
         var result = new EventPair<TTarget, TEvent>[Count];
-        CopyLatestTo(result);
+        CopyTo(result, 0);
         return result;
     }
 
