@@ -6,7 +6,175 @@ namespace Sia;
 
 internal static class EntityExtensionsCommon
 {
-    public const int MinimumManagedSliceLength = 64;
+    public const int MinimumTypedSliceLength = 64;
+
+    public interface ISequentialSlice
+    {
+        void Visit<TRow>(ref TRow first, nint stride, int from, int to);
+    }
+
+    public static void VisitSequential<TSlice>(
+        EntityDescriptor desc, scoped Span<byte> bytes, int from, int to, TSlice slice)
+        where TSlice : struct, ISequentialSlice
+    {
+        if (to - from < MinimumTypedSliceLength) {
+            slice.Visit(ref MemoryMarshal.GetReference(bytes), desc.MemorySize, from, to);
+            return;
+        }
+
+        // Separate the delegate profiles of different layouts in the hot loop.
+        var rows = new SequentialRows<TSlice>(bytes, from, to, slice);
+        desc.HandleType(ref rows);
+    }
+
+    private readonly ref struct SequentialRows<TSlice>(Span<byte> bytes, int from, int to, TSlice slice)
+        : IGenericStructTypeHandler<IHList> where TSlice : struct, ISequentialSlice
+    {
+        private readonly ref byte _first = ref MemoryMarshal.GetReference(bytes);
+
+        public void Handle<TEntity>() where TEntity : struct, IHList
+            => slice.Visit(ref Unsafe.As<byte, TEntity>(ref _first), Unsafe.SizeOf<TEntity>(), from, to);
+    }
+
+    public readonly struct ComponentSlice<C1>(
+        ComponentHandler<C1> handler,
+        ComponentOffset<C1> c1Offset)
+        : ISequentialSlice
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Visit<TRow>(ref TRow first, nint stride, int from, int to)
+        {
+            var action = handler;
+            ref var c1 = ref c1Offset.Get(ref first);
+            var end = to * stride;
+            for (var offset = from * stride; offset < end; offset += stride) {
+                action(ref Unsafe.AddByteOffset(ref c1, offset));
+            }
+        }
+    }
+
+    public readonly struct ComponentSlice<C1, C2>(
+        ComponentHandler<C1, C2> handler,
+        ComponentOffset<C1> c1Offset, ComponentOffset<C2> c2Offset)
+        : ISequentialSlice
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Visit<TRow>(ref TRow first, nint stride, int from, int to)
+        {
+            var action = handler;
+            ref var c1 = ref c1Offset.Get(ref first);
+            ref var c2 = ref c2Offset.Get(ref first);
+            var end = to * stride;
+            for (var offset = from * stride; offset < end; offset += stride) {
+                action(
+                    ref Unsafe.AddByteOffset(ref c1, offset),
+                    ref Unsafe.AddByteOffset(ref c2, offset));
+            }
+        }
+    }
+
+    public readonly struct ComponentSlice<C1, C2, C3>(
+        ComponentHandler<C1, C2, C3> handler,
+        ComponentOffset<C1> c1Offset, ComponentOffset<C2> c2Offset, ComponentOffset<C3> c3Offset)
+        : ISequentialSlice
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Visit<TRow>(ref TRow first, nint stride, int from, int to)
+        {
+            var action = handler;
+            ref var c1 = ref c1Offset.Get(ref first);
+            ref var c2 = ref c2Offset.Get(ref first);
+            ref var c3 = ref c3Offset.Get(ref first);
+            var end = to * stride;
+            for (var offset = from * stride; offset < end; offset += stride) {
+                action(
+                    ref Unsafe.AddByteOffset(ref c1, offset),
+                    ref Unsafe.AddByteOffset(ref c2, offset),
+                    ref Unsafe.AddByteOffset(ref c3, offset));
+            }
+        }
+    }
+
+    public readonly struct ComponentSlice<C1, C2, C3, C4>(
+        ComponentHandler<C1, C2, C3, C4> handler,
+        ComponentOffset<C1> c1Offset, ComponentOffset<C2> c2Offset, ComponentOffset<C3> c3Offset,
+        ComponentOffset<C4> c4Offset)
+        : ISequentialSlice
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Visit<TRow>(ref TRow first, nint stride, int from, int to)
+        {
+            var action = handler;
+            ref var c1 = ref c1Offset.Get(ref first);
+            ref var c2 = ref c2Offset.Get(ref first);
+            ref var c3 = ref c3Offset.Get(ref first);
+            ref var c4 = ref c4Offset.Get(ref first);
+            var end = to * stride;
+            for (var offset = from * stride; offset < end; offset += stride) {
+                action(
+                    ref Unsafe.AddByteOffset(ref c1, offset),
+                    ref Unsafe.AddByteOffset(ref c2, offset),
+                    ref Unsafe.AddByteOffset(ref c3, offset),
+                    ref Unsafe.AddByteOffset(ref c4, offset));
+            }
+        }
+    }
+
+    public readonly struct ComponentSlice<C1, C2, C3, C4, C5>(
+        ComponentHandler<C1, C2, C3, C4, C5> handler,
+        ComponentOffset<C1> c1Offset, ComponentOffset<C2> c2Offset, ComponentOffset<C3> c3Offset,
+        ComponentOffset<C4> c4Offset, ComponentOffset<C5> c5Offset)
+        : ISequentialSlice
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Visit<TRow>(ref TRow first, nint stride, int from, int to)
+        {
+            var action = handler;
+            ref var c1 = ref c1Offset.Get(ref first);
+            ref var c2 = ref c2Offset.Get(ref first);
+            ref var c3 = ref c3Offset.Get(ref first);
+            ref var c4 = ref c4Offset.Get(ref first);
+            ref var c5 = ref c5Offset.Get(ref first);
+            var end = to * stride;
+            for (var offset = from * stride; offset < end; offset += stride) {
+                action(
+                    ref Unsafe.AddByteOffset(ref c1, offset),
+                    ref Unsafe.AddByteOffset(ref c2, offset),
+                    ref Unsafe.AddByteOffset(ref c3, offset),
+                    ref Unsafe.AddByteOffset(ref c4, offset),
+                    ref Unsafe.AddByteOffset(ref c5, offset));
+            }
+        }
+    }
+
+    public readonly struct ComponentSlice<C1, C2, C3, C4, C5, C6>(
+        ComponentHandler<C1, C2, C3, C4, C5, C6> handler,
+        ComponentOffset<C1> c1Offset, ComponentOffset<C2> c2Offset, ComponentOffset<C3> c3Offset,
+        ComponentOffset<C4> c4Offset, ComponentOffset<C5> c5Offset, ComponentOffset<C6> c6Offset)
+        : ISequentialSlice
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Visit<TRow>(ref TRow first, nint stride, int from, int to)
+        {
+            var action = handler;
+            ref var c1 = ref c1Offset.Get(ref first);
+            ref var c2 = ref c2Offset.Get(ref first);
+            ref var c3 = ref c3Offset.Get(ref first);
+            ref var c4 = ref c4Offset.Get(ref first);
+            ref var c5 = ref c5Offset.Get(ref first);
+            ref var c6 = ref c6Offset.Get(ref first);
+            var end = to * stride;
+            for (var offset = from * stride; offset < end; offset += stride) {
+                action(
+                    ref Unsafe.AddByteOffset(ref c1, offset),
+                    ref Unsafe.AddByteOffset(ref c2, offset),
+                    ref Unsafe.AddByteOffset(ref c3, offset),
+                    ref Unsafe.AddByteOffset(ref c4, offset),
+                    ref Unsafe.AddByteOffset(ref c5, offset),
+                    ref Unsafe.AddByteOffset(ref c6, offset));
+            }
+        }
+    }
 
     public ref struct ManagedRows(IEntityHost host) : IGenericStructTypeHandler<IHList>
     {

@@ -114,16 +114,11 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    var stride = (nint)size;
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), from * stride);
-                    ref C1 c1 = ref c1Offset.Get(ref cursor);
-                    for (var i = from; i < to; i++) {
-                        handler(ref c1);
-                        c1 = ref Unsafe.AddByteOffset(ref c1, stride);
-                    }
+                    VisitSequential(desc, bytes, from, to,
+                        new ComponentSlice<C1>(handler, c1Offset));
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -161,18 +156,11 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    var stride = (nint)size;
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), from * stride);
-                    ref C1 c1 = ref c1Offset.Get(ref cursor);
-                    ref C2 c2 = ref c2Offset.Get(ref cursor);
-                    for (var i = from; i < to; i++) {
-                        handler(ref c1, ref c2);
-                        c1 = ref Unsafe.AddByteOffset(ref c1, stride);
-                        c2 = ref Unsafe.AddByteOffset(ref c2, stride);
-                    }
+                    VisitSequential(desc, bytes, from, to,
+                        new ComponentSlice<C1, C2>(handler, c1Offset, c2Offset));
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -215,17 +203,11 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), (nint)from * size);
-                    for (var i = from; i < to; i++) {
-                        handler(
-                            ref c1Offset.Get(ref cursor),
-                            ref c2Offset.Get(ref cursor),
-                            ref c3Offset.Get(ref cursor));
-                        cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    }
+                    VisitSequential(desc, bytes, from, to,
+                        new ComponentSlice<C1, C2, C3>(handler, c1Offset, c2Offset, c3Offset));
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -271,18 +253,11 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), (nint)from * size);
-                    for (var i = from; i < to; i++) {
-                        handler(
-                            ref c1Offset.Get(ref cursor),
-                            ref c2Offset.Get(ref cursor),
-                            ref c3Offset.Get(ref cursor),
-                            ref c4Offset.Get(ref cursor));
-                        cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    }
+                    VisitSequential(desc, bytes, from, to,
+                        new ComponentSlice<C1, C2, C3, C4>(handler, c1Offset, c2Offset, c3Offset, c4Offset));
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -331,19 +306,11 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), (nint)from * size);
-                    for (var i = from; i < to; i++) {
-                        handler(
-                            ref c1Offset.Get(ref cursor),
-                            ref c2Offset.Get(ref cursor),
-                            ref c3Offset.Get(ref cursor),
-                            ref c4Offset.Get(ref cursor),
-                            ref c5Offset.Get(ref cursor));
-                        cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    }
+                    VisitSequential(desc, bytes, from, to,
+                        new ComponentSlice<C1, C2, C3, C4, C5>(handler, c1Offset, c2Offset, c3Offset, c4Offset, c5Offset));
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -395,20 +362,11 @@ public static partial class EntityHostExtensions
                 var size = desc.MemorySize;
 
                 if (host.TryGetSequentialBytes(out var bytes)) {
-                    ref var cursor = ref Unsafe.AddByteOffset(ref MemoryMarshal.GetReference(bytes), (nint)from * size);
-                    for (var i = from; i < to; i++) {
-                        handler(
-                            ref c1Offset.Get(ref cursor),
-                            ref c2Offset.Get(ref cursor),
-                            ref c3Offset.Get(ref cursor),
-                            ref c4Offset.Get(ref cursor),
-                            ref c5Offset.Get(ref cursor),
-                            ref c6Offset.Get(ref cursor));
-                        cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                    }
+                    VisitSequential(desc, bytes, from, to,
+                        new ComponentSlice<C1, C2, C3, C4, C5, C6>(handler, c1Offset, c2Offset, c3Offset, c4Offset, c5Offset, c6Offset));
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -467,7 +425,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -518,7 +476,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -573,7 +531,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -632,7 +590,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -695,7 +653,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -762,7 +720,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -966,7 +924,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1017,7 +975,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1072,7 +1030,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1131,7 +1089,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1194,7 +1152,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1261,7 +1219,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1322,7 +1280,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1374,7 +1332,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1430,7 +1388,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1490,7 +1448,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1554,7 +1512,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1622,7 +1580,7 @@ public static partial class EntityHostExtensions
                     }
                     GuardSequentialBytes(host, bytes);
                 }
-                else if (to - from >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                     VisitManaged(rows, from, to, entities, userData, handler);
 
                     [MethodImpl(MethodImplOptions.NoInlining)]
