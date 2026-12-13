@@ -11,7 +11,7 @@ internal static class EntityExtensionsCommon
     public ref struct ManagedRows(IEntityHost host) : IGenericStructTypeHandler<IHList>
     {
         private ref readonly Array? _retainedArray;
-        private Array? _array;
+        private Array? _snapshot;
 
         public static bool TryGet(IEntityHost host, EntityDescriptor desc, out ManagedRows rows)
         {
@@ -31,12 +31,12 @@ internal static class EntityExtensionsCommon
         public ref byte Borrow(int start, int to, out int end)
         {
             // Read before borrowing. The first borrow of a rental can itself change the retained array.
-            _array = Volatile.Read(in _retainedArray);
-            end = _array is null ? start + 1 : Math.Min(to, _array.Length);
+            _snapshot = Volatile.Read(in _retainedArray);
+            end = _snapshot is null ? start + 1 : Math.Min(to, _snapshot.Length);
             return ref host.GetByteRef(start);
         }
 
-        public readonly bool IsCurrent => ReferenceEquals(_array, Volatile.Read(in _retainedArray));
+        public readonly bool IsCurrent => ReferenceEquals(_snapshot, Volatile.Read(in _retainedArray));
     }
 
     public readonly struct RecordData<TRecorder, TResult>(TRecorder recorder, RecordingOutput<TResult> output)
