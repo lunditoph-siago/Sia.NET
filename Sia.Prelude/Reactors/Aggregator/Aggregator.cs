@@ -9,7 +9,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     [AllowNull]
     private QuerySubscription _aggregationSubscription;
     private readonly Dictionary<TId, Entity> _aggrs = [];
-    private readonly Stack<AggregationMembers> _groupPool = new();
+    private readonly Stack<EntitySet> _groupPool = new();
 
     public Aggregation<TId> this[in TId component] => _aggrs[component].Get<Aggregation<TId>>();
 
@@ -37,7 +37,6 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             var group = aggr._group;
             if (group != null) {
                 group.Clear();
-                group.ResetOrder();
                 _groupPool.Push(group);
             }
             aggr.Aggregator = null;
@@ -125,19 +124,21 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             return;
         }
 
-        var group = aggrEntity.Get<Aggregation<TId>>()._group!;
+        ref var current = ref aggrEntity.Get<Aggregation<TId>>();
+        var group = current._group!;
+        var first = current.First;
         if (!group.Remove(entity)) {
             return;
         }
         World.Send(aggrEntity, new Aggregation<TId>.EntityRemoved(entity));
 
+        if (first != entity && group.Count != 0) return;
         if (!aggrEntity.IsValid) return;
         ref var aggr = ref aggrEntity.GetOrNullRef<Aggregation<TId>>();
         if (Unsafe.IsNullRef(ref aggr) || aggr._group != group) return;
 
         if (group.Count == 0) {
             _aggrs.Remove(aggr.Id);
-            group.ResetOrder();
             _groupPool.Push(group);
             aggr._group = null;
 
@@ -153,7 +154,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             }
         }
         else if (aggr.First == entity) {
-            aggr.First = group.NextFirst();
+            aggr.First = group.First;
         }
     }
 }
