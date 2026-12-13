@@ -51,6 +51,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
         _aggregationSubscription.Dispose();
         _aggregationSubscription = null;
+        _aggrs.Clear();
     }
 
     private void OnAggregationCreated(Entity entity)

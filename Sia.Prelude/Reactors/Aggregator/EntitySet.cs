@@ -1,11 +1,12 @@
 using System.Collections;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Sia.Reactors;
 
 internal sealed class EntitySet : IReadOnlySet<Entity>
 {
-    // Head belongs to the bucket at this index. Only Entity and Next move with a dense slot.
+    // Head indexes a bucket. Next links occupied slots in that bucket or free slots for reuse.
     private struct Entry
     {
         public Entity Entity;
@@ -14,16 +15,32 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
     }
 
     private Entry[] _entries = new Entry[2];
+    private ulong[] _occupied = new ulong[1];
+    private int _free;
+    private int _firstWord;
     private int _version;
 
     public int Count { get; private set; }
-    public Entity First => _entries[0].Entity;
+
+    public Entity First {
+        get {
+            var word = _firstWord;
+            while (_occupied[word] == 0) word++;
+            _firstWord = word;
+            return _entries[(word << 6) + BitOperations.TrailingZeroCount(_occupied[word])].Entity;
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ref int Bucket(Entry[] entries, Entity entity)
     {
-        var hash = unchecked((uint)entity.Id.Value * 0x9E3779B9u);
-        return ref entries[hash >> int.LeadingZeroCount(entries.Length - 1)].Head;
+        var id = (uint)entity.Id.Value;
+        var length = (uint)entries.Length;
+        // Keep consecutive IDs together and spread the starting buckets of successive blocks.
+        var bits = BitOperations.Log2(length);
+        var block = unchecked((id >> bits) * 0x9E3779B9u);
+        var index = unchecked(id + (block >> (32 - bits))) & (length - 1);
+        return ref entries[index].Head;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -41,7 +58,6 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
 
     public bool Contains(Entity entity) => Find(entity) != 0;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Add(Entity entity)
     {
         ref var link = ref Find(entity);
@@ -50,8 +66,18 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
             Grow();
             link = ref Find(entity);
         }
-        _entries[Count].Entity = entity;
-        link = ++Count;
+
+        var index = _free == 0 ? Count : _free - 1;
+        ref var entry = ref _entries[index];
+        if (_free != 0) _free = entry.Next;
+        entry.Entity = entity;
+        entry.Next = 0;
+        link = index + 1;
+
+        var word = index >> 6;
+        _occupied[word] |= 1UL << index;
+        _firstWord = Math.Min(_firstWord, word);
+        Count++;
         _version++;
         return true;
     }
@@ -66,6 +92,7 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
             entries[i].Next = head;
             head = i + 1;
         }
+        if (entries.Length > 64) Array.Resize(ref _occupied, entries.Length >> 6);
         _entries = entries;
     }
 
@@ -75,41 +102,36 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
         ref var link = ref Find(entity);
         if (link == 0) return false;
 
-        var entries = _entries;
         var index = link - 1;
-        ref var entry = ref entries[index];
+        ref var entry = ref _entries[index];
         link = entry.Next;
-        var lastIndex = --Count;
-        ref var last = ref entries[lastIndex];
-        if (index != lastIndex) {
-            ref var tail = ref Bucket(entries, last.Entity);
-            while (tail != lastIndex + 1) {
-                tail = ref entries[tail - 1].Next;
-            }
-            tail = index + 1;
-            entry.Entity = last.Entity;
-            entry.Next = last.Next;
-        }
-        last.Entity = default;
-        last.Next = 0;
+        entry.Entity = default;
+        entry.Next = _free;
+        Count--;
+        _free = Count == 0 ? 0 : index + 1;
+        _occupied[index >> 6] &= ~(1UL << index);
         return true;
     }
 
     public void Clear()
     {
         Array.Clear(_entries);
+        Array.Clear(_occupied);
+        _firstWord = 0;
+        _free = 0;
         Count = 0;
     }
 
     public IEnumerator<Entity> GetEnumerator()
     {
         var version = _version;
-        for (var i = 0; i < Count;) {
-            var entity = _entries[i].Entity;
-            yield return entity;
-            if (version != _version) throw new InvalidOperationException("The group changed during enumeration.");
-            // Removing the current member moves the tail into this slot.
-            if (_entries[i].Entity == entity) i++;
+        for (var word = _firstWord; word < _occupied.Length; word++) {
+            var bits = _occupied[word];
+            while (bits != 0) {
+                yield return _entries[(word << 6) + BitOperations.TrailingZeroCount(bits)].Entity;
+                if (version != _version) throw new InvalidOperationException("The group changed during enumeration.");
+                bits = (bits & (bits - 1)) & _occupied[word];
+            }
         }
     }
 
@@ -151,8 +173,8 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
     private (int Matched, bool Extra) Compare(IEnumerable<Entity> other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        var words = (Count + 31) >> 5;
-        Span<uint> seen = words <= 128 ? stackalloc uint[words] : new uint[words];
+        var words = _occupied.Length;
+        Span<ulong> seen = words <= 64 ? stackalloc ulong[words] : new ulong[words];
         seen.Clear();
         var matched = 0;
         var extra = false;
@@ -162,8 +184,8 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
                 extra = true;
                 continue;
             }
-            ref var word = ref seen[index >> 5];
-            var bit = 1u << index;
+            ref var word = ref seen[index >> 6];
+            var bit = 1UL << index;
             if ((word & bit) != 0) continue;
             word |= bit;
             matched++;

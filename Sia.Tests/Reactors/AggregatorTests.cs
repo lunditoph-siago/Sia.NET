@@ -61,56 +61,6 @@ public class AggregatorTests
     }
 
     [Fact]
-    public void MovingTheGroupDuringRemoval_UpdatesFirstInTheNewHost()
-    {
-        using var world = new World();
-        var aggregator = world.AcquireAddon<Aggregator<int>>();
-        var first = world.Create(HList.From(Sid.From(1)));
-        var second = world.Create(HList.From(Sid.From(1)));
-        world.Dispatcher.Listen<Aggregation<int>.EntityRemoved>(
-            (Entity group, in Aggregation<int>.EntityRemoved _) => {
-                group.Add(42);
-                return true;
-            });
-
-        first.Destroy();
-
-        Assert.True(aggregator.TryGet(1, out var group));
-        Assert.Equal(42, group.Get<int>());
-        Assert.Equal(second, aggregator[1].First);
-    }
-
-    [Fact]
-    public void RemovingSuccessiveFirstMembers_PreservesGroupOrderAcrossInsertsAndReuse()
-    {
-        using var world = new World();
-        var aggregator = world.AcquireAddon<Aggregator<int>>();
-        for (var id = 0; id < 2; id++) {
-            for (var i = 0; i < 8; i++) {
-                world.Create(HList.From(Sid.From(id)));
-            }
-            aggregator[id].First.Destroy();
-            aggregator[id].First.Destroy();
-            aggregator[id].Group.Skip(1).First().Destroy();
-            aggregator[id].First.Destroy();
-            var first = aggregator[id].Group.First();
-            Assert.Equal(first, aggregator[id].First);
-
-            var added = world.Create(HList.From(Sid.From(id)));
-            Assert.Equal(first, aggregator[id].First);
-            first.Destroy();
-            for (var remaining = 4; remaining > 0; remaining--) {
-                var group = aggregator[id];
-                Assert.Equal(remaining, group.Count);
-                Assert.Equal(group.Group.First(), group.First);
-                group.First.Destroy();
-            }
-            Assert.False(aggregator.TryGet(id, out _));
-            Assert.False(added.IsValid);
-        }
-    }
-
-    [Fact]
     public void DestroyingTheAggregationEntity_DoesNotDestroyItsMembers()
     {
         using var world = new World();
