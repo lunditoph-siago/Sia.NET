@@ -28,15 +28,15 @@ public sealed class QuerySubscription : IDisposable
     private HashSet<Entity>? _pendingEntities;
     private bool _disposed;
 
-    private readonly struct HostSnapshot(Entity[]? buffer, int count) : IDisposable
+    private readonly record struct HostSnapshot(
+        IReactiveEntityHost Host, Entity[]? Buffer = null, int Count = 0) : IDisposable
     {
-        public bool IsEmpty => count == 0;
-        public ReadOnlySpan<Entity> Entities => buffer.AsSpan(0, count);
+        public ReadOnlySpan<Entity> Entities => Buffer.AsSpan(0, Count);
 
         public void Dispose()
         {
-            if (buffer is not null) {
-                ArrayPool<Entity>.Shared.Return(buffer, clearArray: true);
+            if (Buffer is not null) {
+                ArrayPool<Entity>.Shared.Return(Buffer, clearArray: true);
             }
         }
     }
@@ -87,11 +87,18 @@ public sealed class QuerySubscription : IDisposable
 
     private void ReplayExistingHosts()
     {
-        var hosts = Query.Hosts.ToArray();
-        var snapshots = new HostSnapshot[hosts.Length];
+        var hosts = Query.Hosts;
+        var count = hosts.Count;
+        if (count == 0) return;
+
+        _memberHosts.EnsureCapacity(count);
+        var snapshots = new HostSnapshot[count];
+        for (var i = 0; i < count; i++) {
+            snapshots[i] = new(hosts[i]);
+        }
         try {
-            for (var i = 0; i < hosts.Length; i++) {
-                snapshots[i] = AttachHost(hosts[i]);
+            foreach (ref var snapshot in snapshots.AsSpan()) {
+                snapshot = AttachHost(snapshot.Host);
             }
             ReplayAdded(snapshots);
         }
@@ -106,7 +113,7 @@ public sealed class QuerySubscription : IDisposable
     {
         using var snapshot = AttachHost(host);
         try {
-            if (!snapshot.IsEmpty) {
+            if (snapshot.Count != 0) {
                 ReplayAdded([snapshot]);
             }
         }
@@ -136,7 +143,7 @@ public sealed class QuerySubscription : IDisposable
             if (entities.IsEmpty) return default;
             var buffer = ArrayPool<Entity>.Shared.Rent(entities.Length);
             entities.CopyTo(buffer);
-            return new(buffer, entities.Length);
+            return new(host, buffer, entities.Length);
         }
         catch (Exception error) {
             _memberHosts.Remove(host);
@@ -146,15 +153,19 @@ public sealed class QuerySubscription : IDisposable
 
     private void ReplayAdded(HostSnapshot[] snapshots)
     {
-        var cursor = new ReplayCursor(snapshots, _activeReplay);
+        var first = 0;
+        while (first < snapshots.Length && snapshots[first].Count == 0) first++;
+        if (first == snapshots.Length) return;
+
+        var cursor = new ReplayCursor(snapshots, _activeReplay) { SnapshotIndex = first };
         _activeReplay = cursor;
         if (_pendingEntities is { } pendingEntities) {
             cursor.AddRemainingEntities(pendingEntities);
         }
 
         try {
-            var hostIndex = -1;
             while (cursor.SnapshotIndex < snapshots.Length && !_disposed) {
+                var hostIndex = cursor.SnapshotIndex;
                 var entities = snapshots[cursor.SnapshotIndex].Entities;
                 while (cursor.EntityIndex < entities.Length && !_disposed) {
                     var entity = entities[cursor.EntityIndex++];
