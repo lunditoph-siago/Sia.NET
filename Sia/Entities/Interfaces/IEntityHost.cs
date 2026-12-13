@@ -65,6 +65,17 @@ public interface IReactiveEntityHost : IEntityHost
     event EntityHandler? OnEntityReleased;
     event EntityMigrationHandler? OnEntityMovedOut;
     event EntityMigrationHandler? OnEntityMovedIn;
+
+    // World hosts publish to indexes before creation callbacks and remove from them after move vetoes.
+    internal event EntityHandler? OnEntityPublishing {
+        add => OnEntityCreated += value;
+        remove => OnEntityCreated -= value;
+    }
+
+    internal event EntityMigrationHandler? OnEntityLeaving {
+        add => OnEntityMovedOut += value;
+        remove => OnEntityMovedOut -= value;
+    }
 }
 
 public interface IEntityHost<TEntity> : IEntityHost

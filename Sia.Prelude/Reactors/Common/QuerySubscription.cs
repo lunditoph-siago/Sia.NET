@@ -23,6 +23,7 @@ public sealed class QuerySubscription : IDisposable
     private readonly EntityMigrationHandler _handleMovedIn;
     private readonly Action<IReactiveEntityHost> _onHostAdded;
     private readonly Action<IReactiveEntityHost> _onHostRemoved;
+    private readonly bool _maintainIndex;
     private readonly List<IReactiveEntityHost> _memberHosts = [];
     private ReplayCursor? _activeReplay;
     private HashSet<Entity>? _pendingEntities;
@@ -62,8 +63,13 @@ public sealed class QuerySubscription : IDisposable
 
     public QuerySubscription(
         IReactiveEntityQuery query, EntityHandler onAdded, EntityHandler onRemoved)
+        : this(query, onAdded, onRemoved, maintainIndex: false) {}
+
+    internal QuerySubscription(
+        IReactiveEntityQuery query, EntityHandler onAdded, EntityHandler onRemoved, bool maintainIndex)
     {
         Query = query;
+        _maintainIndex = maintainIndex;
         _onAdded = onAdded;
         _onRemoved = onRemoved;
         _handleAdded = HandleAdded;
@@ -134,9 +140,15 @@ public sealed class QuerySubscription : IDisposable
         _memberHosts.Add(host);
 
         try {
-            host.OnEntityCreated += _handleAdded;
+            if (_maintainIndex) {
+                host.OnEntityPublishing += _handleAdded;
+                host.OnEntityLeaving += _handleMovedOut;
+            }
+            else {
+                host.OnEntityCreated += _handleAdded;
+                host.OnEntityMovedOut += _handleMovedOut;
+            }
             host.OnEntityReleased += _handleRemoved;
-            host.OnEntityMovedOut += _handleMovedOut;
             host.OnEntityMovedIn += _handleMovedIn;
 
             var entities = host.UnsafeGetEntitySpan();
@@ -270,7 +282,6 @@ public sealed class QuerySubscription : IDisposable
 
     private void HandleMovedOut(Entity entity, IReactiveEntityHost destination)
     {
-        // A later observer can still abort the move.
         if (!_disposed && !_memberHosts.Contains(destination)
             && GetPendingEntities()?.Contains(entity) != true) {
             _onRemoved(entity);
@@ -308,10 +319,15 @@ public sealed class QuerySubscription : IDisposable
         Outcome<Exception> result)
     {
         var state = (subscription: this, host);
+        result = _maintainIndex
+            ? result
+                .Attempt(state, static (in item) => item.host.OnEntityPublishing -= item.subscription._handleAdded)
+                .Attempt(state, static (in item) => item.host.OnEntityLeaving -= item.subscription._handleMovedOut)
+            : result
+                .Attempt(state, static (in item) => item.host.OnEntityCreated -= item.subscription._handleAdded)
+                .Attempt(state, static (in item) => item.host.OnEntityMovedOut -= item.subscription._handleMovedOut);
         return result
-            .Attempt(state, static (in item) => item.host.OnEntityCreated -= item.subscription._handleAdded)
             .Attempt(state, static (in item) => item.host.OnEntityReleased -= item.subscription._handleRemoved)
-            .Attempt(state, static (in item) => item.host.OnEntityMovedOut -= item.subscription._handleMovedOut)
             .Attempt(state, static (in item) => item.host.OnEntityMovedIn -= item.subscription._handleMovedIn);
     }
 }

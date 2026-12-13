@@ -14,7 +14,7 @@ public struct Aggregation<TId>
     public readonly IReadOnlySet<Entity> Group =>
         _group ?? (IReadOnlySet<Entity>)ImmutableHashSet<Entity>.Empty;
 
-    public readonly int Count => _group!.Count;
+    public readonly int Count => _group?.Count ?? 0;
     public readonly bool IsReadOnly => false;
 
     internal EntitySet? _group;

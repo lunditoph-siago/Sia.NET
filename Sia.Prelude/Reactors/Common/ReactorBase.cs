@@ -73,9 +73,12 @@ public abstract class ReactorBase<TTypeUnion> : ReactorBase
     private QuerySubscription _subscription;
 
     public override void OnInitialize(World world)
+        => OnInitialize(world, maintainIndex: false);
+
+    private protected void OnInitialize(World world, bool maintainIndex)
     {
         base.OnInitialize(world);
-        _subscription = new QuerySubscription(world.Query(Matcher), OnEntityAdded, OnEntityRemoved);
+        _subscription = new QuerySubscription(world.Query(Matcher), OnEntityAdded, OnEntityRemoved, maintainIndex);
     }
 
     public override void OnUninitialize(World world)

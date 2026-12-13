@@ -6,8 +6,7 @@ namespace Sia.Reactors;
 public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     where TId : notnull, IEquatable<TId>
 {
-    [AllowNull]
-    private QuerySubscription _aggregationSubscription;
+    private QuerySubscription? _aggregationSubscription;
     private readonly Dictionary<TId, Entity> _aggrs = [];
     private readonly Stack<EntitySet> _groupPool = new();
 
@@ -15,71 +14,69 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     public override void OnInitialize(World world)
     {
-        _aggregationSubscription = new QuerySubscription(
-            world.Query<TypeUnion<Aggregation<TId>>>(),
-            OnAggregationCreated, OnAggregationReleased);
-
         try {
-            base.OnInitialize(world);
+            _aggregationSubscription = new QuerySubscription(
+                world.Query<TypeUnion<Aggregation<TId>>>(),
+                OnAggregationCreated, OnAggregationReleased, maintainIndex: true);
+            base.OnInitialize(world, maintainIndex: true);
+            Listen<Sid<TId>.SetValue>(OnEntityIdChanged);
+
+            // Only previously populated groups retain a set across detach and replay.
+            List<Entity>? empty = null;
+            foreach (var entity in _aggrs.Values) {
+                if (entity.Get<Aggregation<TId>>()._group is { Count: 0 }) (empty ??= []).Add(entity);
+            }
+            if (empty is not null) {
+                foreach (var entity in empty) RemoveEmptyAggregation(entity);
+            }
         }
         catch (Exception error) {
             Outcome<Exception>.Failure(error)
-                .Attempt(_aggregationSubscription.Dispose)
+                .Attempt((owner: this, world), static (in item) => item.owner.OnUninitialize(item.world))
                 .ThrowFailure();
         }
-
-        Listen((Entity entity, in WorldEvents.Add<Aggregation<TId>> e) => {
-            ref var aggr = ref entity.Get<Aggregation<TId>>();
-            if (aggr.Aggregator != this) {
-                return;
-            }
-            aggr._group ??= _groupPool.TryPop(out var pooled) ? pooled : [];
-        });
-
-        Listen((Entity entity, in WorldEvents.Remove<Aggregation<TId>> e) => {
-            ref var aggr = ref entity.Get<Aggregation<TId>>();
-            if (aggr.Aggregator != this) {
-                return;
-            }
-            var group = aggr._group;
-            if (group != null) {
-                group.Clear();
-                _groupPool.Push(group);
-            }
-            aggr.Aggregator = null;
-        });
-
-        Listen<Sid<TId>.SetValue>(OnEntityIdChanged);
     }
 
     public override void OnUninitialize(World world)
     {
-        base.OnUninitialize(world);
-
-        _aggregationSubscription.Dispose();
+        var subscription = _aggregationSubscription;
         _aggregationSubscription = null;
+        var result = Outcome<Exception>.Success.Attempt(() => base.OnUninitialize(world));
+        if (subscription is not null) result = result.Attempt(subscription.Dispose);
+        foreach (var entity in _aggrs.Values) {
+            if (!entity.IsValid) continue;
+            ref var aggr = ref entity.GetOrNullRef<Aggregation<TId>>();
+            if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this) continue;
+            aggr._group?.Clear();
+            aggr.First = default;
+            aggr.Aggregator = null;
+        }
         _aggrs.Clear();
+        result.ThrowIfFailed();
     }
 
     private void OnAggregationCreated(Entity entity)
     {
         ref var aggr = ref entity.Get<Aggregation<TId>>();
-        if (!_aggrs.TryAdd(aggr.Id, entity)) {
-            return;
-        }
-        aggr.Aggregator = this;
-        aggr._group ??= _groupPool.TryPop(out var pooled) ? pooled : [];
+        if (_aggrs.TryAdd(aggr.Id, entity)) aggr.Aggregator = this;
     }
 
     private void OnAggregationReleased(Entity entity)
     {
         ref var aggr = ref entity.Get<Aggregation<TId>>();
-        if (!_aggrs.Remove(aggr.Id, out var removedEntity)) {
-            return;
+        if (aggr.Aggregator == this) ReleaseGroup(ref aggr);
+    }
+
+    private void ReleaseGroup(ref Aggregation<TId> aggr)
+    {
+        _aggrs.Remove(aggr.Id);
+        if (aggr._group is { } group) {
+            if (group.Count != 0) group.Clear();
+            _groupPool.Push(group);
+            aggr._group = null;
         }
-        if (removedEntity != entity) {
-            _aggrs.Add(aggr.Id, removedEntity);
-        }
+        aggr.First = default;
+        aggr.Aggregator = null;
     }
 
     public bool TryGet(in TId id, [MaybeNullWhen(false)] out Entity aggrEntity)
@@ -87,10 +84,19 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     private bool OnEntityIdChanged(Entity entity, in Sid<TId>.SetValue e)
     {
-        ref var id = ref entity.Get<Sid<TId>>();
-        RemoveFromAggregation(entity, id.Previous!);
-        AddToAggregation(entity, id.Value);
+        var previous = entity.Get<Sid<TId>>().Previous!;
+        RemoveFromAggregation(entity, previous);
+        ref var current = ref GetCurrentSid(entity);
+        if (!Unsafe.IsNullRef(ref current)) AddToAggregation(entity, current.Value);
         return false;
+    }
+
+    private ref Sid<TId> GetCurrentSid(Entity entity)
+    {
+        if (_aggregationSubscription is null || !entity.IsValid || entity.GetStateUnchecked().Releasing) {
+            return ref Unsafe.NullRef<Sid<TId>>();
+        }
+        return ref entity.GetOrNullRef<Sid<TId>>();
     }
 
     protected override void OnEntityAdded(Entity entity)
@@ -112,14 +118,18 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     {
         if (!_aggrs.TryGetValue(id, out var aggrEntity)) {
             aggrEntity = CreateAggregationEntity(id);
+            ref var current = ref GetCurrentSid(entity);
+            if (Unsafe.IsNullRef(ref current) || !EqualityComparer<TId>.Default.Equals(current.Value, id)) {
+                RemoveEmptyAggregation(aggrEntity);
+                return;
+            }
+            if (!_aggrs.TryGetValue(id, out aggrEntity)) return;
         }
 
         ref var aggr = ref aggrEntity.Get<Aggregation<TId>>();
-        var group = aggr._group!;
-        if (group.Count == 0) {
-            aggr.First = entity;
-        }
-        group.Add(entity);
+        var group = aggr._group ??= _groupPool.TryPop(out var pooled) ? pooled : [];
+        if (!group.Add(entity)) return;
+        if (group.Count == 1) aggr.First = entity;
         World.Send(aggrEntity, new Aggregation<TId>.EntityAdded(entity));
     }
 
@@ -131,9 +141,9 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         }
 
         ref var current = ref aggrEntity.Get<Aggregation<TId>>();
-        var group = current._group!;
+        var group = current._group;
         var first = current.First;
-        if (!group.Remove(entity)) {
+        if (group is null || !group.Remove(entity)) {
             return;
         }
         World.Send(aggrEntity, new Aggregation<TId>.EntityRemoved(entity));
@@ -143,25 +153,23 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         ref var aggr = ref aggrEntity.GetOrNullRef<Aggregation<TId>>();
         if (Unsafe.IsNullRef(ref aggr) || aggr._group != group) return;
 
-        if (group.Count == 0) {
-            _aggrs.Remove(aggr.Id);
-            _groupPool.Push(group);
-            aggr._group = null;
+        if (group.Count == 0) DestroyAggregation(aggrEntity, ref aggr);
+        else if (aggr.First == entity) aggr.First = group.First;
+    }
 
-            var dispatcher = World.Dispatcher;
-            if (dispatcher.IsSending || dispatcher.IsFlushingAfterSendActions) {
-                var pending = aggrEntity;
-                dispatcher.RunAfterSend(() => {
-                    if (pending.IsValid) pending.Destroy();
-                });
-            }
-            else {
-                aggrEntity.Destroy();
-            }
+    private void RemoveEmptyAggregation(Entity entity)
+    {
+        if (!entity.IsValid) return;
+        ref var aggr = ref entity.GetOrNullRef<Aggregation<TId>>();
+        if (!Unsafe.IsNullRef(ref aggr) && aggr.Aggregator == this && aggr.Count == 0) {
+            DestroyAggregation(entity, ref aggr);
         }
-        else if (aggr.First == entity) {
-            aggr.First = group.First;
-        }
+    }
+
+    private void DestroyAggregation(Entity entity, ref Aggregation<TId> aggr)
+    {
+        ReleaseGroup(ref aggr);
+        entity.Destroy();
     }
 }
 

@@ -1,6 +1,7 @@
 #pragma warning disable CS8500
 
 using System.Collections;
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
@@ -39,6 +40,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public event EntityHandler? OnEntityCreated;
     public event EntityHandler? OnEntityReleased;
     private EntityMigrationHandler? _onEntityMovedOut;
+    private EntityMigrationHandler? _onEntityLeaving;
     private EntityMigrationHandler? _onEntityMovedIn;
     private bool _disposed;
     private Outcome<Exception> _releaseResult;
@@ -54,7 +56,18 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     }
     public event Action<IEntityHost>? OnDisposed;
 
-    internal bool HasMoveOutObservers => Volatile.Read(ref _onEntityMovedOut) is not null;
+    event EntityHandler? IReactiveEntityHost.OnEntityPublishing {
+        add => ImmutableInterlocked.Update(ref OnEntityCreated, static (handlers, first) => first + handlers, value);
+        remove => OnEntityCreated -= value;
+    }
+
+    event EntityMigrationHandler? IReactiveEntityHost.OnEntityLeaving {
+        add => World.UpdateBatchObservers(ref _onEntityLeaving, value, add: true);
+        remove => World.UpdateBatchObservers(ref _onEntityLeaving, value, add: false);
+    }
+
+    internal bool HasMoveOutObservers
+        => Volatile.Read(ref _onEntityMovedOut) is not null || Volatile.Read(ref _onEntityLeaving) is not null;
     internal bool HasMigrationObservers => HasMoveOutObservers || Volatile.Read(ref _onEntityMovedIn) is not null;
 
     bool IWorldBatchHost.IsExactArrayHost => ManagedHost is not null;
@@ -633,8 +646,12 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool NotifyMovedOut(Entity entity, EntityState state, IReactiveEntityHost destination)
     {
-        if (Volatile.Read(ref _onEntityMovedOut) is not { } observer) return false;
-        NotifyMigration(entity, state, destination, observer);
+        var observer = Volatile.Read(ref _onEntityMovedOut);
+        if (observer is not null) NotifyMigration(entity, state, destination, observer);
+        if (Volatile.Read(ref _onEntityLeaving) is { } leaving) {
+            NotifyMigration(entity, state, destination, leaving);
+        }
+        else if (observer is null) return false;
         if (!entity.References(state) || !ReferenceEquals(state.Host, this)) {
             throw new InvalidOperationException("Entity changed its host during its migration callback.");
         }
