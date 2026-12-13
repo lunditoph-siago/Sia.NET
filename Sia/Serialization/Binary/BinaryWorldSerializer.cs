@@ -198,7 +198,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         EntityDeserializationHandler components)
     {
         if (entities.IsEmpty) return;
-        if (host is IDeserializingEntityHost { HasFixedLayout: true }) {
+        if (host is WorldEntityHost { HasFixedLayout: true }) {
             var rows = new RowDeserializer(host, entities, components);
             host.Descriptor.HandleType(ref rows);
             return;
@@ -238,7 +238,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     {
         var reserved = entityMap.Reserved?.GetValueOrDefault(id) ?? default;
         try {
-            if (host is not IDeserializingEntityHost worldHost || !worldHost.TryCreate(reserved, out entity)) {
+            if (host is not WorldEntityHost worldHost || !worldHost.TryCreate(reserved, out entity)) {
                 if (reserved != default) {
                     throw new InvalidDataException("A forward entity reference requires a built-in target host.");
                 }

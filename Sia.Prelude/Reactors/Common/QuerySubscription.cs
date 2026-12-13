@@ -161,7 +161,7 @@ public class QuerySubscription : IDisposable
         _memberHosts.Add(host);
 
         try {
-            if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
+            if (this is IEntityIndex index && host is WorldEntityHost indexed) {
                 indexed.AttachIndex(index);
             }
             else {
@@ -369,7 +369,7 @@ public class QuerySubscription : IDisposable
         IReactiveEntityHost host,
         Outcome<Exception> result)
     {
-        if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
+        if (this is IEntityIndex index && host is WorldEntityHost indexed) {
             return result.Attempt((indexed, index),
                 static (in item) => item.indexed.DetachIndex(item.index));
         }

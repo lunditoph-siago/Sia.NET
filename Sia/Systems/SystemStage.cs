@@ -41,7 +41,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         {
             Host = host;
             _collectedSlots = collectedSlots;
-            _isExactArrayHost = host is IWorldBatchHost { IsExactArrayHost: true };
+            _isExactArrayHost = host is WorldEntityHost { IsExactArrayHost: true };
         }
 
         public void Attach(ReactiveQuery? collector)

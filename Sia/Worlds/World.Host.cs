@@ -148,7 +148,7 @@ public partial class World
         lock (HostState) {
             if (_hasNoBatchObservers is { } cached) return cached;
             foreach (var host in Hosts) {
-                if (host is not IWorldBatchHost batch || batch.HasMigrationObservers) {
+                if (host is not WorldEntityHost batch || batch.HasMigrationObservers) {
                     _hasNoBatchObservers = false;
                     return false;
                 }
@@ -248,7 +248,7 @@ public partial class World
             Entity[] entities;
             HostState.CallbackDepth++;
             try {
-                entities = host is IWorldBatchHost { IsExactArrayHost: true } batch
+                entities = host is WorldEntityHost { IsExactArrayHost: true } batch
                     ? batch.EntityHandles.ToArray() : host.ToArray();
             }
             finally {
@@ -331,7 +331,7 @@ public partial class World
         EnsureHostsCanBeReleased();
         var hosts = CollectionsMarshal.AsSpan(_hosts);
         if (hosts.IsEmpty) return 0;
-        if (hosts.Length == 1 && hosts[0] is IWorldBatchHost { IsExactArrayHost: true } && hosts[0].Count != 0) return 0;
+        if (hosts.Length == 1 && hosts[0] is WorldEntityHost { IsExactArrayHost: true } && hosts[0].Count != 0) return 0;
         BeginHostOperation();
         Exception? failure = null;
         try {

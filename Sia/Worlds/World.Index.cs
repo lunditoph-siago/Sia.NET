@@ -3,12 +3,6 @@ using System.Runtime.CompilerServices;
 
 namespace Sia;
 
-internal interface IIndexedEntityHost
-{
-    void AttachIndex(IEntityIndex index);
-    void DetachIndex(IEntityIndex index);
-}
-
 internal interface IEntityIndex
 {
     IndexChange Add(Entity entity, IReactiveEntityHost? source);

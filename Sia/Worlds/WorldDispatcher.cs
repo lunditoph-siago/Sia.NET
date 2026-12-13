@@ -109,15 +109,12 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         }
     }
 
-    internal void DetachHostListeners<TEntity, TInnerHost>(WorldEntityHost<TEntity, TInnerHost> host, out Dictionary<Entity, bool>? candidates)
-        where TEntity : struct, IHList
-        where TInnerHost : IEntityHost<TEntity>, new()
+    internal void DetachHostListeners(WorldEntityHost host, out Dictionary<Entity, bool>? candidates)
     {
         candidates = null;
         var targets = TargetListeners;
         if (targets is null && _eventSinks is null) return;
-        var storage = host.InnerHost.GetType();
-        if (storage == typeof(ArrayEntityHost<TEntity>) || storage == typeof(UnmanagedArrayEntityHost<TEntity>)) {
+        if (host.HasFixedLayout) {
             var count = host.Count;
             if (targets != null && _eventSinks is null && targets.Count < count) {
                 foreach (EntityListeners listeners in targets) {

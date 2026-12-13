@@ -140,7 +140,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     private void DetachClosingTarget(EntityState state)
     {
         state.HasPendingListenerCleanup = false;
-        ((state.Host as IWorldBatchHost)?.World ?? World)?.Dispatcher.DetachClosingTarget(state);
+        ((state.Host as WorldEntityHost)?.World ?? World)?.Dispatcher.DetachClosingTarget(state);
     }
 
     public Entity GetEntity(int slot)
