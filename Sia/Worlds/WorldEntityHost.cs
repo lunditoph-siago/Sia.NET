@@ -192,22 +192,22 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity Create(in TEntity initial) => Create(initial, out _);
 
-    /// <summary>Creates entities in input order. Rows published before a callback throws remain in the world.</summary>
     public void CreateMany(scoped ReadOnlySpan<TEntity> rows)
     {
         if (rows.IsEmpty) return;
         World.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsClosed, this);
-        var i = 0;
         if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers) {
             World.BeginHostOperation();
             Exception? failure = null;
             try {
                 managed.EnsureRowCapacity(checked(managed.Count + rows.Length));
-                // Growth can register listeners before the first row is published.
-                for (; i < rows.Length && !HasCreationObservers; i++) {
-                    managed.AddRowWithinCapacity(World.EntityStates.Rent(), rows[i], managed.Count, Owner);
-                    World.Count++;
+                if (!HasCreationObservers) {
+                    foreach (ref readonly var row in rows) {
+                        managed.AddRowWithinCapacity(World.EntityStates.Rent(), row, managed.Count, Owner);
+                        World.Count++;
+                    }
+                    return;
                 }
             }
             catch (Exception error) {
@@ -220,10 +220,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
         else if (InnerHost is BufferEntityHost<TEntity, UnmanagedArrayBuffer<TEntity>> native
             && rows.Overlaps(native.Storage.AsSpan())) {
-            // Growing the destination can free the remaining input rows.
             rows = rows.ToArray();
         }
-        for (; i < rows.Length; i++) Create(rows[i]);
+        foreach (ref readonly var row in rows) Create(row);
     }
 
     private bool HasCreationObservers
@@ -279,24 +278,24 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             return acquired;
         }
         return CreateAndNotify(value, out acquired);
-    }
 
-    private Entity CreateAndNotify(in TEntity value, out Entity acquired)
-    {
-        World.BeginHostOperation();
-        Exception? operationFailure = null;
-        try {
-            var entity = InnerHost.Create(value);
-            acquired = entity;
-            PublishCreated(entity);
-            return entity;
-        }
-        catch (Exception error) {
-            operationFailure = error;
-            throw;
-        }
-        finally {
-            World.EndHostOperation(operationFailure);
+        Entity CreateAndNotify(in TEntity value, out Entity acquired)
+        {
+            World.BeginHostOperation();
+            Exception? failure = null;
+            try {
+                var entity = InnerHost.Create(value);
+                acquired = entity;
+                PublishCreated(entity);
+                return entity;
+            }
+            catch (Exception error) {
+                failure = error;
+                throw;
+            }
+            finally {
+                World.EndHostOperation(failure);
+            }
         }
     }
 
