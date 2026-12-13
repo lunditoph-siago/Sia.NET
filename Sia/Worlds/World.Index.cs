@@ -27,6 +27,23 @@ internal readonly record struct IndexChange(
 
 internal struct IndexChanges : IDisposable
 {
+    public interface IOperation
+    {
+        static abstract IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source);
+    }
+
+    public readonly struct Add : IOperation
+    {
+        public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source)
+            => index.Add(entity, source);
+    }
+
+    public readonly struct Release : IOperation
+    {
+        public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source)
+            => index.Remove(entity, null);
+    }
+
     private IndexChange _first;
     private IndexChange[]? _buffer;
     private int _count;
@@ -56,34 +73,37 @@ internal struct IndexChanges : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly void Publish(Entity entity, IEntityIndex[] indexes, IReactiveEntityHost? source = null)
+    public readonly void Publish<TOperation>(Entity entity, IEntityIndex[] indexes, IReactiveEntityHost? source = null)
+        where TOperation : struct, IOperation
     {
         if (_count == 0 && indexes.Length == 1) {
-            indexes[0].Add(entity, source).Publish(entity);
+            TOperation.Apply(indexes[0], entity, source).Publish(entity);
         }
         else if (_count == 1 && indexes.Length == 0) {
             _first.Publish(entity);
         }
         else if (_count + indexes.Length > 1) {
-            PublishMany(entity, indexes, static (index, member, from) => index.Add(member, from), source);
+            PublishMany<TOperation>(entity, indexes, source);
         }
     }
 
-    public readonly void PublishMany(Entity entity, IEntityIndex[] indexes,
-        Func<IEntityIndex, Entity, IReactiveEntityHost?, IndexChange> update, IReactiveEntityHost? source = null)
+    private readonly void PublishMany<TOperation>(Entity entity, IEntityIndex[] indexes, IReactiveEntityHost? source)
+        where TOperation : struct, IOperation
     {
         var length = _count + indexes.Length;
-        var changes = _buffer is not null && _buffer.Length >= length
-            ? _buffer : ArrayPool<IndexChange>.Shared.Rent(length);
+        Span<IndexChange> inline = [default, default];
+        IndexChange[]? rented = null;
+        var changes = _buffer is not null && _buffer.Length >= length ? _buffer.AsSpan()
+            : length <= inline.Length ? inline : (rented = ArrayPool<IndexChange>.Shared.Rent(length)).AsSpan();
         try {
             if (_count > 0) changes[0] = _first;
-            if (_count > 1 && changes != _buffer) _buffer.AsSpan(1, _count - 1).CopyTo(changes.AsSpan(1));
+            if (_count > 1 && rented is not null) _buffer.AsSpan(1, _count - 1).CopyTo(changes[1..]);
 
             var result = Outcome<Exception>.Success;
             var written = 0;
             for (var i = 0; i < length; i++) {
                 try {
-                    var change = i < _count ? changes[i] : update(indexes[i - _count], entity, source);
+                    var change = i < _count ? changes[i] : TOperation.Apply(indexes[i - _count], entity, source);
                     if ((change.Commit is null || change.Commit(entity, change.Group)) && change.Notify is not null) {
                         changes[written++] = change;
                     }
@@ -93,7 +113,7 @@ internal struct IndexChanges : IDisposable
                 }
             }
 
-            foreach (var change in changes.AsSpan(0, written)) {
+            foreach (var change in changes[..written]) {
                 if (change.Group.IsValid) {
                     result = result.Attempt((entity, change), static (in item) =>
                         item.change.Notify!(item.entity, item.change.Group));
@@ -102,7 +122,7 @@ internal struct IndexChanges : IDisposable
             result.ThrowIfFailed();
         }
         finally {
-            if (changes != _buffer) ArrayPool<IndexChange>.Shared.Return(changes, clearArray: true);
+            if (rented is not null) ArrayPool<IndexChange>.Shared.Return(rented, clearArray: true);
         }
     }
 

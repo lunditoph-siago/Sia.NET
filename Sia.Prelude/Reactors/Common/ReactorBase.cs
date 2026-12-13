@@ -64,31 +64,36 @@ public abstract class ReactorBase : IAddon
 public abstract class ReactorBase<TTypeUnion> : ReactorBase
     where TTypeUnion : ITypeUnion, new()
 {
-    protected IEntityMatcher Matcher { get; } = Matchers.From<TTypeUnion>();
+    private QuerySubscription? _subscription;
 
     [AllowNull]
-    protected IReactiveEntityQuery Query => _subscription?.Query!;
+    protected IReactiveEntityQuery Query { get; private set; }
 
-    [AllowNull]
-    private QuerySubscription _subscription;
+    protected abstract QuerySubscription Subscribe(IReactiveEntityQuery query);
 
     public override void OnInitialize(World world)
     {
         base.OnInitialize(world);
-        _subscription = new QuerySubscription(world.Query(Matcher), OnEntityAdded, OnEntityRemoved);
+        try {
+            Query = world.Query<TTypeUnion>();
+            _subscription = Subscribe(Query);
+        }
+        catch (Exception error) {
+            Outcome<Exception>.Failure(error)
+                .Attempt((owner: this, world), static (in item) => item.owner.OnUninitialize(item.world))
+                .ThrowFailure();
+        }
     }
 
     public override void OnUninitialize(World world)
     {
         var subscription = _subscription;
         _subscription = null;
+        Query = null;
         var result = Outcome<Exception>.Success.Attempt(() => base.OnUninitialize(world));
         if (subscription is not null) {
             result = result.Attempt(subscription.Dispose);
         }
         result.ThrowIfFailed();
     }
-
-    protected abstract void OnEntityAdded(Entity entity);
-    protected abstract void OnEntityRemoved(Entity entity);
 }

@@ -17,8 +17,10 @@ public class ReactorHooksInteropTests(QueryTestHelpers helpers) : IClassFixture<
     {
         public readonly List<string> Log = [];
 
-        protected override void OnEntityAdded(Entity entity) => Log.Add($"added:{entity.Id}");
-        protected override void OnEntityRemoved(Entity entity) => Log.Add($"removed:{entity.Id}");
+        protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
+            => new(query,
+                entity => Log.Add($"added:{entity.Id}"),
+                entity => Log.Add($"removed:{entity.Id}"));
     }
 
     [Fact]

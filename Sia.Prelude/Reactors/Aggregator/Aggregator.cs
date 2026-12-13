@@ -3,11 +3,10 @@ using System.Runtime.CompilerServices;
 
 namespace Sia.Reactors;
 
-public abstract class AggregatorBase<TId> : ReactorBase
+public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     where TId : notnull, IEquatable<TId>
 {
     private QuerySubscription? _aggregations;
-    private QuerySubscription? _members;
     private readonly Dictionary<TId, Entity> _aggrs = [];
     private readonly Stack<EntitySet> _groupPool = new();
     private readonly Func<Entity, Entity, bool> _commitRemoval;
@@ -23,18 +22,17 @@ public abstract class AggregatorBase<TId> : ReactorBase
 
     public Aggregation<TId> this[in TId component] => _aggrs[component].Get<Aggregation<TId>>();
 
+    protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
+    {
+        _aggregations = QuerySubscription.Index(World.Query<TypeUnion<Aggregation<TId>>>(), new Groups(this));
+        Listen<Sid<TId>.SetValue>(OnEntityIdChanged);
+        return QuerySubscription.Index(query, new Members(this));
+    }
+
     public override void OnInitialize(World world)
     {
         base.OnInitialize(world);
         try {
-            _aggregations = QuerySubscription.Index(
-                world.Query<TypeUnion<Aggregation<TId>>>(),
-                OnAggregationCreated, OnAggregationReleased);
-            Listen<Sid<TId>.SetValue>(OnEntityIdChanged);
-            _members = QuerySubscription.Index(
-                world.Query<TypeUnion<Sid<TId>>>(),
-                entity => AddMember(entity, entity.Get<Sid<TId>>().Value), OnEntityRemoved);
-
             // Only previously populated groups retain a set across detach and replay.
             List<Entity>? empty = null;
             foreach (var entity in _aggrs.Values) {
@@ -53,12 +51,9 @@ public abstract class AggregatorBase<TId> : ReactorBase
 
     public override void OnUninitialize(World world)
     {
-        var members = _members;
-        _members = null;
         var aggregations = _aggregations;
         _aggregations = null;
         var result = Outcome<Exception>.Success.Attempt(() => base.OnUninitialize(world));
-        if (members is not null) result = result.Attempt(members.Dispose);
         if (aggregations is not null) result = result.Attempt(aggregations.Dispose);
         foreach (var entity in _aggrs.Values) {
             if (!entity.IsValid) continue;
@@ -72,31 +67,34 @@ public abstract class AggregatorBase<TId> : ReactorBase
         result.ThrowIfFailed();
     }
 
-    private IndexChange OnAggregationCreated(Entity entity)
+    private readonly struct Groups(AggregatorBase<TId> owner) : IEntityIndex
     {
-        ref var aggr = ref entity.Get<Aggregation<TId>>();
-        if (_aggrs.TryAdd(aggr.Id, entity)) aggr.Aggregator = this;
-        return default;
-    }
-
-    private IndexChange OnAggregationReleased(Entity entity)
-    {
-        ref var aggr = ref entity.Get<Aggregation<TId>>();
-        if (aggr.Aggregator != this) return default;
-        if (entity.GetStateUnchecked().NotifyingMigration) {
-            return RemoveAggregation(entity, aggr);
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+        {
+            ref var aggr = ref entity.Get<Aggregation<TId>>();
+            if (owner._aggrs.TryAdd(aggr.Id, entity)) aggr.Aggregator = owner;
+            return default;
         }
-        ReleaseGroup(ref aggr);
-        return default;
 
-        IndexChange RemoveAggregation(Entity target, Aggregation<TId> removed)
-            => new(target, null, (_, group) => {
-                if (_aggrs.TryGetValue(removed.Id, out var current) && current == group) {
-                    ReleaseGroup(ref removed);
-                }
-                return false;
-            });
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        {
+            ref var aggr = ref entity.Get<Aggregation<TId>>();
+            if (aggr.Aggregator != owner) return default;
+            if (destination is not null) {
+                return owner.RemoveAggregation(entity, aggr);
+            }
+            owner.ReleaseGroup(ref aggr);
+            return default;
+        }
     }
+
+    private IndexChange RemoveAggregation(Entity entity, Aggregation<TId> removed)
+        => new(entity, null, (_, group) => {
+            if (_aggrs.TryGetValue(removed.Id, out var current) && current == group) {
+                ReleaseGroup(ref removed);
+            }
+            return false;
+        });
 
     private void ReleaseGroup(ref Aggregation<TId> aggr)
     {
@@ -150,10 +148,19 @@ public abstract class AggregatorBase<TId> : ReactorBase
     private bool HasObservers<TEvent>(Entity group) where TEvent : IEvent
         => group.GetStateUnchecked().EventSink is not null || !World.Dispatcher.HasNoListeners<TEvent>();
 
-    private IndexChange OnEntityRemoved(Entity entity)
+    private readonly struct Members(AggregatorBase<TId> owner) : IEntityIndex
     {
-        var id = entity.Get<Sid<TId>>().Value;
-        return _aggrs.TryGetValue(id, out var current) ? new(current, _notifyRemoved, _commitRemoval) : default;
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+            => owner.AddMember(entity, entity.Get<Sid<TId>>().Value);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        {
+            var id = entity.Get<Sid<TId>>().Value;
+            if (!owner._aggrs.TryGetValue(id, out var current)) return default;
+            if (destination is not null) return new(current, owner._notifyRemoved, owner._commitRemoval);
+            return owner.CommitRemoval(entity, current) ? new(current, owner._notifyRemoved) : default;
+        }
     }
 
     protected abstract Entity CreateAggregationEntity(in Aggregation<TId> aggregation);
@@ -168,13 +175,21 @@ public abstract class AggregatorBase<TId> : ReactorBase
             if (group.Count == 1) aggr.First = entity;
         }
         else {
-            var members = _groupPool.TryPop(out var pooled) ? pooled : new EntitySet();
-            members.Add(entity);
-            current = CreateAggregationEntity(new() { Id = id, First = entity, _group = members });
-            if (!members.Contains(entity) || !_aggrs.TryGetValue(id, out var active) || active != current) return default;
+            current = CreateGroup(entity, id);
+            if (!current.IsValid) return default;
         }
 
         return HasObservers<Aggregation<TId>.EntityAdded>(current) ? new(current, _notifyAdded) : default;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Entity CreateGroup(Entity entity, in TId id)
+    {
+        var members = _groupPool.TryPop(out var pooled) ? pooled : new EntitySet();
+        members.Add(entity);
+        var group = CreateAggregationEntity(new() { Id = id, First = entity, _group = members });
+        return members.Contains(entity) && _aggrs.TryGetValue(id, out var active) && active == group
+            ? group : default;
     }
 
     private bool CommitRemoval(Entity entity, Entity current)

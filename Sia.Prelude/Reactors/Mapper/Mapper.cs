@@ -30,17 +30,10 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
         return false;
     }
 
-    protected override void OnEntityAdded(Entity entity)
-    {
-        var id = entity.Get<Sid<TId>>().Value;
-        AddMap(entity, id);
-    }
-
-    protected override void OnEntityRemoved(Entity entity)
-    {
-        var id = entity.Get<Sid<TId>>().Value;
-        RemoveMap(entity, id);
-    }
+    protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
+        => new(query,
+            entity => AddMap(entity, entity.Get<Sid<TId>>().Value),
+            entity => RemoveMap(entity, entity.Get<Sid<TId>>().Value));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void AddMap(Entity entity, in TId id)

@@ -93,14 +93,12 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
 
     private void IndexCreated(Entity entity)
     {
-        if (_indexes is { } indexes) default(IndexChanges).Publish(entity, indexes);
+        if (_indexes is { } indexes) default(IndexChanges).Publish<IndexChanges.Add>(entity, indexes);
     }
 
     private void IndexReleased(Entity entity)
     {
-        if (_indexes is not { } indexes) return;
-        if (indexes.Length == 1) indexes[0].Remove(entity, null).Publish(entity);
-        else default(IndexChanges).PublishMany(entity, indexes, static (index, member, _) => index.Remove(member, null));
+        if (_indexes is { } indexes) default(IndexChanges).Publish<IndexChanges.Release>(entity, indexes);
     }
 
     internal bool HasMoveOutObservers
@@ -732,7 +730,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
     {
-        changes.Publish(entity, _indexes ?? [], source);
+        changes.Publish<IndexChanges.Add>(entity, _indexes ?? [], source);
         Volatile.Read(ref _onEntityMovedIn)?.Invoke(entity, source);
     }
 
