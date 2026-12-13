@@ -81,6 +81,36 @@ public class AggregatorTests
     }
 
     [Fact]
+    public void RemovingSuccessiveFirstMembers_PreservesGroupOrderAcrossInsertsAndReuse()
+    {
+        using var world = new World();
+        var aggregator = world.AcquireAddon<Aggregator<int>>();
+        for (var id = 0; id < 2; id++) {
+            for (var i = 0; i < 8; i++) {
+                world.Create(HList.From(Sid.From(id)));
+            }
+            aggregator[id].First.Destroy();
+            aggregator[id].First.Destroy();
+            aggregator[id].Group.Skip(1).First().Destroy();
+            aggregator[id].First.Destroy();
+            var first = aggregator[id].Group.First();
+            Assert.Equal(first, aggregator[id].First);
+
+            var added = world.Create(HList.From(Sid.From(id)));
+            Assert.Equal(first, aggregator[id].First);
+            first.Destroy();
+            for (var remaining = 4; remaining > 0; remaining--) {
+                var group = aggregator[id];
+                Assert.Equal(remaining, group.Count);
+                Assert.Equal(group.Group.First(), group.First);
+                group.First.Destroy();
+            }
+            Assert.False(aggregator.TryGet(id, out _));
+            Assert.False(added.IsValid);
+        }
+    }
+
+    [Fact]
     public void DestroyingTheAggregationEntity_DoesNotDestroyItsMembers()
     {
         using var world = new World();

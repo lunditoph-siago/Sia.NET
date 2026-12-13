@@ -9,7 +9,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     [AllowNull]
     private QuerySubscription _aggregationSubscription;
     private readonly Dictionary<TId, Entity> _aggrs = [];
-    private readonly Stack<HashSet<Entity>> _groupPool = new();
+    private readonly Stack<AggregationMembers> _groupPool = new();
 
     public Aggregation<TId> this[in TId component] => _aggrs[component].Get<Aggregation<TId>>();
 
@@ -37,6 +37,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             var group = aggr._group;
             if (group != null) {
                 group.Clear();
+                group.ResetOrder();
                 _groupPool.Push(group);
             }
             aggr.Aggregator = null;
@@ -136,6 +137,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
         if (group.Count == 0) {
             _aggrs.Remove(aggr.Id);
+            group.ResetOrder();
             _groupPool.Push(group);
             aggr._group = null;
 
@@ -151,7 +153,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             }
         }
         else if (aggr.First == entity) {
-            aggr.First = group.First();
+            aggr.First = group.NextFirst();
         }
     }
 }
