@@ -126,9 +126,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         var result = Outcome<Exception>.Success;
         try {
             foreach (var key in staleKeys) {
-                var cell = ByKey[key].Cell;
-                ByKey.Remove(key);
-                if (cell.IsValid) {
+                if (ByKey.Remove(key, out var entry) && entry.Cell is { IsValid: true } cell) {
                     var operation = (Owner: reconciler, Cell: cell);
                     result = result.Attempt(
                         operation,
@@ -162,8 +160,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             && entry.Cell is { IsValid: true } cell) {
             if (cell.GetUnchecked<Cell>().Expanded) {
                 if (!cell.GetUnchecked<TSpec>().Equals(item.Props)) {
-                    cell.GetUnchecked<TSpec>() = item.Props;
-                    context.Reconciler.EnqueueDirty(cell);
+                    context.Reconciler.UpdateMount(cell, item.Props);
                 }
                 entry.Stamp = stamp;
                 ByKey[item.Key] = entry;
@@ -214,7 +211,9 @@ public readonly record struct ForEachTerm<TKey, TSpec>(ReadOnlyMemory<Keyed<TKey
         var slotIndex = ctx.NextSlotIndex;
         var index = (EachIndex<TKey>)eachNode.GetUnchecked<EachNode>().Cleanup;
         var stamp = index.Upsert(next.Items.Span, slotIndex, ref ctx);
-        index.RemoveStale(ctx.Reconciler, stamp);
+        if (index.ByKey.Count != next.Items.Length) {
+            index.RemoveStale(ctx.Reconciler, stamp);
+        }
         ctx.Advance();
     }
 }

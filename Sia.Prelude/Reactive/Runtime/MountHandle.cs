@@ -24,7 +24,7 @@ public readonly struct MountHandle<TProps>(
         => GetOwner().UpdateMount(GetCell(), props);
 
     public void Invalidate()
-        => GetOwner().InvalidateMount(GetCell());
+        => GetOwner().EnqueueDirty(GetCell());
 
     public void Unmount()
         => GetOwner().Unmount(GetCell(), _identity);
