@@ -104,302 +104,37 @@ public static partial class EntityHostExtensions
     public static void ForSlice<TRunner, C1>(
         this IEntityHost host, ComponentHandler<C1> handler, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => host.Handle(handler,
-            static (IEntityHost host, in ComponentHandler<C1> action, int from, int to) => {
-                var desc = host.Descriptor;
-                if (from == to) return;
-
-                var handler = action;
-                var c1Offset = desc.GetOffset<C1>();
-                var size = desc.MemorySize;
-
-                if (host.TryGetSequentialBytes(out var bytes)) {
-                    VisitSequential(desc, bytes, from, to,
-                        new ComponentSlice<C1>(handler, c1Offset));
-                    GuardSequentialBytes(host, bytes);
-                }
-                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
-                    VisitManaged(rows, from, to, handler);
-
-                    [MethodImpl(MethodImplOptions.NoInlining)]
-                    void VisitManaged(ManagedRows rows, int from, int to, ComponentHandler<C1> handler)
-                    {
-                        for (var i = from; i < to;) {
-                            ref var cursor = ref rows.Borrow(i, to, out var end);
-                            do {
-                                handler(ref c1Offset.Get(ref cursor));
-                                cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                            } while (++i < end && rows.IsCurrent);
-                        }
-                    }
-                }
-                else {
-                    for (var i = from; i < to; i++) {
-                        ref var byteRef = ref host.GetByteRef(i);
-                        handler(ref c1Offset.Get(ref byteRef));
-                    }
-                }
-            }, runner, barrier);
+        => host.Handle(new ComponentSlice<C1>(handler), VisitSlice, runner, barrier);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ForSlice<TRunner, C1, C2>(
         this IEntityHost host, ComponentHandler<C1, C2> handler, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => host.Handle(handler,
-            static (IEntityHost host, in ComponentHandler<C1, C2> action, int from, int to) => {
-                var desc = host.Descriptor;
-                if (from == to) return;
-
-                var handler = action;
-                var c1Offset = desc.GetOffset<C1>();
-                var c2Offset = desc.GetOffset<C2>();
-                var size = desc.MemorySize;
-
-                if (host.TryGetSequentialBytes(out var bytes)) {
-                    VisitSequential(desc, bytes, from, to,
-                        new ComponentSlice<C1, C2>(handler, c1Offset, c2Offset));
-                    GuardSequentialBytes(host, bytes);
-                }
-                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
-                    VisitManaged(rows, from, to, handler);
-
-                    [MethodImpl(MethodImplOptions.NoInlining)]
-                    void VisitManaged(ManagedRows rows, int from, int to, ComponentHandler<C1, C2> handler)
-                    {
-                        for (var i = from; i < to;) {
-                            ref var cursor = ref rows.Borrow(i, to, out var end);
-                            do {
-                                handler(
-                                    ref c1Offset.Get(ref cursor),
-                                    ref c2Offset.Get(ref cursor));
-                                cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                            } while (++i < end && rows.IsCurrent);
-                        }
-                    }
-                }
-                else {
-                    for (var i = from; i < to; i++) {
-                        ref var byteRef = ref host.GetByteRef(i);
-                        handler(
-                            ref c1Offset.Get(ref byteRef),
-                            ref c2Offset.Get(ref byteRef));
-                    }
-                }
-            }, runner, barrier);
+        => host.Handle(new ComponentSlice<C1, C2>(handler), VisitSlice, runner, barrier);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ForSlice<TRunner, C1, C2, C3>(
         this IEntityHost host, ComponentHandler<C1, C2, C3> handler, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => host.Handle(handler,
-            static (IEntityHost host, in ComponentHandler<C1, C2, C3> action, int from, int to) => {
-                var desc = host.Descriptor;
-                if (from == to) return;
-
-                var handler = action;
-                var c1Offset = desc.GetOffset<C1>();
-                var c2Offset = desc.GetOffset<C2>();
-                var c3Offset = desc.GetOffset<C3>();
-                var size = desc.MemorySize;
-
-                if (host.TryGetSequentialBytes(out var bytes)) {
-                    VisitSequential(desc, bytes, from, to,
-                        new ComponentSlice<C1, C2, C3>(handler, c1Offset, c2Offset, c3Offset));
-                    GuardSequentialBytes(host, bytes);
-                }
-                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
-                    VisitManaged(rows, from, to, handler);
-
-                    [MethodImpl(MethodImplOptions.NoInlining)]
-                    void VisitManaged(ManagedRows rows, int from, int to, ComponentHandler<C1, C2, C3> handler)
-                    {
-                        for (var i = from; i < to;) {
-                            ref var cursor = ref rows.Borrow(i, to, out var end);
-                            do {
-                                handler(
-                                    ref c1Offset.Get(ref cursor),
-                                    ref c2Offset.Get(ref cursor),
-                                    ref c3Offset.Get(ref cursor));
-                                cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                            } while (++i < end && rows.IsCurrent);
-                        }
-                    }
-                }
-                else {
-                    for (var i = from; i < to; i++) {
-                        ref var byteRef = ref host.GetByteRef(i);
-                        handler(
-                            ref c1Offset.Get(ref byteRef),
-                            ref c2Offset.Get(ref byteRef),
-                            ref c3Offset.Get(ref byteRef));
-                    }
-                }
-            }, runner, barrier);
+        => host.Handle(new ComponentSlice<C1, C2, C3>(handler), VisitSlice, runner, barrier);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ForSlice<TRunner, C1, C2, C3, C4>(
         this IEntityHost host, ComponentHandler<C1, C2, C3, C4> handler, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => host.Handle(handler,
-            static (IEntityHost host, in ComponentHandler<C1, C2, C3, C4> action, int from, int to) => {
-                var desc = host.Descriptor;
-                if (from == to) return;
-
-                var handler = action;
-                var c1Offset = desc.GetOffset<C1>();
-                var c2Offset = desc.GetOffset<C2>();
-                var c3Offset = desc.GetOffset<C3>();
-                var c4Offset = desc.GetOffset<C4>();
-                var size = desc.MemorySize;
-
-                if (host.TryGetSequentialBytes(out var bytes)) {
-                    VisitSequential(desc, bytes, from, to,
-                        new ComponentSlice<C1, C2, C3, C4>(handler, c1Offset, c2Offset, c3Offset, c4Offset));
-                    GuardSequentialBytes(host, bytes);
-                }
-                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
-                    VisitManaged(rows, from, to, handler);
-
-                    [MethodImpl(MethodImplOptions.NoInlining)]
-                    void VisitManaged(ManagedRows rows, int from, int to, ComponentHandler<C1, C2, C3, C4> handler)
-                    {
-                        for (var i = from; i < to;) {
-                            ref var cursor = ref rows.Borrow(i, to, out var end);
-                            do {
-                                handler(
-                                    ref c1Offset.Get(ref cursor),
-                                    ref c2Offset.Get(ref cursor),
-                                    ref c3Offset.Get(ref cursor),
-                                    ref c4Offset.Get(ref cursor));
-                                cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                            } while (++i < end && rows.IsCurrent);
-                        }
-                    }
-                }
-                else {
-                    for (var i = from; i < to; i++) {
-                        ref var byteRef = ref host.GetByteRef(i);
-                        handler(
-                            ref c1Offset.Get(ref byteRef),
-                            ref c2Offset.Get(ref byteRef),
-                            ref c3Offset.Get(ref byteRef),
-                            ref c4Offset.Get(ref byteRef));
-                    }
-                }
-            }, runner, barrier);
+        => host.Handle(new ComponentSlice<C1, C2, C3, C4>(handler), VisitSlice, runner, barrier);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ForSlice<TRunner, C1, C2, C3, C4, C5>(
         this IEntityHost host, ComponentHandler<C1, C2, C3, C4, C5> handler, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => host.Handle(handler,
-            static (IEntityHost host, in ComponentHandler<C1, C2, C3, C4, C5> action, int from, int to) => {
-                var desc = host.Descriptor;
-                if (from == to) return;
-
-                var handler = action;
-                var c1Offset = desc.GetOffset<C1>();
-                var c2Offset = desc.GetOffset<C2>();
-                var c3Offset = desc.GetOffset<C3>();
-                var c4Offset = desc.GetOffset<C4>();
-                var c5Offset = desc.GetOffset<C5>();
-                var size = desc.MemorySize;
-
-                if (host.TryGetSequentialBytes(out var bytes)) {
-                    VisitSequential(desc, bytes, from, to,
-                        new ComponentSlice<C1, C2, C3, C4, C5>(handler, c1Offset, c2Offset, c3Offset, c4Offset, c5Offset));
-                    GuardSequentialBytes(host, bytes);
-                }
-                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
-                    VisitManaged(rows, from, to, handler);
-
-                    [MethodImpl(MethodImplOptions.NoInlining)]
-                    void VisitManaged(ManagedRows rows, int from, int to, ComponentHandler<C1, C2, C3, C4, C5> handler)
-                    {
-                        for (var i = from; i < to;) {
-                            ref var cursor = ref rows.Borrow(i, to, out var end);
-                            do {
-                                handler(
-                                    ref c1Offset.Get(ref cursor),
-                                    ref c2Offset.Get(ref cursor),
-                                    ref c3Offset.Get(ref cursor),
-                                    ref c4Offset.Get(ref cursor),
-                                    ref c5Offset.Get(ref cursor));
-                                cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                            } while (++i < end && rows.IsCurrent);
-                        }
-                    }
-                }
-                else {
-                    for (var i = from; i < to; i++) {
-                        ref var byteRef = ref host.GetByteRef(i);
-                        handler(
-                            ref c1Offset.Get(ref byteRef),
-                            ref c2Offset.Get(ref byteRef),
-                            ref c3Offset.Get(ref byteRef),
-                            ref c4Offset.Get(ref byteRef),
-                            ref c5Offset.Get(ref byteRef));
-                    }
-                }
-            }, runner, barrier);
+        => host.Handle(new ComponentSlice<C1, C2, C3, C4, C5>(handler), VisitSlice, runner, barrier);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ForSlice<TRunner, C1, C2, C3, C4, C5, C6>(
         this IEntityHost host, ComponentHandler<C1, C2, C3, C4, C5, C6> handler, TRunner runner, RunnerBarrier? barrier)
         where TRunner : IRunner
-        => host.Handle(handler,
-            static (IEntityHost host, in ComponentHandler<C1, C2, C3, C4, C5, C6> action, int from, int to) => {
-                var desc = host.Descriptor;
-                if (from == to) return;
-
-                var handler = action;
-                var c1Offset = desc.GetOffset<C1>();
-                var c2Offset = desc.GetOffset<C2>();
-                var c3Offset = desc.GetOffset<C3>();
-                var c4Offset = desc.GetOffset<C4>();
-                var c5Offset = desc.GetOffset<C5>();
-                var c6Offset = desc.GetOffset<C6>();
-                var size = desc.MemorySize;
-
-                if (host.TryGetSequentialBytes(out var bytes)) {
-                    VisitSequential(desc, bytes, from, to,
-                        new ComponentSlice<C1, C2, C3, C4, C5, C6>(handler, c1Offset, c2Offset, c3Offset, c4Offset, c5Offset, c6Offset));
-                    GuardSequentialBytes(host, bytes);
-                }
-                else if (to - from >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
-                    VisitManaged(rows, from, to, handler);
-
-                    [MethodImpl(MethodImplOptions.NoInlining)]
-                    void VisitManaged(ManagedRows rows, int from, int to, ComponentHandler<C1, C2, C3, C4, C5, C6> handler)
-                    {
-                        for (var i = from; i < to;) {
-                            ref var cursor = ref rows.Borrow(i, to, out var end);
-                            do {
-                                handler(
-                                    ref c1Offset.Get(ref cursor),
-                                    ref c2Offset.Get(ref cursor),
-                                    ref c3Offset.Get(ref cursor),
-                                    ref c4Offset.Get(ref cursor),
-                                    ref c5Offset.Get(ref cursor),
-                                    ref c6Offset.Get(ref cursor));
-                                cursor = ref Unsafe.AddByteOffset(ref cursor, size);
-                            } while (++i < end && rows.IsCurrent);
-                        }
-                    }
-                }
-                else {
-                    for (var i = from; i < to; i++) {
-                        ref var byteRef = ref host.GetByteRef(i);
-                        handler(
-                            ref c1Offset.Get(ref byteRef),
-                            ref c2Offset.Get(ref byteRef),
-                            ref c3Offset.Get(ref byteRef),
-                            ref c4Offset.Get(ref byteRef),
-                            ref c5Offset.Get(ref byteRef),
-                            ref c6Offset.Get(ref byteRef));
-                    }
-                }
-            }, runner, barrier);
+        => host.Handle(new ComponentSlice<C1, C2, C3, C4, C5, C6>(handler), VisitSlice, runner, barrier);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ForSlice<TRunner, TData, C1>(
