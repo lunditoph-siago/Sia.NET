@@ -61,6 +61,26 @@ public class AggregatorTests
     }
 
     [Fact]
+    public void MovingTheGroupDuringRemoval_UpdatesFirstInTheNewHost()
+    {
+        using var world = new World();
+        var aggregator = world.AcquireAddon<Aggregator<int>>();
+        var first = world.Create(HList.From(Sid.From(1)));
+        var second = world.Create(HList.From(Sid.From(1)));
+        world.Dispatcher.Listen<Aggregation<int>.EntityRemoved>(
+            (Entity group, in Aggregation<int>.EntityRemoved _) => {
+                group.Add(42);
+                return true;
+            });
+
+        first.Destroy();
+
+        Assert.True(aggregator.TryGet(1, out var group));
+        Assert.Equal(42, group.Get<int>());
+        Assert.Equal(second, aggregator[1].First);
+    }
+
+    [Fact]
     public void DestroyingTheAggregationEntity_DoesNotDestroyItsMembers()
     {
         using var world = new World();
