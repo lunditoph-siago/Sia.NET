@@ -33,7 +33,7 @@ public static partial class EntityQueryExtensions
                 }
                 GuardSequentialBytes(host, bytes);
             }
-            else if (count >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+            else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
                     var snapshot = rows;
@@ -83,7 +83,7 @@ public static partial class EntityQueryExtensions
                 }
                 GuardSequentialBytes(host, bytes);
             }
-            else if (count >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+            else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
                     var snapshot = rows;
@@ -139,7 +139,7 @@ public static partial class EntityQueryExtensions
                 }
                 GuardSequentialBytes(host, bytes);
             }
-            else if (count >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+            else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
                     var snapshot = rows;
@@ -199,7 +199,7 @@ public static partial class EntityQueryExtensions
                 }
                 GuardSequentialBytes(host, bytes);
             }
-            else if (count >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+            else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
                     var snapshot = rows;
@@ -259,7 +259,7 @@ public static partial class EntityQueryExtensions
                 }
                 GuardSequentialBytes(host, bytes);
             }
-            else if (count >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+            else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
                     var snapshot = rows;
@@ -323,7 +323,7 @@ public static partial class EntityQueryExtensions
                 }
                 GuardSequentialBytes(host, bytes);
             }
-            else if (count >= MinimumTypedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
+            else if (count >= MinimumManagedSliceLength && ManagedRows.TryGet(host, desc, out var rows)) {
                 for (var i = 0; i < count;) {
                     ref var cursor = ref rows.Borrow(i, count, out var end);
                     var snapshot = rows;
