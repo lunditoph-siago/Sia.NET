@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Sia;
 
@@ -136,7 +137,7 @@ public partial class World
         BeginHostCallback();
         Exception? failure = null;
         try {
-            foreach (var host in _hosts.ValueSpan) {
+            foreach (var host in CollectionsMarshal.AsSpan(_hosts)) {
                 if (host.Count != 0 && matcher.Match(host)) {
                     foreach (var entity in host) {
                         handler(data, entity);

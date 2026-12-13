@@ -1,8 +1,11 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Sia;
+
+using HostSlot = (IReactiveEntityHost? Host, int Position);
 
 public partial class World
 {
@@ -40,14 +43,17 @@ public partial class World
     public event Action<IReactiveEntityHost>? OnEntityHostAdded;
     public event Action<IReactiveEntityHost>? OnEntityHostRemoved;
 
-    public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts.UnsafeRawValues;
-    IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts.UnsafeRawValues;
+    public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts;
+    IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts;
 
     internal readonly HostActivity HostState = new();
     internal bool IsGrowingEntityStorage => HostState.IsGrowingStorage;
     internal int HostCallbackDepth => HostState.CallbackDepth;
 
-    private readonly SparseSet<IReactiveEntityHost> _hosts = [];
+    private const int HostPageSize = 8;
+    private HostSlot[]?[] _hostPages = [];
+    private readonly List<IReactiveEntityHost> _hosts = [];
+    private readonly List<int> _hostKeys = [];
     private readonly HashSet<int> _initializingHosts = [];
     private IReactiveEntityHost? _closingHost;
     private bool _clearingHosts;
@@ -152,18 +158,23 @@ public partial class World
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private IReactiveEntityHost? FindHost(int index)
+    {
+        var pages = _hostPages;
+        var page = (uint)index / HostPageSize;
+        return page < pages.Length && pages[page] is { } slots
+            ? slots[(uint)index % HostPageSize].Host : null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetHost<TEntity, THost>([MaybeNullWhen(false)] out WorldEntityHost<TEntity, THost> host)
         where TEntity : struct, IHList
         where THost : IEntityHost<TEntity>, new()
     {
-        ref var rawHost = ref _hosts.GetValueRefOrNullRef(
-            WorldEntityHostIndexer<WorldEntityHost<TEntity, THost>>.Index);
-        if (Unsafe.IsNullRef(ref rawHost)) {
-            host = null;
-            return false;
-        }
-        host = Unsafe.As<WorldEntityHost<TEntity, THost>>(rawHost);
-        return true;
+        var index = WorldEntityHostIndexer<WorldEntityHost<TEntity, THost>>.Index;
+        host = Unsafe.As<WorldEntityHost<TEntity, THost>>(FindHost(index));
+        return host is not null;
     }
 
     public WorldEntityHost<TEntity, THost> AcquireHost<TEntity, THost>()
@@ -182,7 +193,7 @@ public partial class World
         registration = null;
         ArgumentNullException.ThrowIfNull(create);
         var index = WorldEntityHostIndexer<THost>.Index;
-        if (_hosts.ContainsKey(index)) {
+        if (FindHost(index) is not null) {
             throw new ArgumentException("Host with the same type already exists.");
         }
         EnsureOwnerThread();
@@ -195,7 +206,14 @@ public partial class World
             var host = create(this);
             IReactiveEntityHost registered = host;
             ArgumentNullException.ThrowIfNull(registered, nameof(host));
-            _hosts.Add(index, registered);
+            var page = index / HostPageSize;
+            if (page >= _hostPages.Length) {
+                Array.Resize(ref _hostPages, Math.Max(page + 1, _hostPages.Length * 2));
+            }
+            var slots = _hostPages[page] ??= new HostSlot[HostPageSize];
+            slots[index % HostPageSize] = (registered, _hosts.Count);
+            _hostKeys.Add(index);
+            _hosts.Add(registered);
             registration = new(index, registered);
             Version++;
             InvalidateBatchObservers();
@@ -219,7 +237,7 @@ public partial class World
     private bool ReleaseHost(int hostIndex, IReactiveEntityHost? expectedEmptyHost)
     {
         EnsureOwnerThread();
-        if (!_hosts.TryGetValue(hostIndex, out var host)) return false;
+        if (FindHost(hostIndex) is not { } host) return false;
         var registration = new HostRegistration(hostIndex, host);
         if (expectedEmptyHost != null && (!ReferenceEquals(host, expectedEmptyHost) || !IsStillEmpty(registration))) {
             return false;
@@ -264,8 +282,7 @@ public partial class World
     public bool TryGetHost<THost>([MaybeNullWhen(false)] out THost host)
         where THost : IEntityHost
     {
-        ref var rawHost = ref _hosts.GetValueRefOrNullRef(WorldEntityHostIndexer<THost>.Index);
-        if (Unsafe.IsNullRef(ref rawHost)) {
+        if (FindHost(WorldEntityHostIndexer<THost>.Index) is not { } rawHost) {
             host = default;
             return false;
         }
@@ -275,7 +292,7 @@ public partial class World
 
     public bool ContainsHost<THost>()
         where THost : IEntityHost
-        => _hosts.ContainsKey(WorldEntityHostIndexer<THost>.Index);
+        => FindHost(WorldEntityHostIndexer<THost>.Index) is not null;
 
     public void ClearHosts()
     {
@@ -284,9 +301,11 @@ public partial class World
         }
         EnsureHostsCanBeReleased();
 
-        var hosts = _hosts.UnsafeRawValues.ToArray();
+        var hosts = _hosts.ToArray();
         _clearingHosts = true;
         try {
+            _hostPages = [];
+            _hostKeys.Clear();
             _hosts.Clear();
             Version++;
             InvalidateBatchObservers();
@@ -310,7 +329,7 @@ public partial class World
     {
         EnsureOwnerThread();
         EnsureHostsCanBeReleased();
-        var hosts = _hosts.ValueSpan;
+        var hosts = CollectionsMarshal.AsSpan(_hosts);
         if (hosts.IsEmpty) return 0;
         if (hosts.Length == 1 && hosts[0] is IWorldBatchHost { IsExactArrayHost: true } && hosts[0].Count != 0) return 0;
         BeginHostOperation();
@@ -329,7 +348,7 @@ public partial class World
 
     private int ClearEmptyHosts(ReadOnlySpan<IReactiveEntityHost> hosts)
     {
-        var keys = _hosts.KeySpan;
+        var keys = CollectionsMarshal.AsSpan(_hostKeys);
         if (hosts.Length == 1) {
             var host = hosts[0];
             var key = keys[0];
@@ -359,7 +378,7 @@ public partial class World
     }
 
     private bool IsRegisteredHost(HostRegistration registration)
-        => _hosts.TryGetValue(registration.Index, out var current) && ReferenceEquals(current, registration.Host);
+        => ReferenceEquals(FindHost(registration.Index), registration.Host);
 
     // A custom Count getter can replace the registration.
     private bool IsStillEmpty(HostRegistration registration)
@@ -367,7 +386,18 @@ public partial class World
 
     private Outcome<Exception> DetachHost(HostRegistration registration, Outcome<Exception> result)
     {
-        _hosts.Remove(registration.Index);
+        var index = registration.Index;
+        ref var slot = ref _hostPages[index / HostPageSize]![index % HostPageSize];
+        var last = _hosts.Count - 1;
+        if (slot.Position != last) {
+            var key = _hostKeys[last];
+            _hosts[slot.Position] = _hosts[last];
+            _hostKeys[slot.Position] = key;
+            _hostPages[key / HostPageSize]![key % HostPageSize].Position = slot.Position;
+        }
+        slot = default;
+        _hosts.RemoveAt(last);
+        _hostKeys.RemoveAt(last);
         Version++;
         InvalidateBatchObservers();
         return NotifyObservers(OnEntityHostRemoved, registration.Host, result)
