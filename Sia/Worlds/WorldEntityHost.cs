@@ -192,6 +192,42 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity Create(in TEntity initial) => Create(initial, out _);
 
+    public void CreateMany(scoped ReadOnlySpan<TEntity> rows)
+    {
+        if (rows.IsEmpty) return;
+        World.EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(IsClosed, this);
+        if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers) {
+            World.BeginHostOperation();
+            Exception? failure = null;
+            try {
+                managed.EnsureRowCapacity(checked(managed.Count + rows.Length));
+                if (!HasCreationObservers) {
+                    foreach (ref readonly var row in rows) {
+                        managed.AddRowWithinCapacity(World.EntityStates.Rent(), row, managed.Count, Owner);
+                        World.Count++;
+                    }
+                    return;
+                }
+            }
+            catch (Exception error) {
+                failure = error;
+                throw;
+            }
+            finally {
+                World.EndHostOperation(failure);
+            }
+        }
+        else if (InnerHost is BufferEntityHost<TEntity, UnmanagedArrayBuffer<TEntity>> native
+            && rows.Overlaps(native.Storage.AsSpan())) {
+            rows = rows.ToArray();
+        }
+        foreach (ref readonly var row in rows) Create(row);
+    }
+
+    private bool HasCreationObservers
+        => OnEntityCreated is not null || World.Dispatcher.MayHaveListeners || World.Actor is not null;
+
     bool IDeserializingEntityHost.TryCreate(Entity reserved, out Entity entity)
     {
         if (reserved == default) {
@@ -234,20 +270,32 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         World.EnsureOwnerThread();
         var value = initial;
         ObjectDisposedException.ThrowIf(IsClosed, this);
-        World.BeginHostOperation();
-        Exception? operationFailure = null;
-        try {
-            var entity = InnerHost.Create(value);
-            acquired = entity;
-            PublishCreated(entity);
-            return entity;
+        if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers
+            && managed.HasRowCapacity(checked(managed.Count + 1))) {
+            managed.ThrowIfGrowingRows();
+            acquired = managed.AddRowWithinCapacity(World.EntityStates.Rent(), value, managed.Count, Owner);
+            World.Count++;
+            return acquired;
         }
-        catch (Exception error) {
-            operationFailure = error;
-            throw;
-        }
-        finally {
-            World.EndHostOperation(operationFailure);
+        return CreateAndNotify(value, out acquired);
+
+        Entity CreateAndNotify(in TEntity value, out Entity acquired)
+        {
+            World.BeginHostOperation();
+            Exception? failure = null;
+            try {
+                var entity = InnerHost.Create(value);
+                acquired = entity;
+                PublishCreated(entity);
+                return entity;
+            }
+            catch (Exception error) {
+                failure = error;
+                throw;
+            }
+            finally {
+                World.EndHostOperation(failure);
+            }
         }
     }
 

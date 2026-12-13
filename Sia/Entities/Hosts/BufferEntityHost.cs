@@ -115,7 +115,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             var slot = Storage.Count;
             if (HasRowCapacity(checked(slot + 1))) {
                 ThrowIfGrowingRows();
-                return AddRowWithinCapacity(EntityStates.Rent(), value, slot);
+                return AddRowWithinCapacity(EntityStates.Rent(), value, slot, _owner);
             }
         }
         return AddRow(value);
@@ -125,7 +125,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var slot = ReserveRow();
-        AddRowWithinCapacity(entity, default, slot);
+        AddRowWithinCapacity(entity, default, slot, _owner);
     }
 
     public virtual void Release(Entity entity)
@@ -262,7 +262,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             }
             var slot = ReserveRow();
             ValidateMoveIn(entity);
-            if (_usesBuiltInStorage) AddRowWithinCapacity(entity, value, slot);
+            if (_usesBuiltInStorage) AddRowWithinCapacity(entity, value, slot, _owner);
             else AddBufferRow(entity, value, slot);
         }
         catch (Exception error) {
@@ -299,7 +299,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ThrowIfGrowingRows()
+    internal void ThrowIfGrowingRows()
     {
         if (_growingRows || World is { IsGrowingEntityStorage: true } || Storage is ArrayBuffer<TEntity> { IsReservingRows: true }) {
             throw new InvalidOperationException("Cannot modify an entity host during storage growth.");
@@ -307,11 +307,11 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool HasRowCapacity(int count)
+    internal bool HasRowCapacity(int count)
         => count <= _entities.Capacity && (Storage is not ArrayBuffer<TEntity> array || count <= array.BackingLength);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EnsureRowCapacity(int count)
+    internal void EnsureRowCapacity(int count)
     {
         ThrowIfGrowingRows();
         if (!HasRowCapacity(count)) GrowRows(count);
@@ -349,7 +349,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         try {
             var slot = ReserveRow();
             return _usesBuiltInStorage
-                ? AddRowWithinCapacity(EntityStates.Rent(), data, slot)
+                ? AddRowWithinCapacity(EntityStates.Rent(), data, slot, _owner)
                 : AddBufferRow(default, data, slot);
         }
         catch (Exception error) {
@@ -373,7 +373,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             else ValidateMoveIn(entity);
             row = data;
             Version++;
-            return PublishRow(entity, slot);
+            return PublishRow(entity, slot, _owner);
         }
         catch (Exception error) {
             return Outcome<Exception>.Failure(error)
@@ -387,18 +387,18 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity AddRowWithinCapacity(Entity entity, in TEntity data, int slot)
+    internal Entity AddRowWithinCapacity(Entity entity, in TEntity data, int slot, EntityOwner owner)
     {
         Version++;
         Storage.Count = slot + 1;
         GetOwnedRef(slot) = data;
-        return PublishRow(entity, slot);
+        return PublishRow(entity, slot, owner);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity PublishRow(Entity entity, int slot)
+    private Entity PublishRow(Entity entity, int slot, EntityOwner owner)
     {
-        entity.GetStateUnchecked().Publish(_owner, slot);
+        entity.GetStateUnchecked().Publish(owner, slot);
         _entities.AddWithinCapacity(entity);
         return entity;
     }
