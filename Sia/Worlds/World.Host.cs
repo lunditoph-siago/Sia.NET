@@ -62,6 +62,9 @@ public partial class World
     private bool _hostReleaseScheduled;
     private bool? _hasNoBatchObservers;
 
+    // Only the split MoveOut/MoveIn API needs to carry changes across calls.
+    private Dictionary<Entity, IndexChanges>? _pendingIndexes;
+
     private bool HostsInUse => HostCallbackDepth != 0 || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0;
 
     private void EnsureHostsCanBeReleased()
@@ -78,6 +81,12 @@ public partial class World
         HostState.CallbackDepth--;
         FlushHostReleases(error);
     }
+
+    internal void StageIndexes(Entity entity, IndexChanges changes)
+        => (_pendingIndexes ??= []).Add(entity, changes);
+
+    internal IndexChanges TakeIndexes(Entity entity)
+        => _pendingIndexes is not null && _pendingIndexes.Remove(entity, out var changes) ? changes : default;
 
     internal void BeginHostOperation() => _hostOperationDepth++;
 

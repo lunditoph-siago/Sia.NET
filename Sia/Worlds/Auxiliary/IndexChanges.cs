@@ -125,15 +125,3 @@ internal struct IndexChanges : IDisposable
         if (_buffer is not null) ArrayPool<IndexChange>.Shared.Return(_buffer, clearArray: true);
     }
 }
-
-public partial class World
-{
-    // Only the split MoveOut/MoveIn API needs to carry changes across calls.
-    private Dictionary<Entity, IndexChanges>? _pendingIndexes;
-
-    internal void StageIndexes(Entity entity, IndexChanges changes)
-        => (_pendingIndexes ??= []).Add(entity, changes);
-
-    internal IndexChanges TakeIndexes(Entity entity)
-        => _pendingIndexes is not null && _pendingIndexes.Remove(entity, out var changes) ? changes : default;
-}
