@@ -115,12 +115,12 @@ public partial class World
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TrySet<T>(Entity entity, scoped ref T component, scoped in T value)
     {
+        if (entity.GetStateUnchecked().IsLeaving) return false;
         if (FindComponentIndex<T>() is not { } update) {
             component = value;
             return true;
         }
 
-        if (entity.GetStateUnchecked().IsLeaving) return false;
         var previous = component;
         component = value;
         update(entity, previous, component);

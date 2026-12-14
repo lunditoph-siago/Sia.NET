@@ -205,7 +205,7 @@ public class QuerySubscription : IDisposable
                     if (_disposed) return;
                     cursor.EntityIndex++;
                     if (_pendingEntities?.Remove(entity) == false
-                        || entity.Host is not { } host) {
+                        || entity.Host is not { } host || entity.GetStateUnchecked().Releasing) {
                         continue;
                     }
                     if ((uint)hostIndex >= (uint)_memberHosts.Count

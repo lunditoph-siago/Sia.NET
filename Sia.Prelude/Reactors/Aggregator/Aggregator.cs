@@ -185,9 +185,34 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     {
         var members = _groupPool.TryPop(out var pooled) ? pooled : new EntitySet();
         members.Add(entity);
+        var versionBefore = World.Version;
         var group = CreateAggregationEntity(new() { Id = id, First = entity, _group = members });
-        return members.Contains(entity) && _groups.TryGetValue(id, out var active) && active == group
-            ? group : default;
+        if (!group.IsValid || !members.Contains(entity)) return default;
+
+        if (!_groups.TryGetValue(id, out var active)) {
+            // A host listener can create a group before the query has attached to the new host.
+            ref var aggr = ref group.GetOrNullRef<Aggregation<TId>>();
+            if (_groupSubscription is null || Unsafe.IsNullRef(ref aggr) || aggr._group != members) return default;
+            _groups.Add(id, group);
+            aggr.Aggregator = this;
+        }
+        else if (active != group) {
+            group.Destroy();
+            if (Matches(entity, id)) AddMember(entity, id).Publish(entity);
+            return default;
+        }
+        else if (World.Version == versionBefore) return group;
+
+        if (Matches(entity, id)) return group;
+        if (CommitRemoval(entity, group)) RemoveEmptyAggregation(group);
+        return default;
+    }
+
+    private static bool Matches(Entity member, in TId id)
+    {
+        if (!member.IsValid || member.GetStateUnchecked().Releasing) return false;
+        ref var sid = ref member.GetOrNullRef<Sid<TId>>();
+        return !Unsafe.IsNullRef(ref sid) && id.Equals(sid.Value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
