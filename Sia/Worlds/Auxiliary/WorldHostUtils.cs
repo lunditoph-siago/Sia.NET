@@ -27,7 +27,7 @@ internal static class WorldHostUtils
         public void Handle<T>()
         {
             try {
-                dispatcher.Send<WorldEvents.Remove<T>>(entity);
+                dispatcher.SendRelease<WorldEvents.Remove<T>>(entity, ref _result);
             }
             catch (Exception error) {
                 Record(error);

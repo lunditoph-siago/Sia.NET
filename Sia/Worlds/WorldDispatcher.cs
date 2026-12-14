@@ -57,6 +57,17 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void SendRelease<TEvent>(Entity target, scoped ref Outcome<Exception> result)
+        where TEvent : SingletonEvent<TEvent>, new()
+    {
+        var typed = FindEventListeners<TEvent>();
+        var sink = target.GetStateUnchecked().EventSink as IEventSink<Entity, TEvent>;
+        if (typed is { Count: > 0 } || sink is not null || !HasNoUntypedListeners) {
+            SendToAllListeners(target, SingletonEvent<TEvent>.Instance, typed, sink, ref result);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IEventSink<Entity, TEvent>? GetEventSink<TEvent>(Entity target)
         where TEvent : IEvent
     {

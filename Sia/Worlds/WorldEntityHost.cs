@@ -277,7 +277,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
                     sender.Record(error);
                 }
                 try {
-                    dispatcher.Send<WorldEvents.Remove>(entity);
+                    dispatcher.SendRelease<WorldEvents.Remove>(entity, ref result);
                 }
                 catch (Exception error) {
                     sender.Record(error);
