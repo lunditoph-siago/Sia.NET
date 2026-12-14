@@ -18,6 +18,7 @@ internal sealed class EntityState
     public ulong Token;
 
     public bool IsTransitioning => Releasing || NotifyingMigration;
+    public bool IsLeaving => Releasing || Move == MoveStatus.Pending;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Publish(EntityOwner? owner, int slot)

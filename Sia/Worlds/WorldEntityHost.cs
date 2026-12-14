@@ -527,21 +527,27 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         World.EnsureOwnerThread();
         var state = GetEntityState(entity);
         if (state.IsTransitioning && !Descriptor.Contains<TComponent>()) EntityState.ThrowCannotMigrate();
-        if (World.GetComponentIndex<TComponent>() is { } update && Descriptor.Contains<TComponent>()) {
-            if (state.Releasing || state.Move == EntityState.MoveStatus.Pending) return;
+
+        ComponentOffset<TComponent> offset = EntityIndexer<TEntity, TComponent>.Offset;
+        if (offset.Value != -1 && ManagedHost is { } managed) {
+            ref var row = ref managed.Storage.GetOwnedRef(state.Slot);
+            if (!World.TrySet(entity, ref offset.Get(ref row), value)) return;
+        }
+        else if (offset.Value != -1 && NativeHost is { } native) {
+            ref var row = ref native.Storage.GetRef(state.Slot);
+            if (!World.TrySet(entity, ref offset.Get(ref row), value)) return;
+        }
+        else if (World.FindComponentIndex<TComponent>() is { } update && Descriptor.Contains<TComponent>()) {
+            if (state.IsLeaving) return;
             var previous = entity.Get<TComponent>();
             InnerHost.Set(entity, value);
             update(entity, previous, value);
-            if (!entity.IsValid) return;
-        }
-        else if (ManagedHost is { } managed && EntityIndexer<TEntity, TComponent>.Offset != -1) {
-            ComponentOffset<TComponent> offset = EntityIndexer<TEntity, TComponent>.Offset;
-            offset.Get(ref managed.Storage.GetOwnedRef(state.Slot)) = value;
         }
         else {
             InnerHost.Set(entity, value);
         }
-        if (HasEntityEvents(state)) World.Dispatcher.Send<WorldEvents.Set<TComponent>>(entity);
+
+        if (HasEntityEvents(state) && entity.IsValid) World.Dispatcher.Send<WorldEvents.Set<TComponent>>(entity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

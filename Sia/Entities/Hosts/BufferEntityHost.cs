@@ -465,12 +465,13 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Move<TDestination, TStorage, TSourceHost, TTargetHost>(
         WorldEntityHost<TEntity, TSourceHost> source, WorldEntityHost<TDestination, TTargetHost> target,
-        BufferEntityHost<TDestination, TStorage> destination, Entity entity, EntityState state, in TDestination data)
+        BufferEntityHost<TDestination, TStorage> destination, Entity entity, in TDestination data)
         where TDestination : struct, IHList
         where TStorage : notnull, IBuffer<TDestination>
         where TSourceHost : notnull, IEntityHost<TEntity>, new()
         where TTargetHost : notnull, IEntityHost<TDestination>, new()
     {
+        var state = entity.GetStateUnchecked();
         if (!ReferenceEquals(source.World, target.World)) {
             throw new InvalidOperationException("Migration destination belongs to another world.");
         }
@@ -547,6 +548,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             state.NotifyingMigration = true;
             world?.BeginHostCallback();
             try {
+                using var move = state.BeginMove(entity);
                 sibling = host.GetSiblingHost<T>();
             }
             finally {
@@ -574,14 +576,14 @@ public partial class BufferEntityHost<TEntity, TBuffer>
                 && state.Host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> { ManagedHost: not null } managed
                 && managed.World.TryGetHost<T, ArrayEntityHost<T>>(out var managedTarget)
                 && managedTarget.ManagedHost is { } array) {
-                Move(managed, managedTarget, array, entity, state, data);
+                Move(managed, managedTarget, array, entity, data);
                 return;
             }
             if (typeof(TBuffer) == typeof(UnmanagedArrayBuffer<TEntity>)
                 && state.Host is WorldEntityHost<TEntity, UnmanagedArrayEntityHost<TEntity>> { NativeHost: not null } native
                 && native.World.TryGetHost<T, UnmanagedArrayEntityHost<T>>(out var nativeTarget)
                 && nativeTarget.NativeHost is { } buffer) {
-                Move(native, nativeTarget, buffer, entity, state, data);
+                Move(native, nativeTarget, buffer, entity, data);
                 return;
             }
         }

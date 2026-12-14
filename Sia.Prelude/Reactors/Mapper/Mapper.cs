@@ -18,14 +18,15 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
 
     protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
     {
-        Action<Entity, Sid<TId>, Sid<TId>> update = OnEntityIdChanged;
-        World.SetComponentIndex(update + World.GetComponentIndex<Sid<TId>>());
+        // Group callbacks can reenter and must see the new mapping.
+        ref var index = ref World.ComponentIndex<Sid<TId>>();
+        index = OnEntityIdChanged + index;
         return QuerySubscription.Index(query, new Entries(this));
     }
 
     public override void OnUninitialize(World world)
     {
-        world.SetComponentIndex(world.GetComponentIndex<Sid<TId>>() - OnEntityIdChanged);
+        world.ComponentIndex<Sid<TId>>() -= OnEntityIdChanged;
         _maps.Clear();
         base.OnUninitialize(world);
     }

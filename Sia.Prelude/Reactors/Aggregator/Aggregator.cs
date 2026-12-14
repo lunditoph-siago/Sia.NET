@@ -29,7 +29,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
     {
         _groupSubscription = QuerySubscription.Index(World.Query<TypeUnion<Aggregation<TId>>>(), new Groups(this));
-        World.SetComponentIndex(World.GetComponentIndex<Sid<TId>>() + OnEntityIdChanged);
+        World.ComponentIndex<Sid<TId>>() += OnEntityIdChanged;
         return QuerySubscription.Index(query, new Members(this));
     }
 
@@ -55,7 +55,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     public override void OnUninitialize(World world)
     {
-        world.SetComponentIndex(world.GetComponentIndex<Sid<TId>>() - OnEntityIdChanged);
+        world.ComponentIndex<Sid<TId>>() -= OnEntityIdChanged;
         var groupSubscription = _groupSubscription;
         _groupSubscription = null;
         var result = Outcome<Exception>.Success.Attempt(() => base.OnUninitialize(world));
@@ -129,11 +129,11 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         aggr.Aggregator = null;
     }
 
-    private void OnEntityIdChanged(Entity entity, Sid<TId> old, Sid<TId> current)
+    private void OnEntityIdChanged(Entity entity, Sid<TId> previous, Sid<TId> current)
     {
-        if (current.Value.Equals(old.Value)) return;
+        if (current.Value.Equals(previous.Value)) return;
 
-        if (!_groups.TryGetValue(old.Value, out var previous) || !CommitRemoval(entity, previous)) {
+        if (!_groups.TryGetValue(previous.Value, out var previousGroup) || !CommitRemoval(entity, previousGroup)) {
             AddMember(entity, current.Value).Publish(entity);
             return;
         }
@@ -143,16 +143,15 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             addition = AddMember(entity, current.Value);
         }
         catch (Exception error) {
-            Outcome<Exception>.Failure(error)
-                .Attempt((owner: this, previous), static (in item) => item.owner.RemoveEmptyAggregation(item.previous))
-                .ThrowFailure();
-            throw;
+            addition = Outcome<Exception>.Failure(error)
+                .Attempt((owner: this, previousGroup), static (in item) => item.owner.RemoveEmptyAggregation(item.previousGroup))
+                .ThrowFailure<IndexChange>();
         }
 
         var result = Outcome<Exception>.Success;
-        if (previous.IsValid) {
-            result = result.Attempt((owner: this, entity, previous),
-                static (in item) => item.owner.NotifyRemoved(item.entity, item.previous));
+        if (previousGroup.IsValid) {
+            result = result.Attempt((owner: this, entity, previousGroup),
+                static (in item) => item.owner.NotifyRemoved(item.entity, item.previousGroup));
         }
         if (addition.Group.IsValid) {
             result = result.Attempt((entity, addition), static (in item) => item.addition.Publish(item.entity));

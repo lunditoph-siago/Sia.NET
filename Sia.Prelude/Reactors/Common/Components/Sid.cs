@@ -39,21 +39,14 @@ public partial struct Sid<TId>(TId value)
         public void Execute(World world, Entity target)
         {
             ref var component = ref target.Get<Sid<TId>>();
-            if (world.GetComponentIndex<Sid<TId>>() is { } update) {
-                var state = target.GetStateUnchecked();
-                if (state.Releasing || state.Move == EntityState.MoveStatus.Pending) return;
-                var previous = component;
-                component.Value = Value;
-                update(target, previous, component);
-            }
-            else {
-                component.Value = Value;
-            }
+            world.TrySet(target, ref component, component with { Value = Value });
         }
 
         public void Execute(World world, Entity target, ref Sid<TId> component)
         {
-            if (Unsafe.AreSame(ref component, ref target.GetOrNullRef<Sid<TId>>())) Execute(world, target);
+            if (Unsafe.AreSame(ref component, ref target.GetOrNullRef<Sid<TId>>())) {
+                world.TrySet(target, ref component, component with { Value = Value });
+            }
             else Execute(ref component);
         }
 
