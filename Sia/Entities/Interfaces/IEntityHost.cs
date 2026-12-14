@@ -46,9 +46,6 @@ public interface IEntityHost : IEnumerable<Entity>, IDisposable
 
     IEntityHost<UEntity> GetSiblingHost<UEntity>()
         where UEntity : struct, IHList;
-    void GetSiblingHostType<UEntity, THandler>(in THandler hostTypeHandler)
-        where UEntity : struct, IHList
-        where THandler : IGenericConcreteTypeHandler<IEntityHost<UEntity>>;
 
     Span<Entity> UnsafeGetEntitySpan();
 

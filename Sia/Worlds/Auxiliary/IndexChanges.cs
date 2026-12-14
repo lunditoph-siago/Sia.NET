@@ -1,0 +1,139 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+
+namespace Sia;
+
+internal interface IIndexedEntityHost
+{
+    void AttachIndex(IEntityIndex index);
+    void DetachIndex(IEntityIndex index);
+}
+
+internal interface IEntityIndex
+{
+    IndexChange Add(Entity entity, IReactiveEntityHost? source);
+    IndexChange Remove(Entity entity, IReactiveEntityHost? destination);
+}
+
+internal readonly record struct IndexChange(
+    Entity Group, Action<Entity, Entity>? Notify, Func<Entity, Entity, bool>? Commit = null)
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Publish(Entity entity)
+    {
+        if (Commit is null || Commit(entity, Group)) Notify?.Invoke(entity, Group);
+    }
+}
+
+internal struct IndexChanges : IDisposable
+{
+    public interface IOperation
+    {
+        static abstract IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source);
+    }
+
+    public readonly struct Add : IOperation
+    {
+        public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source)
+            => index.Add(entity, source);
+    }
+
+    public readonly struct Release : IOperation
+    {
+        public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source)
+            => index.Remove(entity, null);
+    }
+
+    private const int InlineCapacity = 2;
+
+    [InlineArray(InlineCapacity)]
+    private struct InlineChanges
+    {
+        private IndexChange _first;
+    }
+
+    private InlineChanges _inline;
+    private IndexChange[]? _buffer;
+    private int _count;
+
+    public readonly bool IsEmpty => _count == 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Prepare(Entity entity, IReactiveEntityHost destination, scoped ReadOnlySpan<IEntityIndex> indexes)
+    {
+        foreach (var index in indexes) {
+            var change = index.Remove(entity, destination);
+            if (change.Commit is null && change.Notify is null) continue;
+            if (_count < InlineCapacity) {
+                _inline[_count++] = change;
+                continue;
+            }
+            if (_buffer is null) {
+                _buffer = ArrayPool<IndexChange>.Shared.Rent(indexes.Length);
+                ((ReadOnlySpan<IndexChange>)_inline).CopyTo(_buffer);
+            }
+            _buffer[_count++] = change;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly void Publish<TOperation>(Entity entity, scoped ReadOnlySpan<IEntityIndex> indexes, IReactiveEntityHost? source = null)
+        where TOperation : struct, IOperation
+    {
+        if (_count == 0 && indexes.Length == 1) {
+            TOperation.Apply(indexes[0], entity, source).Publish(entity);
+        }
+        else if (_count == 1 && indexes.IsEmpty) {
+            _inline[0].Publish(entity);
+        }
+        else if (_count + indexes.Length > 1) {
+            PublishMany<TOperation>(entity, indexes, source);
+        }
+    }
+
+    private readonly void PublishMany<TOperation>(Entity entity, scoped ReadOnlySpan<IEntityIndex> indexes, IReactiveEntityHost? source)
+        where TOperation : struct, IOperation
+    {
+        var length = _count + indexes.Length;
+        ReadOnlySpan<IndexChange> prepared = _buffer is null ? _inline : _buffer;
+        InlineChanges inline = default;
+        IndexChange[]? rented = null;
+        Span<IndexChange> changes = length <= InlineCapacity ? inline
+            : _buffer is not null && _buffer.Length >= length ? _buffer
+            : rented = ArrayPool<IndexChange>.Shared.Rent(length);
+        try {
+            var result = Outcome<Exception>.Success;
+            var written = 0;
+            for (var i = 0; i < length; i++) {
+                try {
+                    var change = i < _count ? prepared[i]
+                        : TOperation.Apply(indexes[i - _count], entity, source);
+                    if ((change.Commit is null || change.Commit(entity, change.Group)) && change.Notify is not null) {
+                        changes[written++] = change;
+                    }
+                }
+                catch (Exception error) {
+                    result = result.Combine(Outcome<Exception>.Failure(error));
+                }
+            }
+
+            foreach (ref readonly var change in changes[..written]) {
+                try {
+                    if (change.Group.IsValid) change.Notify!(entity, change.Group);
+                }
+                catch (Exception error) {
+                    result = result.Combine(Outcome<Exception>.Failure(error));
+                }
+            }
+            result.ThrowIfFailed();
+        }
+        finally {
+            if (rented is not null) ArrayPool<IndexChange>.Shared.Return(rented, clearArray: true);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_buffer is not null) ArrayPool<IndexChange>.Shared.Return(_buffer, clearArray: true);
+    }
+}

@@ -33,7 +33,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
         private readonly List<Entity> _entities = [];
         private readonly Dictionary<EntityId, CollectedSlot> _collectedSlots;
-        private readonly bool _isExactArrayHost;
+        private readonly bool _canTrustHostSlot;
         private ReactiveQuery? _collector;
         private bool _disposed;
 
@@ -41,7 +41,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         {
             Host = host;
             _collectedSlots = collectedSlots;
-            _isExactArrayHost = host is IWorldBatchHost { IsExactArrayHost: true };
+            _canTrustHostSlot = host is IEntityRowSource { BatchRows: not null };
         }
 
         public void Attach(ReactiveQuery? collector)
@@ -147,7 +147,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             var state = entity.GetState();
             var hostSlot = state.Slot;
             if (ReferenceEquals(state.Host, Host) && hostSlot >= 0
-                && (_isExactArrayHost || MatchesHostSlot(entity, state, hostSlot))) {
+                && (_canTrustHostSlot || MatchesHostSlot(entity, state, hostSlot))) {
                 return hostSlot;
             }
             throw new InvalidOperationException("Entity belongs to another host.");
@@ -193,11 +193,6 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         public IEntityHost<UEntity> GetSiblingHost<UEntity>()
             where UEntity : struct, IHList
             => Host.GetSiblingHost<UEntity>();
-
-        public void GetSiblingHostType<UEntity, THandler>(in THandler hostTypeHandler)
-            where UEntity : struct, IHList
-            where THandler : IGenericConcreteTypeHandler<IEntityHost<UEntity>>
-            => Host.GetSiblingHostType<UEntity, THandler>(hostTypeHandler);
 
         public Span<Entity> UnsafeGetEntitySpan()
             => _entities.AsSpan();

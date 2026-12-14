@@ -37,33 +37,36 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override void Send<UEvent>(Entity target, in UEvent e)
+        => Dispatch(target, e);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Dispatch<UEvent>(Entity target, in UEvent e) where UEvent : IEvent
     {
-        if (ShouldSend<UEvent>(target, out var sink)) {
-            SendToListeners(target, e, sink);
-        }
+        var sink = GetEventSink<UEvent>(target);
+        if (sink is not null || MayHaveListeners) SendToListeners(target, e, sink);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Send<TEvent>(Entity target)
         where TEvent : SingletonEvent<TEvent>, new()
     {
-        if (ShouldSend<TEvent>(target, out var sink)) {
+        var sink = GetEventSink<TEvent>(target);
+        if (sink is not null || !HasNoListeners<TEvent>()) {
             SendToListeners(target, SingletonEvent<TEvent>.Instance, sink);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool ShouldSend<TEvent>(Entity target, out IEventSink<Entity, TEvent>? sink)
+    private IEventSink<Entity, TEvent>? GetEventSink<TEvent>(Entity target)
         where TEvent : IEvent
     {
         World.EnsureOwnerThread();
         var state = target.IsValid ? target.GetStateUnchecked() : null;
-        var owner = state?.EventSink;
-        if (owner != null && !ReferenceEquals(state!.Host!.World, World)) {
+        if (state?.EventSink is not { } owner) return null;
+        if (!ReferenceEquals(state.Host!.World, World)) {
             throw new ArgumentException("The entity belongs to a different world.", nameof(target));
         }
-        sink = owner as IEventSink<Entity, TEvent>;
-        return owner is not null || !HasNoListeners<TEvent>();
+        return owner as IEventSink<Entity, TEvent>;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -109,24 +112,21 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         }
     }
 
-    internal void DetachHostListeners<TEntity, TInnerHost>(WorldEntityHost<TEntity, TInnerHost> host, out Dictionary<Entity, bool>? candidates)
-        where TEntity : struct, IHList
-        where TInnerHost : IEntityHost<TEntity>, new()
+    internal void DetachHostListeners(IReactiveEntityHost host, out Dictionary<Entity, bool>? candidates)
     {
         candidates = null;
         var targets = TargetListeners;
         if (targets is null && _eventSinks is null) return;
-        var storage = host.InnerHost.GetType();
-        if (storage == typeof(ArrayEntityHost<TEntity>) || storage == typeof(UnmanagedArrayEntityHost<TEntity>)) {
-            var count = host.Count;
-            if (targets != null && _eventSinks is null && targets.Count < count) {
+        if (host is IEntityRowSource { FixedRows: { } rows }) {
+            var entities = rows.Entities;
+            if (targets != null && _eventSinks is null && targets.Count < entities.Length) {
                 foreach (EntityListeners listeners in targets) {
                     var entity = listeners.Target;
                     if (ReferenceEquals(entity.Host, host) && entity.Slot >= 0) DetachEntityListeners(entity);
                 }
             }
             else {
-                for (var i = 0; i < count; i++) DetachEntityListeners(host.GetEntity(i));
+                foreach (ref readonly var entity in entities) DetachEntityListeners(entity);
             }
             return;
         }

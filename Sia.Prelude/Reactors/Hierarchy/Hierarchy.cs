@@ -65,7 +65,10 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         }
     }
 
-    protected override void OnEntityAdded(Entity entity)
+    protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
+        => new(query, OnEntityAdded, OnEntityRemoved);
+
+    private void OnEntityAdded(Entity entity)
     {
         ref var node = ref entity.Get<Node<TTag>>();
         var parent = node.Parent;
@@ -77,7 +80,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         }
     }
 
-    protected override void OnEntityRemoved(Entity entity)
+    private void OnEntityRemoved(Entity entity)
     {
         ref var node = ref entity.Get<Node<TTag>>();
 

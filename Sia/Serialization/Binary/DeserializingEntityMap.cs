@@ -1,31 +1,109 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using CommunityToolkit.HighPerformance;
+
 namespace Sia.Serialization.Binary;
 
 // Entity handles captured by component formatters keep their identity when a later block publishes them.
 internal sealed class DeserializingEntityMap(World world) : Dictionary<EntityId, Entity>
 {
     private World? _world = world;
-    internal Dictionary<EntityId, Entity>? Reserved { get; private set; }
+    private Dictionary<EntityId, Entity>? _reserved;
 
-    internal Entity? Reserve(EntityId id)
+    public bool HasPendingReferences => _reserved is { Count: > 0 };
+
+    public bool TryDeclare(EntityId id)
+        => TryAdd(id, default) || _reserved?.ContainsKey(id) == true;
+
+    public ReadOnlySpan<Entity> Restore(IEntityHost host, scoped ReadOnlySpan<EntityId> ids, List<Entity> published)
+    {
+        var start = published.Count;
+        published.EnsureCapacity(checked(start + ids.Length));
+        if (host is IDeserializingEntityHost target) {
+            var block = new EntityBlock(this, ids, published);
+            target.Restore(ref block);
+        }
+        else {
+            foreach (var id in ids) {
+                if (_reserved?.ContainsKey(id) == true) ThrowUnsupportedReference();
+                var entity = host.Create();
+                published.Add(entity);
+                EnsureHost(entity, host);
+                this[id] = entity;
+            }
+        }
+        return published.AsSpan()[start..];
+    }
+
+    private readonly ref struct EntityBlock(
+        DeserializingEntityMap map, ReadOnlySpan<EntityId> ids, List<Entity> published)
+        : IDeserializingEntityHost.IBlock
+    {
+        private readonly ReadOnlySpan<EntityId> _ids = ids;
+
+        public void Create<TEntity, TInnerHost>(WorldEntityHost<TEntity, TInnerHost> host)
+            where TEntity : struct, IHList
+            where TInnerHost : notnull, IEntityHost<TEntity>, new()
+        {
+            foreach (var id in _ids) {
+                // A creation callback can throw after the host has published the entity.
+                published.Add(default);
+                ref var entity = ref published.AsSpan()[^1];
+                if (map._reserved is { } pending && pending.TryGetValue(id, out var handle)) {
+                    Adopt(host, pending, id, handle, ref entity);
+                }
+                else {
+                    host.Create(default, out entity);
+                }
+                EnsureHost(entity, host);
+                map[id] = entity;
+            }
+
+            static void Adopt(WorldEntityHost<TEntity, TInnerHost> host, Dictionary<EntityId, Entity> pending,
+                EntityId id, Entity handle, ref Entity entity)
+            {
+                try {
+                    if (!host.TryCreateReserved(handle, out entity)) ThrowUnsupportedReference();
+                }
+                finally {
+                    if (entity == handle) pending.Remove(id);
+                }
+            }
+        }
+    }
+
+    public static void EnsureHost(Entity entity, IEntityHost host)
+    {
+        if (!ReferenceEquals(entity.Host, host)) {
+            throw new InvalidOperationException("The entity was released or moved during deserialization.");
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    private static void ThrowUnsupportedReference()
+        => throw new InvalidDataException("A forward entity reference requires a built-in target host.");
+
+    public Entity? Reserve(EntityId id)
     {
         if (_world == null) return null;
         var entity = _world.EntityStates.Rent();
         Add(id, entity);
-        (Reserved ??= []).Add(id, entity);
+        (_reserved ??= []).Add(id, entity);
         return entity;
     }
 
-    internal Outcome<Exception> EndRead(Outcome<Exception> result)
+    public Outcome<Exception> EndRead(Outcome<Exception> result)
     {
         var states = _world!.EntityStates;
         _world = null;
-        if (Reserved is { } reserved) {
+        if (_reserved is { } reserved) {
             foreach (var (id, entity) in reserved) {
                 Remove(id);
                 result = result.Attempt((states, entity),
                     static (in item) => item.states.Return(item.entity.GetStateUnchecked()));
             }
-            Reserved = null;
+            _reserved = null;
         }
         return result;
     }

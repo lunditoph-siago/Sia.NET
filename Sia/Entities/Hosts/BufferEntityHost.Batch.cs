@@ -7,7 +7,7 @@ namespace Sia;
 
 public partial class BufferEntityHost<TEntity, TBuffer>
     where TEntity : struct, IHList
-    where TBuffer : IBuffer<TEntity>
+    where TBuffer : notnull, IBuffer<TEntity>
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool CanBatchTransition<TDestination>(
@@ -39,7 +39,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         return true;
     }
 
-    private static class BatchHost<THost> where THost : IEntityHost<TEntity>
+    private static class BatchHost<THost> where THost : notnull, IEntityHost<TEntity>
     {
         private static bool Uses(
             [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.NonPublicMethods)] Type contract,
@@ -60,7 +60,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             && Uses(typeof(IEntityHost), nameof(IEntityHost.UnsafeGetEntitySpan), s_base)
             && Uses(typeof(IEntityHost), "get_Count", s_base)
             && Uses(typeof(IEntityHost), "get_Descriptor", s_base)
-            && Uses(typeof(IEntityHost), nameof(IEntityHost.GetSiblingHostType), typeof(ArrayEntityHost<TEntity>));
+            && Uses(typeof(IEntityHost), nameof(IEntityHost.GetSiblingHost), typeof(ArrayEntityHost<TEntity>));
         public static readonly bool s_canAdd = s_common && Uses(typeof(IEntityHost), nameof(IEntityHost.Add), s_base);
         public static readonly bool s_canRemove = s_common && Uses(typeof(IEntityHost), nameof(IEntityHost.Remove), s_base);
         public static readonly bool s_defaultAdd = Uses(typeof(IEntityHost), nameof(IEntityHost.TryAddAll), s_base);
@@ -68,7 +68,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     private bool CanBatch<THost>(WorldEntityHost<TEntity, THost> source, scoped ReadOnlySpan<Entity> entities)
-        where THost : IEntityHost<TEntity>, new()
+        where THost : notnull, IEntityHost<TEntity>, new()
         => ReferenceEquals(this, source.InnerHost) && source.InnerHost.GetType() == typeof(THost)
             && ReferenceEquals(World, source.World) && Storage is ArrayBuffer<TEntity>
             && entities.Length != 0 && entities.SequenceEqual(_entities.AsSpan())
@@ -76,23 +76,23 @@ public partial class BufferEntityHost<TEntity, TBuffer>
 
     internal bool TryAutoBatchAdd<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, in TComponent initial)
-        where THost : IEntityHost<TEntity>, new()
+        where THost : notnull, IEntityHost<TEntity>, new()
         => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.s_defaultAdd && TryBatchAdd(source, entities, initial);
 
-    internal bool UsesDefaultBatchAdd<THost>() where THost : IEntityHost<TEntity>
+    internal bool UsesDefaultBatchAdd<THost>() where THost : notnull, IEntityHost<TEntity>
         => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.s_defaultAdd;
 
-    internal bool UsesDefaultBatchRemove<THost>() where THost : IEntityHost<TEntity>
+    internal bool UsesDefaultBatchRemove<THost>() where THost : notnull, IEntityHost<TEntity>
         => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.s_defaultRemove;
 
     internal bool TryAutoBatchRemove<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities)
-        where THost : IEntityHost<TEntity>, new()
+        where THost : notnull, IEntityHost<TEntity>, new()
         => RuntimeFeature.IsDynamicCodeSupported && BatchHost<THost>.s_defaultRemove && TryBatchRemove(source, entities, TypeProxy<TComponent>._);
 
     protected bool TryBatchAdd<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, in TComponent initial)
-        where THost : IEntityHost<TEntity>, new()
+        where THost : notnull, IEntityHost<TEntity>, new()
     {
         source.World.EnsureOwnerThread();
         if (!RuntimeFeature.IsDynamicCodeSupported || !BatchHost<THost>.s_canAdd || !CanBatch(source, entities)
@@ -116,7 +116,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
 
     protected bool TryBatchRemove<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, TypeProxy<TComponent> _)
-        where THost : IEntityHost<TEntity>, new()
+        where THost : notnull, IEntityHost<TEntity>, new()
     {
         source.World.EnsureOwnerThread();
         if (!RuntimeFeature.IsDynamicCodeSupported || !BatchHost<THost>.s_canRemove || !CanBatch(source, entities)) return false;
@@ -127,7 +127,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
 
     private struct BatchRemoveHead<TComponent, THost>(
         BufferEntityHost<TEntity, TBuffer> host, WorldEntityHost<TEntity, THost> source)
-        : IGenericStructTypeHandler<IHList> where THost : IEntityHost<TEntity>, new()
+        : IGenericStructTypeHandler<IHList> where THost : notnull, IEntityHost<TEntity>, new()
     {
         public bool Applied;
 

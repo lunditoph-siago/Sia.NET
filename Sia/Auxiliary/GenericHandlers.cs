@@ -30,11 +30,6 @@ public interface IGenericStructTypeHandler<in TBase>
     public void Handle<T>() where T : struct, TBase;
 }
 
-public interface IGenericConcreteTypeHandler<in TBase>
-{
-    public void Handle<T>() where T : TBase, new();
-}
-
 public interface IRefGenericHandler
 {
     public void Handle<T>(ref T value);

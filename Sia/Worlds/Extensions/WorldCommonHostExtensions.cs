@@ -36,6 +36,6 @@ public static class WorldCommonHostExtensions
 
     private static Entity CreateInNewHost<TEntity, THost>(World world, TEntity initial)
         where TEntity : struct, IHList
-        where THost : IEntityHost<TEntity>, new()
+        where THost : notnull, IEntityHost<TEntity>, new()
         => world.AcquireHost<TEntity, THost>().Create(initial);
 }

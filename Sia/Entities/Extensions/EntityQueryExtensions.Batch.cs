@@ -55,7 +55,6 @@ public static partial class EntityQueryExtensions
 
     private static void Change<T>(IEntityQuery query, T change) where T : struct, IComponentChange
     {
-        ArgumentNullException.ThrowIfNull(query);
         var hosts = query.Hosts;
         var hostCount = hosts.Count;
         if (hostCount == 0) return;
@@ -93,7 +92,7 @@ public static partial class EntityQueryExtensions
             var length = host.Count;
             snapshots[i] = new(host, count, length);
             count = checked(count + length);
-            if (host is not IWorldBatchHost { IsExactArrayHost: true }) direct = false;
+            if (host is not IEntityRowSource { BatchRows: not null }) direct = false;
             if (length != 0) {
                 if (onlyHost != -1) direct = false;
                 onlyHost = i;

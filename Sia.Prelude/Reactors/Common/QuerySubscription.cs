@@ -1,9 +1,10 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Sia.Reactors;
 
-public sealed class QuerySubscription : IDisposable
+public class QuerySubscription : IDisposable
 {
     private const int InlineEntityCapacity = 16;
 
@@ -15,12 +16,11 @@ public sealed class QuerySubscription : IDisposable
 
     public IReactiveEntityQuery Query { get; }
 
-    private readonly EntityHandler _onAdded;
-    private readonly EntityHandler _onRemoved;
-    private readonly EntityHandler _handleAdded;
-    private readonly EntityHandler _handleRemoved;
-    private readonly EntityMigrationHandler _handleMovedOut;
-    private readonly EntityMigrationHandler _handleMovedIn;
+    private (EntityHandler Added, EntityHandler Removed) _handlers;
+    private EntityHandler? _handleAdded;
+    private EntityHandler? _handleRemoved;
+    private EntityMigrationHandler? _handleMovedOut;
+    private EntityMigrationHandler? _handleMovedIn;
     private readonly Action<IReactiveEntityHost> _onHostAdded;
     private readonly Action<IReactiveEntityHost> _onHostRemoved;
     private readonly List<IReactiveEntityHost> _memberHosts = [];
@@ -60,19 +60,24 @@ public sealed class QuerySubscription : IDisposable
         }
     }
 
+    internal static QuerySubscription Index<THandler>(IReactiveEntityQuery query, THandler handler)
+        where THandler : struct, IEntityIndex
+        => new QueryIndex<THandler>(query, handler);
+
     public QuerySubscription(
         IReactiveEntityQuery query, EntityHandler onAdded, EntityHandler onRemoved)
+        : this(query) => Attach(onAdded, onRemoved);
+
+    private QuerySubscription(IReactiveEntityQuery query)
     {
         Query = query;
-        _onAdded = onAdded;
-        _onRemoved = onRemoved;
-        _handleAdded = HandleAdded;
-        _handleRemoved = HandleRemoved;
-        _handleMovedOut = HandleMovedOut;
-        _handleMovedIn = HandleMovedIn;
         _onHostAdded = OnHostAdded;
         _onHostRemoved = OnHostRemoved;
+    }
 
+    private void Attach(EntityHandler onAdded, EntityHandler onRemoved)
+    {
+        _handlers = (onAdded, onRemoved);
         try {
             Query.OnEntityHostAdded += _onHostAdded;
             Query.OnEntityHostRemoved += _onHostRemoved;
@@ -109,6 +114,24 @@ public sealed class QuerySubscription : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int IndexOfHost(IReactiveEntityHost host)
+    {
+        var hosts = CollectionsMarshal.AsSpan(_memberHosts);
+        for (var i = 0; i < hosts.Length; i++) {
+            if (ReferenceEquals(hosts[i], host)) return i;
+        }
+        return -1;
+    }
+
+    private bool UntrackHost(IReactiveEntityHost host)
+    {
+        var index = IndexOfHost(host);
+        if (index < 0) return false;
+        _memberHosts.RemoveAt(index);
+        return true;
+    }
+
     private void OnHostAdded(IReactiveEntityHost host)
     {
         using var snapshot = AttachHost(host);
@@ -118,7 +141,7 @@ public sealed class QuerySubscription : IDisposable
             }
         }
         catch (Exception error) {
-            if (_memberHosts.Remove(host)) {
+            if (UntrackHost(host)) {
                 DetachHost(host, Outcome<Exception>.Failure(error)).ThrowFailure();
             }
             throw;
@@ -127,17 +150,27 @@ public sealed class QuerySubscription : IDisposable
 
     private HostSnapshot AttachHost(IReactiveEntityHost host)
     {
-        if (_disposed || _memberHosts.Contains(host)) {
+        if (_disposed || IndexOfHost(host) >= 0) {
             return default;
         }
 
         _memberHosts.Add(host);
 
         try {
-            host.OnEntityCreated += _handleAdded;
-            host.OnEntityReleased += _handleRemoved;
-            host.OnEntityMovedOut += _handleMovedOut;
-            host.OnEntityMovedIn += _handleMovedIn;
+            if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
+                indexed.AttachIndex(index);
+            }
+            else {
+                _handleAdded ??= HandleAdded;
+                _handleRemoved ??= HandleRemoved;
+                _handleMovedIn ??= HandleMovedIn;
+                _handleMovedOut ??= HandleMovedOut;
+
+                host.OnEntityCreated += _handleAdded;
+                host.OnEntityReleased += _handleRemoved;
+                host.OnEntityMovedIn += _handleMovedIn;
+                host.OnEntityMovedOut += _handleMovedOut;
+            }
 
             var entities = host.UnsafeGetEntitySpan();
             if (entities.IsEmpty) return default;
@@ -146,7 +179,7 @@ public sealed class QuerySubscription : IDisposable
             return new(host, buffer, entities.Length);
         }
         catch (Exception error) {
-            _memberHosts.Remove(host);
+            UntrackHost(host);
             return DetachHost(host, Outcome<Exception>.Failure(error)).ThrowFailure<HostSnapshot>();
         }
     }
@@ -178,10 +211,10 @@ public sealed class QuerySubscription : IDisposable
                     if ((uint)hostIndex >= (uint)_memberHosts.Count
                         || !ReferenceEquals(host, _memberHosts[hostIndex])) {
                         if (host is not IReactiveEntityHost reactive) continue;
-                        hostIndex = _memberHosts.IndexOf(reactive);
+                        hostIndex = IndexOfHost(reactive);
                         if (hostIndex < 0) continue;
                     }
-                    _onAdded(entity);
+                    _handlers.Added(entity);
                 }
             }
         }
@@ -203,24 +236,25 @@ public sealed class QuerySubscription : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private HashSet<Entity>? GetPendingEntities()
     {
-        if (_activeReplay is null) {
-            return null;
-        }
-        if (_pendingEntities is null) {
-            var pendingEntities = new HashSet<Entity>();
-            for (var cursor = _activeReplay; cursor is not null; cursor = cursor.Previous) {
-                cursor.AddRemainingEntities(pendingEntities);
+        if (_activeReplay is not { } replay) return null;
+        return _pendingEntities ??= Collect(replay);
+
+        static HashSet<Entity> Collect(ReplayCursor first)
+        {
+            var pending = new HashSet<Entity>();
+            for (var cursor = first; cursor is not null; cursor = cursor.Previous) {
+                cursor.AddRemainingEntities(pending);
             }
-            _pendingEntities = pendingEntities;
+            return pending;
         }
-        return _pendingEntities;
     }
 
     private void OnHostRemoved(IReactiveEntityHost host)
     {
-        if (_disposed || !_memberHosts.Remove(host)) {
+        if (_disposed || !UntrackHost(host)) {
             return;
         }
 
@@ -253,33 +287,62 @@ public sealed class QuerySubscription : IDisposable
         result.ThrowIfFailed();
     }
 
+    private sealed class QueryIndex<THandler> : QuerySubscription, IEntityIndex
+        where THandler : struct, IEntityIndex
+    {
+        private readonly THandler _handler;
+
+        public QueryIndex(IReactiveEntityQuery query, THandler handler) : base(query)
+        {
+            _handler = handler;
+            Attach(
+                entity => _handler.Add(entity, null).Publish(entity),
+                entity => _handler.Remove(entity, null).Publish(entity));
+        }
+
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+        {
+            if (_disposed || source is not null && IndexOfHost(source) >= 0) return default;
+            GetPendingEntities()?.Remove(entity);
+            return _handler.Add(entity, source);
+        }
+
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        {
+            if (_disposed || destination is not null && IndexOfHost(destination) >= 0) return default;
+            if (GetPendingEntities() is { } pending) {
+                if (destination is null ? pending.Remove(entity) : pending.Contains(entity)) return default;
+            }
+            return _handler.Remove(entity, destination);
+        }
+    }
+
     private void HandleAdded(Entity entity)
     {
         if (!_disposed) {
             GetPendingEntities()?.Remove(entity);
-            _onAdded(entity);
+            _handlers.Added(entity);
         }
     }
 
     private void HandleRemoved(Entity entity)
     {
         if (!_disposed && GetPendingEntities()?.Remove(entity) != true) {
-            _onRemoved(entity);
+            _handlers.Removed(entity);
         }
     }
 
     private void HandleMovedOut(Entity entity, IReactiveEntityHost destination)
     {
-        // A later observer can still abort the move.
-        if (!_disposed && !_memberHosts.Contains(destination)
+        if (!_disposed && IndexOfHost(destination) < 0
             && GetPendingEntities()?.Contains(entity) != true) {
-            _onRemoved(entity);
+            _handlers.Removed(entity);
         }
     }
 
     private void HandleMovedIn(Entity entity, IReactiveEntityHost source)
     {
-        if (!_memberHosts.Contains(source)) {
+        if (IndexOfHost(source) < 0) {
             HandleAdded(entity);
         }
     }
@@ -307,11 +370,15 @@ public sealed class QuerySubscription : IDisposable
         IReactiveEntityHost host,
         Outcome<Exception> result)
     {
+        if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
+            return result.Attempt((indexed, index),
+                static (in item) => item.indexed.DetachIndex(item.index));
+        }
         var state = (subscription: this, host);
         return result
             .Attempt(state, static (in item) => item.host.OnEntityCreated -= item.subscription._handleAdded)
             .Attempt(state, static (in item) => item.host.OnEntityReleased -= item.subscription._handleRemoved)
-            .Attempt(state, static (in item) => item.host.OnEntityMovedOut -= item.subscription._handleMovedOut)
-            .Attempt(state, static (in item) => item.host.OnEntityMovedIn -= item.subscription._handleMovedIn);
+            .Attempt(state, static (in item) => item.host.OnEntityMovedIn -= item.subscription._handleMovedIn)
+            .Attempt(state, static (in item) => item.host.OnEntityMovedOut -= item.subscription._handleMovedOut);
     }
 }

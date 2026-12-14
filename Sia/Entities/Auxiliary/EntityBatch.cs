@@ -75,7 +75,7 @@ internal readonly ref struct EntityBatch(IEntityHost host, int count)
 
     public static void CopyTo(IEntityHost host, scoped Span<Entity> destination)
     {
-        var handles = host is IWorldBatchHost batch ? batch.EntityHandles : host.UnsafeGetEntitySpan();
+        var handles = host is IEntityRowSource { FixedRows: { } rows } ? rows.Entities : host.UnsafeGetEntitySpan();
         handles[..destination.Length].CopyTo(destination);
     }
 }

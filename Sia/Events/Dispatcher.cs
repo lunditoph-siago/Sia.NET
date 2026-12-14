@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -28,15 +29,13 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     internal bool IsFlushingAfterSendActions => _flushingAfterSendActions;
 
     private readonly ListenerList _globalListeners = [];
-    private readonly ArrayBuffer<ListenerList?> _eventListeners = new();
+    private ListenerList?[] _valueListeners = [];
+    private ListenerList?[] _referenceListeners = [];
     private readonly Dictionary<TKey, ListenerList> _targetListeners = [];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool HasNoListeners<UEvent>() where UEvent : TEvent
-    {
-        if (_globalListeners.Count != 0 || _targetListeners.Count != 0) return false;
-        return FindEventListeners(EventTypeIndexer<UEvent>.Index) is not { Count: > 0 };
-    }
+        => HasNoTypedListeners<UEvent>() && HasNoUntypedListeners;
 
     private readonly Stack<ListenerList> _targetListenersPool = new();
 
@@ -47,8 +46,13 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     private protected virtual ListenerList BindTarget(ListenerList? listeners, TTarget target)
         => listeners ?? new() { Targeted = true };
 
-    private ListenerList? FindEventListeners(int typeIndex)
-        => typeIndex < _eventListeners.Count ? _eventListeners.GetOwnedRef(typeIndex) : null;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ListenerList? FindEventListeners<UEvent>() where UEvent : TEvent
+    {
+        var lists = typeof(UEvent).IsValueType ? _valueListeners : _referenceListeners;
+        return EventTypeIndexState<UEvent>.TryGetIndex(out var index) && index < lists.Length
+            ? lists[index] : null;
+    }
 
     public void Listen(IEventListener<TTarget> listener)
     {
@@ -58,12 +62,12 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     public void Listen<UEvent>(Listener<UEvent> listener)
         where UEvent : TEvent
     {
+        ref var lists = ref (typeof(UEvent).IsValueType ? ref _valueListeners : ref _referenceListeners);
         var typeIndex = EventTypeIndexer<UEvent>.Index;
-        if (typeIndex >= _eventListeners.Count) {
-            _eventListeners.Count = typeIndex + 1;
+        if (typeIndex >= lists.Length) {
+            Array.Resize(ref lists, (int)BitOperations.RoundUpToPowerOf2((uint)typeIndex + 1));
         }
-        var listeners = _eventListeners.GetOwnedRef(typeIndex) ??= [];
-        listeners.Add(listener);
+        (lists[typeIndex] ??= []).Add(listener);
     }
 
     public void Listen(TTarget target, IEventListener<TTarget> listener)
@@ -108,7 +112,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
 
     internal bool RetireListener<UEvent>(Listener<UEvent> listener)
         where UEvent : TEvent
-        => FindEventListeners(EventTypeIndexer<UEvent>.Index) is { } listeners
+        => FindEventListeners<UEvent>() is { } listeners
             && RetireListener(listeners, listener);
 
     internal bool RetireListener(TTarget target, IEventListener<TTarget> listener)
@@ -137,7 +141,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     {
         GuardNotSending();
 
-        FindEventListeners(EventTypeIndexer<UEvent>.Index)?.Clear();
+        FindEventListeners<UEvent>()?.Clear();
     }
 
     public virtual void UnlistenAll(TTarget target)
@@ -166,18 +170,18 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         GuardNotSending();
 
         _globalListeners.Clear();
-        _eventListeners.AsSpan()[.._eventListeners.Count].Clear();
-        _eventListeners.Count = 0;
+        _valueListeners = [];
+        _referenceListeners = [];
         _targetListeners.Clear();
         _targetListenersPool.Clear();
     }
 
     internal bool HasNoUntypedListeners => _globalListeners.Count == 0 && _targetListeners.Count == 0;
-    internal bool MayHaveListeners => _eventListeners.Count != 0 || !HasNoUntypedListeners;
+    internal bool MayHaveReferenceListeners => _referenceListeners.Length != 0 || !HasNoUntypedListeners;
+    internal bool MayHaveListeners => _valueListeners.Length != 0 || MayHaveReferenceListeners;
 
     internal bool HasNoTypedListeners<UEvent>() where UEvent : TEvent
-        => !EventTypeIndexState<UEvent>.TryGetIndex(out var typeIndex)
-            || FindEventListeners(typeIndex) is not { Count: > 0 };
+        => FindEventListeners<UEvent>() is not { Count: > 0 };
 
     public void RunAfterSend(Action action)
     {
@@ -253,9 +257,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         var globalListeners = _globalListeners;
         var globalListenerCount = globalListeners.Count;
 
-        var eventListeners = _eventListeners.Count == 0
-            ? null
-            : FindEventListeners(EventTypeIndexer<UEvent>.Index);
+        var eventListeners = FindEventListeners<UEvent>();
         var eventListenerCount = eventListeners?.Count ?? 0;
 
         ListenerList? targetListeners = null;
