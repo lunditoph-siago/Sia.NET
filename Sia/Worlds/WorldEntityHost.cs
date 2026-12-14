@@ -254,10 +254,10 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         }
         if (World.Dispatcher.IsSending) {
             DeferRelease(entity);
-            state.Releasing = true;
+            state.Release = EntityState.ReleaseStatus.Pending;
             return;
         }
-        state.Releasing = true;
+        state.Release = EntityState.ReleaseStatus.Pending;
         Release(entity, state);
     }
 
@@ -273,6 +273,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             }
 
             World.Count--;
+            state.Release = EntityState.ReleaseStatus.Notifying;
             var observers = OnEntityReleased;
             if (observers is { HasSingleTarget: true }) {
                 try {
@@ -305,7 +306,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             throw;
         }
         finally {
-            if (entity.References(state)) state.Releasing = false;
+            if (entity.References(state)) state.Release = EntityState.ReleaseStatus.None;
             World.EndHostCallback(failure);
         }
     }
@@ -330,7 +331,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         if (!entity.IsValid) return;
         var state = entity.GetStateUnchecked();
         if (!ReferenceEquals(state.Host, this)) {
-            state.Releasing = false;
+            state.Release = EntityState.ReleaseStatus.None;
             throw new InvalidOperationException("Entity changed its host while release was pending.");
         }
         Release(entity, state);

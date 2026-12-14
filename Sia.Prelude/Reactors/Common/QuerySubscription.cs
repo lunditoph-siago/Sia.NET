@@ -204,10 +204,14 @@ public class QuerySubscription : IDisposable
                 foreach (ref readonly var entity in snapshots[i].Entities) {
                     if (_disposed) return;
                     cursor.EntityIndex++;
-                    if (_pendingEntities?.Remove(entity) == false
-                        || entity.Host is not { } host || entity.GetStateUnchecked().Releasing) {
+                    if (_pendingEntities?.Remove(entity) == false || entity.Host is not { } host) continue;
+
+                    // Pending releases still notify new subscribers, but must not claim an index key.
+                    var state = entity.GetStateUnchecked();
+                    if (state.Releasing && (this is IEntityIndex || state.Release == EntityState.ReleaseStatus.Notifying)) {
                         continue;
                     }
+
                     if ((uint)hostIndex >= (uint)_memberHosts.Count
                         || !ReferenceEquals(host, _memberHosts[hostIndex])) {
                         if (host is not IReactiveEntityHost reactive) continue;
