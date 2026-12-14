@@ -39,9 +39,9 @@ internal static class WorldHostUtils
     }
 
     public static void Dispose<TStorage>(IWorldEntityHost host, TStorage storage, ref Action<IEntityHost>? onDisposed)
-        where TStorage : IEntityHost
+        where TStorage : notnull, IEntityHost
     {
-        var dispatcher = host.World!.Dispatcher;
+        var dispatcher = host.World.Dispatcher;
         Dictionary<Entity, bool>? candidates = null;
         var result = Outcome<Exception>.Success;
         try {
@@ -51,7 +51,7 @@ internal static class WorldHostUtils
             result = Outcome<Exception>.Failure(error);
         }
         result = result
-            .Attempt(host, static (in owner) => owner.World!.Count -= owner.Count)
+            .Attempt(host, static (in owner) => owner.World.Count -= owner.Count)
             .Attempt(storage, static (in inner) => inner.Dispose());
         if (candidates != null) {
             try {

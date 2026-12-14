@@ -92,7 +92,7 @@ internal sealed class EntityState
 
         public void EnsureAdopted<TEntity, THost>(IEntityHost source, WorldEntityHost<TEntity, THost> destination)
             where TEntity : struct, IHList
-            where THost : IEntityHost<TEntity>, new()
+            where THost : notnull, IEntityHost<TEntity>, new()
         {
             var owner = _entity.Host;
             if (owner is not null) {

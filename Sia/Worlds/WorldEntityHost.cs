@@ -9,6 +9,7 @@ using static Sia.WorldHostUtils;
 
 internal interface IWorldEntityHost : IReactiveEntityHost
 {
+    new World World { get; }
     bool IsExactArrayHost { get; }
     bool HasFixedLayout { get; }
     bool HasMigrationObservers { get; }
@@ -20,7 +21,7 @@ internal interface IWorldEntityHost : IReactiveEntityHost
 
 public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEntityHost<TEntity>
     where TEntity : struct, IHList
-    where TInnerHost : IEntityHost<TEntity>, new()
+    where TInnerHost : notnull, IEntityHost<TEntity>, new()
 {
     public World World { get; }
     public TInnerHost InnerHost { get; }
@@ -202,11 +203,10 @@ public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEn
         World.BeginHostOperation();
         Exception? operationFailure = null;
         try {
-            if (InnerHost.GetType() == typeof(ArrayEntityHost<TEntity>) && InnerHost is ArrayEntityHost<TEntity> managed) {
+            if (ManagedHost is { } managed) {
                 managed.CreateReserved(reserved);
             }
-            else if (InnerHost.GetType() == typeof(UnmanagedArrayEntityHost<TEntity>)
-                && InnerHost is UnmanagedArrayEntityHost<TEntity> unmanaged) {
+            else if (NativeHost is { } unmanaged) {
                 unmanaged.CreateReserved(reserved);
             }
             else {

@@ -9,9 +9,8 @@ public static class WorldEntityHostBatchExtensions
         this WorldEntityHost<TEntity, TInnerHost> source,
         ReadOnlySpan<TComponent> values)
         where TEntity : struct, IHList
-        where TInnerHost : IEntityHost<TEntity>, new()
+        where TInnerHost : notnull, IEntityHost<TEntity>, new()
     {
-        ArgumentNullException.ThrowIfNull(source);
         var world = source.World;
         world.EnsureOwnerThread();
         var count = source.Count;
@@ -44,9 +43,8 @@ public static class WorldEntityHostBatchExtensions
     public static void RemoveHeadComponentFromAll<THead, TTail, TInnerHost>(
         this WorldEntityHost<HList<THead, TTail>, TInnerHost> source)
         where TTail : struct, IHList
-        where TInnerHost : IEntityHost<HList<THead, TTail>>, new()
+        where TInnerHost : notnull, IEntityHost<HList<THead, TTail>>, new()
     {
-        ArgumentNullException.ThrowIfNull(source);
         var world = source.World;
         world.EnsureOwnerThread();
         var count = source.Count;

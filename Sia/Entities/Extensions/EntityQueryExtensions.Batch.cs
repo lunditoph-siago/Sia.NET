@@ -55,7 +55,6 @@ public static partial class EntityQueryExtensions
 
     private static void Change<T>(IEntityQuery query, T change) where T : struct, IComponentChange
     {
-        ArgumentNullException.ThrowIfNull(query);
         var hosts = query.Hosts;
         var hostCount = hosts.Count;
         if (hostCount == 0) return;

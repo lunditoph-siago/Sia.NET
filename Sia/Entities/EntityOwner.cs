@@ -91,7 +91,7 @@ internal class EntityOwner(IEntityHost host)
 
     public static EntityOwner Bind<TEntity, THost>(WorldEntityHost<TEntity, THost> host)
         where TEntity : struct, IHList
-        where THost : IEntityHost<TEntity>, new()
+        where THost : notnull, IEntityHost<TEntity>, new()
     {
         if (host.NativeHost is { } native) return new Native<TEntity>(host, native);
         if (host.ManagedHost is { } managed) return new Managed<TEntity>(host, managed.Storage);

@@ -7,7 +7,7 @@ internal static class WorldEntityHostIndexerShared
 }
 
 public static class WorldEntityHostIndexer<T>
-    where T : IEntityHost
+    where T : class, IReactiveEntityHost
 {
     public static int Index { get; } = WorldEntityHostIndexerShared.GetNext();
 }

@@ -145,7 +145,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool HasObservers<TEvent>(Entity group) where TEvent : IEvent
+    private bool HasObservers<TEvent>(Entity group) where TEvent : struct, IEvent
         => group.GetStateUnchecked().EventSink is not null || !World.Dispatcher.HasNoListeners<TEvent>();
 
     private readonly struct Members(AggregatorBase<TId> owner) : IEntityIndex

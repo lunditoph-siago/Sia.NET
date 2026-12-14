@@ -237,17 +237,17 @@ public class QuerySubscription : IDisposable
 
     private HashSet<Entity>? GetPendingEntities()
     {
-        if (_activeReplay is null) {
-            return null;
-        }
-        if (_pendingEntities is null) {
-            var pendingEntities = new HashSet<Entity>();
-            for (var cursor = _activeReplay; cursor is not null; cursor = cursor.Previous) {
-                cursor.AddRemainingEntities(pendingEntities);
+        if (_activeReplay is not { } replay) return null;
+        return _pendingEntities ??= Collect(replay);
+
+        static HashSet<Entity> Collect(ReplayCursor first)
+        {
+            var pending = new HashSet<Entity>();
+            for (var cursor = first; cursor is not null; cursor = cursor.Previous) {
+                cursor.AddRemainingEntities(pending);
             }
-            _pendingEntities = pendingEntities;
+            return pending;
         }
-        return _pendingEntities;
     }
 
     private void OnHostRemoved(IReactiveEntityHost host)
@@ -301,15 +301,14 @@ public class QuerySubscription : IDisposable
         public IndexChange Add(Entity entity, IReactiveEntityHost? source)
         {
             if (_disposed || source is not null && IndexOfHost(source) >= 0) return default;
-            if (_activeReplay is not null) GetPendingEntities()!.Remove(entity);
+            GetPendingEntities()?.Remove(entity);
             return _handler.Add(entity, source);
         }
 
         public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
         {
             if (_disposed || destination is not null && IndexOfHost(destination) >= 0) return default;
-            if (_activeReplay is not null) {
-                var pending = GetPendingEntities()!;
+            if (GetPendingEntities() is { } pending) {
                 if (destination is null ? pending.Remove(entity) : pending.Contains(entity)) return default;
             }
             return _handler.Remove(entity, destination);

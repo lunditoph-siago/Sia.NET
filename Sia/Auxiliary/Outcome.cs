@@ -23,10 +23,7 @@ internal readonly record struct Outcome<TError>
     }
 
     public static Outcome<TError> Failure(TError primaryError)
-    {
-        ArgumentNullException.ThrowIfNull(primaryError);
-        return new(primaryError, []);
-    }
+        => new(primaryError, []);
 
     public Outcome<TError> Combine(Outcome<TError> other)
     {
@@ -51,7 +48,6 @@ internal static class Outcome
     {
         public Outcome<Exception> Attempt(Action operation)
         {
-            ArgumentNullException.ThrowIfNull(operation);
             try {
                 operation();
                 return outcome;
@@ -64,8 +60,8 @@ internal static class Outcome
         public Outcome<Exception> Attempt<TState>(
             in TState state,
             InAction<TState> operation)
+            where TState : notnull
         {
-            ArgumentNullException.ThrowIfNull(operation);
             try {
                 operation(state);
                 return outcome;

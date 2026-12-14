@@ -8,14 +8,14 @@ public static class BufferEntityHost<TEntity>
     where TEntity : struct, IHList
 {
     public static BufferEntityHost<TEntity, TBuffer> Create<TBuffer>(TBuffer buffer)
-        where TBuffer : IBuffer<TEntity>
+        where TBuffer : notnull, IBuffer<TEntity>
         => new(buffer);
 }
 
 public partial class BufferEntityHost<TEntity, TBuffer>
     : IEntityHost<TEntity>
     where TEntity : struct, IHList
-    where TBuffer : IBuffer<TEntity>
+    where TBuffer : notnull, IBuffer<TEntity>
 {
     public event Action<IEntityHost>? OnDisposed;
 
@@ -451,9 +451,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         WorldEntityHost<TEntity, TSourceHost> source, WorldEntityHost<TDestination, TTargetHost> target,
         BufferEntityHost<TDestination, TStorage> destination, Entity entity, in TDestination data)
         where TDestination : struct, IHList
-        where TStorage : IBuffer<TDestination>
-        where TSourceHost : IEntityHost<TEntity>, new()
-        where TTargetHost : IEntityHost<TDestination>, new()
+        where TStorage : notnull, IBuffer<TDestination>
+        where TSourceHost : notnull, IEntityHost<TEntity>, new()
+        where TTargetHost : notnull, IEntityHost<TDestination>, new()
     {
         var state = GetEntityState(in entity, out _);
         if (!ReferenceEquals(source.World, target.World)) {
@@ -473,9 +473,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         WorldEntityHost<TEntity, TSourceHost> source, WorldEntityHost<TDestination, TTargetHost> target,
         BufferEntityHost<TDestination, TStorage> destination, Entity entity, EntityState state, in TDestination data)
         where TDestination : struct, IHList
-        where TStorage : IBuffer<TDestination>
-        where TSourceHost : IEntityHost<TEntity>, new()
-        where TTargetHost : IEntityHost<TDestination>, new()
+        where TStorage : notnull, IBuffer<TDestination>
+        where TSourceHost : notnull, IEntityHost<TEntity>, new()
+        where TTargetHost : notnull, IEntityHost<TDestination>, new()
     {
         state.NotifyingMigration = true;
         source.World.BeginHostCallback();
@@ -507,8 +507,8 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         WorldEntityHost<TDestination, TTargetHost> target,
         BufferEntityHost<TDestination, TStorage> destination, Entity entity, EntityState state, in TDestination data)
         where TDestination : struct, IHList
-        where TStorage : IBuffer<TDestination>
-        where TTargetHost : IEntityHost<TDestination>, new()
+        where TStorage : notnull, IBuffer<TDestination>
+        where TTargetHost : notnull, IEntityHost<TDestination>, new()
     {
         var slot = destination.Storage.Count++;
         destination.GetOwnedRef(slot) = data;
