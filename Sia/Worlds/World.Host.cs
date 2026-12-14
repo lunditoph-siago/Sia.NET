@@ -73,6 +73,7 @@ public partial class World
     private int _hostOperationDepth;
     private bool _hostReleaseScheduled;
     private bool? _hasNoBatchObservers;
+    private Delegate?[]? _componentIndexes;
 
     // Only the split MoveOut/MoveIn API needs to carry changes across calls.
     private Dictionary<Entity, IndexChanges>? _pendingIndexes;
@@ -92,6 +93,23 @@ public partial class World
     {
         HostState.CallbackDepth--;
         FlushHostReleases(error);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Action<Entity, T, T>? GetComponentIndex<T>()
+    {
+        if (_componentIndexes is not { } indexes) return null;
+        var index = InternalComponentIndexer<T>.Index;
+        return (uint)index < (uint)indexes.Length ? Unsafe.As<Action<Entity, T, T>>(indexes[index]) : null;
+    }
+
+    internal void SetComponentIndex<T>(Action<Entity, T, T>? update)
+    {
+        var index = InternalComponentIndexer<T>.Index;
+        if (_componentIndexes is null || index >= _componentIndexes.Length) {
+            Array.Resize(ref _componentIndexes, index + 1);
+        }
+        _componentIndexes[index] = update;
     }
 
     internal void StageIndexes(Entity entity, IndexChanges changes)

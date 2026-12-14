@@ -29,7 +29,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
     {
         _groupSubscription = QuerySubscription.Index(World.Query<TypeUnion<Aggregation<TId>>>(), new Groups(this));
-        Listen<Sid<TId>.SetValue>(OnEntityIdChanged);
+        World.SetComponentIndex(World.GetComponentIndex<Sid<TId>>() + OnEntityIdChanged);
         return QuerySubscription.Index(query, new Members(this));
     }
 
@@ -55,6 +55,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     public override void OnUninitialize(World world)
     {
+        world.SetComponentIndex(world.GetComponentIndex<Sid<TId>>() - OnEntityIdChanged);
         var groupSubscription = _groupSubscription;
         _groupSubscription = null;
         var result = Outcome<Exception>.Success.Attempt(() => base.OnUninitialize(world));
@@ -128,24 +129,24 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         aggr.Aggregator = null;
     }
 
-    private bool OnEntityIdChanged(Entity entity, in Sid<TId>.SetValue e)
+    private void OnEntityIdChanged(Entity entity, Sid<TId> old, Sid<TId> current)
     {
-        var sid = entity.Get<Sid<TId>>();
-        if (sid.Value.Equals(sid.Previous)) return false;
+        if (current.Value.Equals(old.Value)) return;
 
-        if (!_groups.TryGetValue(sid.Previous!, out var previous) || !CommitRemoval(entity, previous)) {
-            AddMember(entity, sid.Value).Publish(entity);
-            return false;
+        if (!_groups.TryGetValue(old.Value, out var previous) || !CommitRemoval(entity, previous)) {
+            AddMember(entity, current.Value).Publish(entity);
+            return;
         }
 
         IndexChange addition;
         try {
-            addition = AddMember(entity, sid.Value);
+            addition = AddMember(entity, current.Value);
         }
         catch (Exception error) {
-            return Outcome<Exception>.Failure(error)
+            Outcome<Exception>.Failure(error)
                 .Attempt((owner: this, previous), static (in item) => item.owner.RemoveEmptyAggregation(item.previous))
-                .ThrowFailure<bool>();
+                .ThrowFailure();
+            throw;
         }
 
         var result = Outcome<Exception>.Success;
@@ -157,7 +158,6 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             result = result.Attempt((entity, addition), static (in item) => item.addition.Publish(item.entity));
         }
         result.ThrowIfFailed();
-        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

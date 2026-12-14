@@ -16,29 +16,41 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
 
     private readonly Dictionary<TId, Entity> _maps = [];
 
-    public override void OnInitialize(World world)
-    {
-        base.OnInitialize(world);
-        Listen<Sid<TId>.SetValue>(OnEntityIdChanged);
-    }
-
-    private bool OnEntityIdChanged(Entity entity, in Sid<TId>.SetValue e)
-    {
-        ref var id = ref entity.Get<Sid<TId>>();
-        RemoveMap(entity, id.Previous!);
-        AddMap(entity, id.Value);
-        return false;
-    }
-
     protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
-        => new(query,
-            entity => AddMap(entity, entity.Get<Sid<TId>>().Value),
-            entity => RemoveMap(entity, entity.Get<Sid<TId>>().Value));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void AddMap(Entity entity, in TId id)
     {
-        _maps[id] = entity;
+        Action<Entity, Sid<TId>, Sid<TId>> update = OnEntityIdChanged;
+        World.SetComponentIndex(update + World.GetComponentIndex<Sid<TId>>());
+        return QuerySubscription.Index(query, new Entries(this));
+    }
+
+    public override void OnUninitialize(World world)
+    {
+        world.SetComponentIndex(world.GetComponentIndex<Sid<TId>>() - OnEntityIdChanged);
+        _maps.Clear();
+        base.OnUninitialize(world);
+    }
+
+    private readonly struct Entries(Mapper<TId> owner) : IEntityIndex
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+        {
+            owner._maps[entity.Get<Sid<TId>>().Value] = entity;
+            return default;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        {
+            owner.RemoveMap(entity, entity.Get<Sid<TId>>().Value);
+            return default;
+        }
+    }
+
+    private void OnEntityIdChanged(Entity entity, Sid<TId> previous, Sid<TId> current)
+    {
+        RemoveMap(entity, previous.Value);
+        _maps[current.Value] = entity;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

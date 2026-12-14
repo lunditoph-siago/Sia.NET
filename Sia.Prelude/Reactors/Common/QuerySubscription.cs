@@ -300,6 +300,7 @@ public class QuerySubscription : IDisposable
                 entity => _handler.Remove(entity, null).Publish(entity));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public IndexChange Add(Entity entity, IReactiveEntityHost? source)
         {
             if (_disposed || source is not null && IndexOfHost(source) >= 0) return default;
@@ -307,6 +308,7 @@ public class QuerySubscription : IDisposable
             return _handler.Add(entity, source);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
         {
             if (_disposed || destination is not null && IndexOfHost(destination) >= 0) return default;
