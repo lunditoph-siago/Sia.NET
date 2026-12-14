@@ -68,26 +68,43 @@ internal struct IndexChanges : IDisposable
                 _inline[_count++] = change;
                 continue;
             }
-            if (_buffer is null) {
-                _buffer = ArrayPool<IndexChange>.Shared.Rent(indexes.Length);
-                ((ReadOnlySpan<IndexChange>)_inline).CopyTo(_buffer);
-            }
-            _buffer[_count++] = change;
+            AppendOverflow(change, indexes.Length);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AppendOverflow(in IndexChange change, int capacity)
+    {
+        if (_buffer is null) {
+            _buffer = ArrayPool<IndexChange>.Shared.Rent(capacity);
+            ((ReadOnlySpan<IndexChange>)_inline).CopyTo(_buffer);
+        }
+        _buffer[_count++] = change;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Publish<TOperation>(Entity entity, scoped ReadOnlySpan<IEntityIndex> indexes)
+        where TOperation : struct, IOperation
+    {
+        if (indexes.Length == 1) {
+            TOperation.Apply(indexes[0], entity, null).Publish(entity);
+        }
+        else if (!indexes.IsEmpty) {
+            default(IndexChanges).PublishMany<TOperation>(entity, indexes, null);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly void Publish<TOperation>(Entity entity, scoped ReadOnlySpan<IEntityIndex> indexes, IReactiveEntityHost? source = null)
-        where TOperation : struct, IOperation
+    public readonly void PublishMove(Entity entity, scoped ReadOnlySpan<IEntityIndex> indexes, IReactiveEntityHost source)
     {
         if (_count == 0 && indexes.Length == 1) {
-            TOperation.Apply(indexes[0], entity, source).Publish(entity);
+            indexes[0].Add(entity, source).Publish(entity);
         }
         else if (_count == 1 && indexes.IsEmpty) {
             _inline[0].Publish(entity);
         }
         else if (_count + indexes.Length > 1) {
-            PublishMany<TOperation>(entity, indexes, source);
+            PublishMany<Add>(entity, indexes, source);
         }
     }
 
