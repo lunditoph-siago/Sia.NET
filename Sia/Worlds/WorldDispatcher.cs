@@ -109,7 +109,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         }
     }
 
-    internal void DetachHostListeners(WorldEntityHost host, out Dictionary<Entity, bool>? candidates)
+    internal void DetachHostListeners(IWorldEntityHost host, out Dictionary<Entity, bool>? candidates)
     {
         candidates = null;
         var targets = TargetListeners;

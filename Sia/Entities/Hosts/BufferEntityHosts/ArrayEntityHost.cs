@@ -6,6 +6,6 @@ public class ArrayEntityHost<TEntity>(int initialCapacity)
 {
     public ArrayEntityHost() : this(0) {}
 
-    public override void GetSiblingHostType<UEntity, THandler>(in THandler hostTypeHandler)
-        => hostTypeHandler.Handle<ArrayEntityHost<UEntity>>();
+    public override IEntityHost<UEntity> GetSiblingHost<UEntity>()
+        => World is { } world ? world.AcquireHost<UEntity, ArrayEntityHost<UEntity>>() : base.GetSiblingHost<UEntity>();
 }

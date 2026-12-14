@@ -60,7 +60,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             && Uses(typeof(IEntityHost), nameof(IEntityHost.UnsafeGetEntitySpan), s_base)
             && Uses(typeof(IEntityHost), "get_Count", s_base)
             && Uses(typeof(IEntityHost), "get_Descriptor", s_base)
-            && Uses(typeof(IEntityHost), nameof(IEntityHost.GetSiblingHostType), typeof(ArrayEntityHost<TEntity>));
+            && Uses(typeof(IEntityHost), nameof(IEntityHost.GetSiblingHost), typeof(ArrayEntityHost<TEntity>));
         public static readonly bool s_canAdd = s_common && Uses(typeof(IEntityHost), nameof(IEntityHost.Add), s_base);
         public static readonly bool s_canRemove = s_common && Uses(typeof(IEntityHost), nameof(IEntityHost.Remove), s_base);
         public static readonly bool s_defaultAdd = Uses(typeof(IEntityHost), nameof(IEntityHost.TryAddAll), s_base);

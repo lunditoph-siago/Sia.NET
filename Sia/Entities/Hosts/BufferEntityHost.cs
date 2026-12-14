@@ -1,5 +1,4 @@
 using System.Collections;
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -140,7 +139,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     private void DetachClosingTarget(EntityState state)
     {
         state.HasPendingListenerCleanup = false;
-        ((state.Host as WorldEntityHost)?.World ?? World)?.Dispatcher.DetachClosingTarget(state);
+        ((state.Host as IWorldEntityHost)?.World ?? World)?.Dispatcher.DetachClosingTarget(state);
     }
 
     public Entity GetEntity(int slot)
@@ -167,6 +166,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     {
         var state = GetEntityState(entity, out _);
         state.EnsureCanMigrate();
+        if (ReferenceEquals(state.Host, this) && destination is IWorldEntityHost) {
+            throw new NotSupportedException("Cannot move a standalone entity into a world host.");
+        }
         state.ValidateDestination(entity, destination, World);
         MoveOut(state);
     }
@@ -694,20 +696,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         else Storage.GetRef(slot).Filter(EntityComponentPredicate<TList>.s_instance, mover);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    [DoesNotReturn]
-    private static IEntityHost<UEntity> ThrowSiblingHostNotSupported<UEntity>()
-        where UEntity : struct, IHList
-        => throw new NotSupportedException("Sibling host not supported");
-
     public virtual IEntityHost<UEntity> GetSiblingHost<UEntity>()
         where UEntity : struct, IHList
-        => ThrowSiblingHostNotSupported<UEntity>();
-
-    public virtual void GetSiblingHostType<UEntity, THandler>(in THandler hostTypeHandler)
-        where UEntity : struct, IHList
-        where THandler : IGenericConcreteTypeHandler<IEntityHost<UEntity>>
-        => ThrowSiblingHostNotSupported<UEntity>();
+        => throw new NotSupportedException("Sibling host not supported");
 
     public Span<Entity> UnsafeGetEntitySpan()
         => _entities.BorrowSpan();

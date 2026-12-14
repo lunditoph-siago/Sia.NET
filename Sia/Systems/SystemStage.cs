@@ -41,7 +41,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         {
             Host = host;
             _collectedSlots = collectedSlots;
-            _isExactArrayHost = host is WorldEntityHost { IsExactArrayHost: true };
+            _isExactArrayHost = host is IWorldEntityHost { IsExactArrayHost: true };
         }
 
         public void Attach(ReactiveQuery? collector)
@@ -193,11 +193,6 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         public IEntityHost<UEntity> GetSiblingHost<UEntity>()
             where UEntity : struct, IHList
             => Host.GetSiblingHost<UEntity>();
-
-        public void GetSiblingHostType<UEntity, THandler>(in THandler hostTypeHandler)
-            where UEntity : struct, IHList
-            where THandler : IGenericConcreteTypeHandler<IEntityHost<UEntity>>
-            => Host.GetSiblingHostType<UEntity, THandler>(hostTypeHandler);
 
         public Span<Entity> UnsafeGetEntitySpan()
             => _entities.AsSpan();

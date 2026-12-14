@@ -50,8 +50,8 @@ public interface IHList
     static virtual void HandleTailType<THead, THandler>(TypeProxy<THead> head, ref THandler handler)
         where THandler : IGenericStructTypeHandler<IHList>, allows ref struct {}
 
-    static virtual void HandleTypes<THandler>(in THandler handler)
-        where THandler : IGenericTypeHandler
+    static virtual void HandleTypes<THandler>(scoped in THandler handler)
+        where THandler : IGenericTypeHandler, allows ref struct
         => throw new NotImplementedException();
 }
 
@@ -93,7 +93,7 @@ public struct EmptyHList : IHList
 
     public readonly override string ToString() => "Empty";
 
-    public static void HandleTypes<THandler>(in THandler handler) where THandler : IGenericTypeHandler {}
+    public static void HandleTypes<THandler>(scoped in THandler handler) where THandler : IGenericTypeHandler, allows ref struct {}
 }
 
 public struct HList<THead, TTail>(in THead head, in TTail tail) : IHList
@@ -186,8 +186,8 @@ public struct HList<THead, TTail>(in THead head, in TTail tail) : IHList
         if (typeof(THead) == typeof(T)) handler.Handle<TTail>();
     }
 
-    public static void HandleTypes<THandler>(in THandler handler)
-        where THandler : IGenericTypeHandler
+    public static void HandleTypes<THandler>(scoped in THandler handler)
+        where THandler : IGenericTypeHandler, allows ref struct
     {
         handler.Handle<THead>();
         TTail.HandleTypes(handler);

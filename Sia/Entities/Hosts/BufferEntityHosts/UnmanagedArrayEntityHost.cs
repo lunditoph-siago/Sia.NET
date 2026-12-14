@@ -6,6 +6,6 @@ public class UnmanagedArrayEntityHost<TEntity>(int initialCapacity)
 {
     public UnmanagedArrayEntityHost() : this(0) {}
 
-    public override void GetSiblingHostType<UEntity, THandler>(in THandler hostTypeHandler)
-        => hostTypeHandler.Handle<UnmanagedArrayEntityHost<UEntity>>();
+    public override IEntityHost<UEntity> GetSiblingHost<UEntity>()
+        => World is { } world ? world.AcquireHost<UEntity, UnmanagedArrayEntityHost<UEntity>>() : base.GetSiblingHost<UEntity>();
 }
