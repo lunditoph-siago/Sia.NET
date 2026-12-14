@@ -43,10 +43,13 @@ internal sealed class EntityState
 
     public void EnsureCanMigrate()
     {
-        if (IsTransitioning) {
-            throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
-        }
+        if (IsTransitioning) ThrowCannotMigrate();
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    public static void ThrowCannotMigrate()
+        => throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
 
     public void ValidateMoveIn()
     {

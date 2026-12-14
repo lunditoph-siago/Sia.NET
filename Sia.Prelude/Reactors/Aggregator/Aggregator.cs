@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia.Reactors;
@@ -6,8 +5,8 @@ namespace Sia.Reactors;
 public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     where TId : notnull, IEquatable<TId>
 {
-    private QuerySubscription? _aggregations;
-    private readonly Dictionary<TId, Entity> _aggrs = [];
+    private QuerySubscription? _groupSubscription;
+    private readonly Dictionary<TId, Entity> _groups = [];
     private readonly Stack<EntitySet> _groupPool = new();
     private readonly Func<Entity, Entity, bool> _commitRemoval;
     private readonly Action<Entity, Entity> _notifyAdded;
@@ -20,11 +19,16 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         _notifyRemoved = NotifyRemoved;
     }
 
-    public Aggregation<TId> this[in TId component] => _aggrs[component].Get<Aggregation<TId>>();
+    public Aggregation<TId> this[in TId component] => _groups[component].Get<Aggregation<TId>>();
+
+    public bool TryGet(in TId id, out Entity aggrEntity)
+        => _groups.TryGetValue(id, out aggrEntity);
+
+    protected abstract Entity CreateAggregationEntity(in Aggregation<TId> aggregation);
 
     protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
     {
-        _aggregations = QuerySubscription.Index(World.Query<TypeUnion<Aggregation<TId>>>(), new Groups(this));
+        _groupSubscription = QuerySubscription.Index(World.Query<TypeUnion<Aggregation<TId>>>(), new Groups(this));
         Listen<Sid<TId>.SetValue>(OnEntityIdChanged);
         return QuerySubscription.Index(query, new Members(this));
     }
@@ -35,7 +39,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         try {
             // Only previously populated groups retain a set across detach and replay.
             List<Entity>? empty = null;
-            foreach (var entity in _aggrs.Values) {
+            foreach (var entity in _groups.Values) {
                 if (entity.Get<Aggregation<TId>>()._group is { Count: 0 }) (empty ??= []).Add(entity);
             }
             if (empty is not null) {
@@ -51,11 +55,11 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     public override void OnUninitialize(World world)
     {
-        var aggregations = _aggregations;
-        _aggregations = null;
+        var groupSubscription = _groupSubscription;
+        _groupSubscription = null;
         var result = Outcome<Exception>.Success.Attempt(() => base.OnUninitialize(world));
-        if (aggregations is not null) result = result.Attempt(aggregations.Dispose);
-        foreach (var entity in _aggrs.Values) {
+        if (groupSubscription is not null) result = result.Attempt(groupSubscription.Dispose);
+        foreach (var entity in _groups.Values) {
             if (!entity.IsValid) continue;
             ref var aggr = ref entity.GetOrNullRef<Aggregation<TId>>();
             if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this) continue;
@@ -63,7 +67,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             aggr.First = default;
             aggr.Aggregator = null;
         }
-        _aggrs.Clear();
+        _groups.Clear();
         result.ThrowIfFailed();
     }
 
@@ -72,7 +76,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         public IndexChange Add(Entity entity, IReactiveEntityHost? source)
         {
             ref var aggr = ref entity.Get<Aggregation<TId>>();
-            if (owner._aggrs.TryAdd(aggr.Id, entity)) aggr.Aggregator = owner;
+            if (owner._groups.TryAdd(aggr.Id, entity)) aggr.Aggregator = owner;
             return default;
         }
 
@@ -81,16 +85,31 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             ref var aggr = ref entity.Get<Aggregation<TId>>();
             if (aggr.Aggregator != owner) return default;
             if (destination is not null) {
-                return owner.RemoveAggregation(entity, aggr);
+                return owner.DeferGroupRemoval(entity, aggr);
             }
             owner.ReleaseGroup(ref aggr);
             return default;
         }
     }
 
-    private IndexChange RemoveAggregation(Entity entity, Aggregation<TId> removed)
+    private readonly struct Members(AggregatorBase<TId> owner) : IEntityIndex
+    {
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+            => owner.AddMember(entity, entity.Get<Sid<TId>>().Value);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        {
+            var id = entity.Get<Sid<TId>>().Value;
+            if (!owner._groups.TryGetValue(id, out var current)) return default;
+            if (destination is not null) return new(current, owner._notifyRemoved, owner._commitRemoval);
+            return owner.CommitRemoval(entity, current) ? new(current, owner._notifyRemoved) : default;
+        }
+    }
+
+    private IndexChange DeferGroupRemoval(Entity entity, Aggregation<TId> removed)
         => new(entity, null, (_, group) => {
-            if (_aggrs.TryGetValue(removed.Id, out var current) && current == group) {
+            if (_groups.TryGetValue(removed.Id, out var current) && current == group) {
                 ReleaseGroup(ref removed);
             }
             return false;
@@ -98,7 +117,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     private void ReleaseGroup(ref Aggregation<TId> aggr)
     {
-        _aggrs.Remove(aggr.Id);
+        _groups.Remove(aggr.Id);
         if (aggr._group is { } group) {
             if (group.Count != 0) group.Clear();
             _groupPool.Push(group);
@@ -108,15 +127,12 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         aggr.Aggregator = null;
     }
 
-    public bool TryGet(in TId id, [MaybeNullWhen(false)] out Entity aggrEntity)
-        => _aggrs.TryGetValue(id, out aggrEntity);
-
     private bool OnEntityIdChanged(Entity entity, in Sid<TId>.SetValue e)
     {
         var sid = entity.Get<Sid<TId>>();
         if (sid.Value.Equals(sid.Previous)) return false;
 
-        if (!_aggrs.TryGetValue(sid.Previous!, out var previous) || !CommitRemoval(entity, previous)) {
+        if (!_groups.TryGetValue(sid.Previous!, out var previous) || !CommitRemoval(entity, previous)) {
             AddMember(entity, sid.Value).Publish(entity);
             return false;
         }
@@ -126,10 +142,9 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             addition = AddMember(entity, sid.Value);
         }
         catch (Exception error) {
-            Outcome<Exception>.Failure(error)
+            return Outcome<Exception>.Failure(error)
                 .Attempt((owner: this, previous), static (in item) => item.owner.RemoveEmptyAggregation(item.previous))
-                .ThrowFailure();
-            throw;
+                .ThrowFailure<bool>();
         }
 
         var result = Outcome<Exception>.Success;
@@ -148,27 +163,10 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     private bool HasObservers<TEvent>(Entity group) where TEvent : struct, IEvent
         => group.GetStateUnchecked().EventSink is not null || !World.Dispatcher.HasNoListeners<TEvent>();
 
-    private readonly struct Members(AggregatorBase<TId> owner) : IEntityIndex
-    {
-        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
-            => owner.AddMember(entity, entity.Get<Sid<TId>>().Value);
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
-        {
-            var id = entity.Get<Sid<TId>>().Value;
-            if (!owner._aggrs.TryGetValue(id, out var current)) return default;
-            if (destination is not null) return new(current, owner._notifyRemoved, owner._commitRemoval);
-            return owner.CommitRemoval(entity, current) ? new(current, owner._notifyRemoved) : default;
-        }
-    }
-
-    protected abstract Entity CreateAggregationEntity(in Aggregation<TId> aggregation);
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IndexChange AddMember(Entity entity, in TId id)
     {
-        if (_aggrs.TryGetValue(id, out var current)) {
+        if (_groups.TryGetValue(id, out var current)) {
             ref var aggr = ref current.Get<Aggregation<TId>>();
             var group = aggr._group ??= _groupPool.TryPop(out var pooled) ? pooled : [];
             if (!group.Add(entity)) return default;
@@ -188,7 +186,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         var members = _groupPool.TryPop(out var pooled) ? pooled : new EntitySet();
         members.Add(entity);
         var group = CreateAggregationEntity(new() { Id = id, First = entity, _group = members });
-        return members.Contains(entity) && _aggrs.TryGetValue(id, out var active) && active == group
+        return members.Contains(entity) && _groups.TryGetValue(id, out var active) && active == group
             ? group : default;
     }
 

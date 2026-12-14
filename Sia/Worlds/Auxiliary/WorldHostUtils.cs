@@ -2,24 +2,24 @@ namespace Sia;
 
 internal static class WorldHostUtils
 {
-    public struct EntityAddEventSender(Entity entity, WorldDispatcher dispatcher) : IGenericTypeHandler
+    public readonly struct AddEventSender(Entity entity, WorldDispatcher dispatcher) : IGenericTypeHandler
     {
-        public readonly void Handle<T>()
+        public void Handle<T>()
             => dispatcher.SendAddAndSet<T>(entity);
     }
 
-    public struct ExEntityRemoveEventSender(
-        Entity entity, EntityDescriptor prevDesc, WorldDispatcher dispatcher) : IGenericTypeHandler
+    public readonly struct RemoveEventSender(Entity entity, WorldDispatcher dispatcher, EntityDescriptor descriptor)
+        : IGenericTypeHandler
     {
-        public readonly void Handle<T>()
+        public void Handle<T>()
         {
-            if (prevDesc.Contains<T>()) {
+            if (descriptor.Contains<T>()) {
                 dispatcher.Send<WorldEvents.Remove<T>>(entity);
             }
         }
     }
 
-    public readonly ref struct ReleaseEventSender(WorldDispatcher dispatcher, Entity entity, ref Outcome<Exception> result)
+    public readonly ref struct ReleaseEventSender(Entity entity, WorldDispatcher dispatcher, ref Outcome<Exception> result)
         : IGenericTypeHandler
     {
         private readonly ref Outcome<Exception> _result = ref result;
@@ -38,7 +38,7 @@ internal static class WorldHostUtils
             => _result = _result.Combine(Outcome<Exception>.Failure(error));
     }
 
-    public static void Dispose<TStorage>(IWorldEntityHost host, TStorage storage, ref Action<IEntityHost>? onDisposed)
+    public static void Dispose<TStorage>(IWorldEntityHost host, TStorage storage, scoped in Action<IEntityHost>? onDisposed)
         where TStorage : notnull, IEntityHost
     {
         var dispatcher = host.World.Dispatcher;
