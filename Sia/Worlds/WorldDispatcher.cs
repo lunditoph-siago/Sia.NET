@@ -47,6 +47,17 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Publish<TCommand>(Entity target, in TCommand command) where TCommand : ICommand
+    {
+        if (World.IsDisposed) return;
+        World.EnsureOwnerThread();
+        IEventSink<Entity, TCommand>? sink = null;
+        if (target.IsValid) sink = target.GetStateUnchecked().EventSink as IEventSink<Entity, TCommand>;
+        else if (target != default) return;
+        if (sink is not null || MayHaveListeners) SendToListeners(target, command, sink);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Send<TEvent>(Entity target)
         where TEvent : SingletonEvent<TEvent>, new()
     {
