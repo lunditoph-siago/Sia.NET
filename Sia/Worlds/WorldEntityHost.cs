@@ -273,7 +273,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             }
 
             World.Count--;
-            state.Release = EntityState.ReleaseStatus.Notifying;
+            if (entity.References(state)) state.Release = EntityState.ReleaseStatus.Notifying;
             var observers = OnEntityReleased;
             if (observers is { HasSingleTarget: true }) {
                 try {
