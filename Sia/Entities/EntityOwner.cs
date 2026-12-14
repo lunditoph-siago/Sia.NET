@@ -5,27 +5,13 @@ using System.Runtime.InteropServices;
 
 namespace Sia;
 
-internal class EntityOwner(IEntityHost host)
+internal class EntityOwner(IEntityHost host, EntityDescriptor? descriptor = null, ArrayPoolState? pool = null)
 {
     public readonly IEntityHost Host = host;
-    public volatile IEntityIndex[]? Indexes;
 
-    public void Publish<TOperation>(Entity entity)
-        where TOperation : struct, IndexChanges.IOperation
-    {
-        if (Indexes is { } indexes) default(IndexChanges).Publish<TOperation>(entity, indexes);
-    }
-
-    private readonly EntityDescriptor? _descriptor;
-    private readonly ImmutableArray<nint> _offsetSlots;
-    private readonly ArrayPoolState? _pool;
-
-    private EntityOwner(IEntityHost host, EntityDescriptor descriptor, ArrayPoolState? pool = null) : this(host)
-    {
-        _descriptor = descriptor;
-        _offsetSlots = descriptor.OffsetSlots;
-        _pool = pool;
-    }
+    private readonly EntityDescriptor? _descriptor = descriptor;
+    private readonly ImmutableArray<nint> _offsetSlots = descriptor?.OffsetSlots ?? default;
+    private readonly ArrayPoolState? _pool = pool;
 
     public EntityDescriptor Descriptor => _descriptor ?? Host.Descriptor;
 
@@ -94,10 +80,64 @@ internal class EntityOwner(IEntityHost host)
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     [DoesNotReturn]
-    private static void ThrowRowChanged()
+    private protected static void ThrowRowChanged()
         => throw new InvalidOperationException("The entity changed rows during component access.");
+}
 
-    public static EntityOwner Bind<TEntity, THost>(WorldEntityHost<TEntity, THost> host)
+internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descriptor = null, ArrayPoolState? pool = null)
+    : EntityOwner(host, descriptor, pool)
+{
+    private volatile IEntityIndex[]? _indexes;
+
+    public bool HasIndexes => _indexes is not null;
+    public ReadOnlySpan<IEntityIndex> Indexes => _indexes;
+
+    public void AttachIndex(World world, IEntityIndex index,
+        scoped ref EntityHandler? created, scoped ref EntityHandler? released)
+    {
+        lock (world.HostState) {
+            if (_indexes is { } current) {
+                _indexes = [.. current, index];
+            }
+            else {
+                _indexes = [index];
+                ImmutableInterlocked.Update(ref created,
+                    static (handlers, first) => first + handlers, (EntityHandler)PublishIndexChanges<IndexChanges.Add>);
+                ImmutableInterlocked.Update(ref released,
+                    static (handlers, first) => first + handlers, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+            }
+            world.InvalidateBatchObservers();
+        }
+    }
+
+    public void DetachIndex(World world, IEntityIndex index,
+        scoped ref EntityHandler? created, scoped ref EntityHandler? released)
+    {
+        lock (world.HostState) {
+            if (_indexes is not { } current) return;
+            var position = Array.IndexOf(current, index);
+            if (position < 0) return;
+            if (current.Length == 1) {
+                ImmutableInterlocked.Update(ref created,
+                    static (handlers, first) => handlers - first, (EntityHandler)PublishIndexChanges<IndexChanges.Add>);
+                ImmutableInterlocked.Update(ref released,
+                    static (handlers, first) => handlers - first, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                _indexes = null;
+            }
+            else {
+                _indexes = [.. current.AsSpan(0, position), .. current.AsSpan(position + 1)];
+            }
+            world.InvalidateBatchObservers();
+        }
+    }
+
+    private void PublishIndexChanges<TOperation>(Entity entity)
+        where TOperation : struct, IndexChanges.IOperation
+    {
+        if (_indexes is { } indexes) default(IndexChanges).Publish<TOperation>(entity, indexes);
+    }
+
+    public static WorldEntityOwner Bind<TEntity, THost>(WorldEntityHost<TEntity, THost> host)
         where TEntity : struct, IHList
         where THost : notnull, IEntityHost<TEntity>, new()
     {
@@ -106,16 +146,16 @@ internal class EntityOwner(IEntityHost host)
         return new(host);
     }
 
-    private sealed class Managed<TEntity>(IEntityHost host, ArrayBuffer<TEntity> buffer)
-        : EntityOwner(host, host.Descriptor, buffer.PoolState) where TEntity : struct, IHList
+    private sealed class Managed<TEntity>(IWorldEntityHost host, ArrayBuffer<TEntity> buffer)
+        : WorldEntityOwner(host, host.Descriptor, buffer.PoolState) where TEntity : struct, IHList
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected override ref byte BorrowRow(scoped in Entity entity)
             => ref Unsafe.As<TEntity, byte>(ref buffer.GetRef(entity.GetStateUnchecked().Slot));
     }
 
-    private sealed class Native<TEntity>(IEntityHost host, UnmanagedArrayEntityHost<TEntity> storage)
-        : EntityOwner(host, storage.Descriptor) where TEntity : struct, IHList
+    private sealed class Native<TEntity>(IWorldEntityHost host, UnmanagedArrayEntityHost<TEntity> storage)
+        : WorldEntityOwner(host, storage.Descriptor) where TEntity : struct, IHList
     {
         protected override ref byte BorrowRow(scoped in Entity entity)
         {

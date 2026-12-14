@@ -1,56 +1,12 @@
 using System.Buffers;
-using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
 
 internal interface IIndexedEntityHost
 {
-    IndexBinding Indexes { get; }
-}
-
-internal readonly ref struct IndexBinding(
-    World world, EntityOwner owner, ref EntityHandler? created, ref EntityHandler? released)
-{
-    private readonly ref EntityHandler? _created = ref created;
-    private readonly ref EntityHandler? _released = ref released;
-
-    public void Attach(IEntityIndex index)
-    {
-        lock (world.HostState) {
-            if (owner.Indexes is { } current) {
-                owner.Indexes = [.. current, index];
-            }
-            else {
-                owner.Indexes = [index];
-                ImmutableInterlocked.Update(ref _created,
-                    static (handlers, first) => first + handlers, (EntityHandler)owner.Publish<IndexChanges.Add>);
-                ImmutableInterlocked.Update(ref _released,
-                    static (handlers, first) => first + handlers, (EntityHandler)owner.Publish<IndexChanges.Release>);
-            }
-            world.InvalidateBatchObservers();
-        }
-    }
-
-    public void Detach(IEntityIndex index)
-    {
-        lock (world.HostState) {
-            if (owner.Indexes is not { } current) return;
-            var position = Array.IndexOf(current, index);
-            if (position < 0) return;
-            if (current.Length == 1) {
-                ImmutableInterlocked.Update(ref _created,
-                    static (handlers, first) => handlers - first, (EntityHandler)owner.Publish<IndexChanges.Add>);
-                ImmutableInterlocked.Update(ref _released,
-                    static (handlers, first) => handlers - first, (EntityHandler)owner.Publish<IndexChanges.Release>);
-                owner.Indexes = null;
-            }
-            else {
-                owner.Indexes = [.. current.AsSpan(0, position), .. current.AsSpan(position + 1)];
-            }
-            world.InvalidateBatchObservers();
-        }
-    }
+    void AttachIndex(IEntityIndex index);
+    void DetachIndex(IEntityIndex index);
 }
 
 internal interface IEntityIndex
@@ -95,14 +51,14 @@ internal struct IndexChanges : IDisposable
     public readonly bool IsEmpty => _count == 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Prepare(Entity entity, IReactiveEntityHost destination, IEntityIndex[] indexes)
+    public void Prepare(Entity entity, IReactiveEntityHost destination, scoped ReadOnlySpan<IEntityIndex> indexes)
     {
         _first = indexes[0].Remove(entity, destination);
         if (_first.Notify is not null || _first.Commit is not null) _count = 1;
         if (indexes.Length > 1) PrepareRemaining(entity, destination, indexes);
     }
 
-    private void PrepareRemaining(Entity entity, IReactiveEntityHost destination, IEntityIndex[] indexes)
+    private void PrepareRemaining(Entity entity, IReactiveEntityHost destination, scoped ReadOnlySpan<IEntityIndex> indexes)
     {
         for (var i = 1; i < indexes.Length; i++) {
             var change = indexes[i].Remove(entity, destination);
@@ -117,7 +73,7 @@ internal struct IndexChanges : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly void Publish<TOperation>(Entity entity, IEntityIndex[] indexes, IReactiveEntityHost? source = null)
+    public readonly void Publish<TOperation>(Entity entity, scoped ReadOnlySpan<IEntityIndex> indexes, IReactiveEntityHost? source = null)
         where TOperation : struct, IOperation
     {
         if (_count == 0 && indexes.Length == 1) {
@@ -131,7 +87,7 @@ internal struct IndexChanges : IDisposable
         }
     }
 
-    private readonly void PublishMany<TOperation>(Entity entity, IEntityIndex[] indexes, IReactiveEntityHost? source)
+    private readonly void PublishMany<TOperation>(Entity entity, scoped ReadOnlySpan<IEntityIndex> indexes, IReactiveEntityHost? source)
         where TOperation : struct, IOperation
     {
         var length = _count + indexes.Length;

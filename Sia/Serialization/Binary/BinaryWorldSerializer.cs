@@ -4,7 +4,6 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using CommunityToolkit.HighPerformance;
 
 namespace Sia.Serialization.Binary;
@@ -154,7 +153,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                     host = THostHeaderSerializer.Deserialize(ref block, world);
                 }
                 if (host == null) {
-                    if (entityMap.Reserved is { Count: > 0 }) {
+                    if (entityMap.HasPendingReferences) {
                         throw new InvalidDataException("An entity reference has no target in the serialized world.");
                     }
                     buffer = block;
@@ -162,17 +161,12 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                 }
 
                 ReadEntityIds(ref block, ref serializer, entityMap, declaredIds, blockIds);
+                if (blockIds.Count > 0) {
+                    var rows = entityMap.Restore(host, blockIds.AsSpan(), published);
+                    DeserializeRows(host, rows, new(&serializer, &block, entityMap));
+                }
 
-                var start = published.Count;
-                CollectionsMarshal.SetCount(published, checked(start + blockIds.Count));
-                var rows = published.AsSpan()[start..];
-                rows.Clear();
-                var batch = new EntityBlock(blockIds.AsSpan(), rows, entityMap, entityMap.Reserved);
-                if (host is IDeserializingEntityHost target) target.Restore(batch);
-                else batch.Create(host);
-                DeserializeRows(host, rows, new(&serializer, &block, entityMap));
-
-                if (entityMap.Reserved is not { Count: > 0 }) {
+                if (!entityMap.HasPendingReferences) {
                     buffer = block;
                     published.Clear();
                     registrations?.Clear();
@@ -198,7 +192,6 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     private static void DeserializeRows(IEntityHost host, scoped ReadOnlySpan<Entity> entities,
         EntityDeserializationHandler components)
     {
-        if (entities.IsEmpty) return;
         if (host is IWorldEntityHost { HasFixedLayout: true }) {
             var rows = new RowDeserializer(host, entities, components);
             host.Descriptor.HandleType(ref rows);
@@ -206,7 +199,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
 
         foreach (ref readonly var entity in entities) {
-            EntityBlock.EnsureHost(entity, host);
+            DeserializingEntityMap.EnsureHost(entity, host);
             var row = new RowDeserializer(host, new(in entity), components);
             host.Descriptor.HandleType(ref row);
         }
@@ -231,7 +224,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             if (!serializer.Deserialize(ref block, ref id, entityMap) || id.Value == 0) {
                 throw new InvalidDataException("Invalid entity ID in world data.");
             }
-            if (!declaredIds.Add(id) || (!entityMap.TryAdd(id, default) && entityMap.Reserved?.ContainsKey(id) != true)) {
+            if (!declaredIds.Add(id) || !entityMap.TryDeclare(id)) {
                 throw new InvalidDataException("Duplicate entity ID in world data.");
             }
             blockIds.Add(id);

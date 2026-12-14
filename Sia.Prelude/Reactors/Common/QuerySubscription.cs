@@ -158,7 +158,7 @@ public class QuerySubscription : IDisposable
 
         try {
             if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
-                indexed.Indexes.Attach(index);
+                indexed.AttachIndex(index);
             }
             else {
                 _handleAdded ??= HandleAdded;
@@ -371,7 +371,7 @@ public class QuerySubscription : IDisposable
     {
         if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
             return result.Attempt((indexed, index),
-                static (in item) => item.indexed.Indexes.Detach(item.index));
+                static (in item) => item.indexed.DetachIndex(item.index));
         }
         var state = (subscription: this, host);
         return result
