@@ -471,7 +471,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where TSourceHost : notnull, IEntityHost<TEntity>, new()
         where TTargetHost : notnull, IEntityHost<TDestination>, new()
     {
-        var state = GetEntityState(in entity, out _);
+        var state = entity.GetStateUnchecked();
         if (!ReferenceEquals(source.World, target.World)) {
             throw new InvalidOperationException("Migration destination belongs to another world.");
         }
@@ -548,6 +548,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             state.NotifyingMigration = true;
             world?.BeginHostCallback();
             try {
+                using var move = state.BeginMove(entity);
                 sibling = host.GetSiblingHost<T>();
             }
             finally {
@@ -596,7 +597,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         public readonly void Handle<T>(in T data)
             where T : struct, IHList
         {
-            var state = e.GetStateUnchecked();
+            var state = source.GetEntityState(e, out _);
             state.EnsureCanMigrate();
             if (TEntity.IsStandard) source.Move(e, state, data);
             else {

@@ -423,6 +423,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     internal void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
     {
         if (Volatile.Read(ref _onEntityMovedOut) is { } observer) {
+            using var move = state.BeginMove(entity);
             observer(entity, destination);
             if (!entity.References(state) || !ReferenceEquals(state.Host, this)) {
                 throw new InvalidOperationException("Entity changed its host during its migration callback.");
@@ -508,8 +509,27 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         World.EnsureOwnerThread();
         var state = GetEntityState(entity);
         if (state.IsTransitioning && !Descriptor.Contains<TComponent>()) EntityState.ThrowCannotMigrate();
-        InnerHost.Set(entity, value);
-        if (HasEntityEvents(state)) World.Dispatcher.Send<WorldEvents.Set<TComponent>>(entity);
+
+        ComponentOffset<TComponent> offset = EntityIndexer<TEntity, TComponent>.Offset;
+        if (offset.Value != -1 && ManagedHost is { } managed) {
+            ref var row = ref managed.Storage.GetOwnedRef(state.Slot);
+            if (!World.TrySet(entity, ref offset.Get(ref row), value)) return;
+        }
+        else if (offset.Value != -1 && NativeHost is { } native) {
+            ref var row = ref native.Storage.GetRef(state.Slot);
+            if (!World.TrySet(entity, ref offset.Get(ref row), value)) return;
+        }
+        else if (World.FindComponentIndex<TComponent>() is { } update && Descriptor.Contains<TComponent>()) {
+            if (state.IsLeaving) return;
+            var previous = entity.Get<TComponent>();
+            InnerHost.Set(entity, value);
+            update(entity, previous, value);
+        }
+        else {
+            InnerHost.Set(entity, value);
+        }
+
+        if (HasEntityEvents(state) && entity.IsValid) World.Dispatcher.Send<WorldEvents.Set<TComponent>>(entity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

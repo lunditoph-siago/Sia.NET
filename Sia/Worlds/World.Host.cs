@@ -73,6 +73,7 @@ public partial class World
     private int _hostOperationDepth;
     private bool _hostReleaseScheduled;
     private bool? _hasNoBatchObservers;
+    private Delegate?[]? _componentIndexes;
 
     // Only the split MoveOut/MoveIn API needs to carry changes across calls.
     private Dictionary<Entity, IndexChanges>? _pendingIndexes;
@@ -92,6 +93,38 @@ public partial class World
     {
         HostState.CallbackDepth--;
         FlushHostReleases(error);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Action<Entity, T, T>? FindComponentIndex<T>()
+    {
+        if (_componentIndexes is not { } indexes) return null;
+        var index = InternalComponentIndexer<T>.Index;
+        return (uint)index < (uint)indexes.Length ? Unsafe.As<Action<Entity, T, T>>(indexes[index]) : null;
+    }
+
+    internal ref Action<Entity, T, T>? ComponentIndex<T>()
+    {
+        var index = InternalComponentIndexer<T>.Index;
+        if (_componentIndexes is null || index >= _componentIndexes.Length) {
+            Array.Resize(ref _componentIndexes, index + 1);
+        }
+        return ref Unsafe.As<Delegate?, Action<Entity, T, T>?>(ref _componentIndexes[index]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TrySet<T>(Entity entity, scoped ref T component, scoped in T value)
+    {
+        if (FindComponentIndex<T>() is not { } update) {
+            component = value;
+            return true;
+        }
+
+        if (entity.GetStateUnchecked().IsLeaving) return false;
+        var previous = component;
+        component = value;
+        update(entity, previous, component);
+        return true;
     }
 
     internal void StageIndexes(Entity entity, IndexChanges changes)
