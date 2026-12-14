@@ -102,7 +102,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
         command.Execute(this, target);
-        if (!IsDisposed) Dispatcher.Send(target, command);
+        Dispatcher.Publish(target, command);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -114,7 +114,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
         command.Execute(this, target, ref component);
-        if (!IsDisposed) Dispatcher.Send(target, command);
+        Dispatcher.Publish(target, command);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
