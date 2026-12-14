@@ -192,9 +192,9 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     private static void DeserializeRows(IEntityHost host, scoped ReadOnlySpan<Entity> entities,
         EntityDeserializationHandler components)
     {
-        if (host is IWorldEntityHost { HasFixedLayout: true }) {
+        if (host is IEntityRowSource { FixedRows: { } storage }) {
             var rows = new RowDeserializer(host, entities, components);
-            host.Descriptor.HandleType(ref rows);
+            storage.Descriptor.HandleType(ref rows);
             return;
         }
 

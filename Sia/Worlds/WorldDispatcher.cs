@@ -109,21 +109,21 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
         }
     }
 
-    internal void DetachHostListeners(IWorldEntityHost host, out Dictionary<Entity, bool>? candidates)
+    internal void DetachHostListeners(IReactiveEntityHost host, out Dictionary<Entity, bool>? candidates)
     {
         candidates = null;
         var targets = TargetListeners;
         if (targets is null && _eventSinks is null) return;
-        if (host.HasFixedLayout) {
-            var count = host.Count;
-            if (targets != null && _eventSinks is null && targets.Count < count) {
+        if (host is IEntityRowSource { FixedRows: { } rows }) {
+            var entities = rows.Entities;
+            if (targets != null && _eventSinks is null && targets.Count < entities.Length) {
                 foreach (EntityListeners listeners in targets) {
                     var entity = listeners.Target;
                     if (ReferenceEquals(entity.Host, host) && entity.Slot >= 0) DetachEntityListeners(entity);
                 }
             }
             else {
-                for (var i = 0; i < count; i++) DetachEntityListeners(host.GetEntity(i));
+                foreach (ref readonly var entity in entities) DetachEntityListeners(entity);
             }
             return;
         }

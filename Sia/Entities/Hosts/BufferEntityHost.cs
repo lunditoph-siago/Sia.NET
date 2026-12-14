@@ -4,6 +4,12 @@ using System.Runtime.InteropServices;
 
 namespace Sia;
 
+internal interface IEntityRows
+{
+    EntityDescriptor Descriptor { get; }
+    ReadOnlySpan<Entity> Entities { get; }
+}
+
 public static class BufferEntityHost<TEntity>
     where TEntity : struct, IHList
 {
@@ -13,7 +19,7 @@ public static class BufferEntityHost<TEntity>
 }
 
 public partial class BufferEntityHost<TEntity, TBuffer>
-    : IEntityHost<TEntity>
+    : IEntityHost<TEntity>, IEntityRows
     where TEntity : struct, IHList
     where TBuffer : notnull, IBuffer<TEntity>
 {
@@ -704,6 +710,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         => _entities.BorrowSpan();
 
     internal ReadOnlySpan<Entity> EntityHandles => _entities.AsSpan();
+    ReadOnlySpan<Entity> IEntityRows.Entities => EntityHandles;
 
     public object Box(int slot)
         => Storage is ArrayBuffer<TEntity> array ? array.ReadRow(slot) : Storage.GetRef(slot);

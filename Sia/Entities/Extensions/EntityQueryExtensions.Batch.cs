@@ -92,7 +92,7 @@ public static partial class EntityQueryExtensions
             var length = host.Count;
             snapshots[i] = new(host, count, length);
             count = checked(count + length);
-            if (host is not IWorldEntityHost { IsExactArrayHost: true }) direct = false;
+            if (host is not IEntityRowSource { BatchRows: not null }) direct = false;
             if (length != 0) {
                 if (onlyHost != -1) direct = false;
                 onlyHost = i;

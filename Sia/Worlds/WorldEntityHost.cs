@@ -9,10 +9,13 @@ using static Sia.WorldHostUtils;
 internal interface IWorldEntityHost : IReactiveEntityHost
 {
     new World World { get; }
-    bool IsExactArrayHost { get; }
-    bool HasFixedLayout { get; }
     bool HasMigrationObservers { get; }
-    ReadOnlySpan<Entity> EntityHandles { get; }
+}
+
+internal interface IEntityRowSource
+{
+    IEntityRows? FixedRows { get; }
+    IEntityRows? BatchRows { get; }
 }
 
 internal interface IDeserializingEntityHost
@@ -28,7 +31,7 @@ internal interface IDeserializingEntityHost
 }
 
 public sealed class WorldEntityHost<TEntity, TInnerHost>
-    : IEntityHost<TEntity>, IWorldEntityHost, IIndexedEntityHost, IDeserializingEntityHost
+    : IEntityHost<TEntity>, IWorldEntityHost, IEntityRowSource, IIndexedEntityHost, IDeserializingEntityHost
     where TEntity : struct, IHList
     where TInnerHost : notnull, IEntityHost<TEntity>, new()
 {
@@ -72,12 +75,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     internal bool HasMoveInObservers => Owner.HasIndexes || Volatile.Read(ref _onEntityMovedIn) is not null;
     internal bool HasMigrationObservers => HasMoveOutObservers || Volatile.Read(ref _onEntityMovedIn) is not null;
 
-    bool IWorldEntityHost.IsExactArrayHost => ManagedHost is not null;
-    bool IWorldEntityHost.HasFixedLayout => ManagedHost is not null || NativeHost is not null;
     bool IWorldEntityHost.HasMigrationObservers => HasMigrationObservers;
-    ReadOnlySpan<Entity> IWorldEntityHost.EntityHandles
-        => ManagedHost is { } managed ? managed.EntityHandles
-            : NativeHost is { } native ? native.EntityHandles : UnsafeGetEntitySpan();
+    IEntityRows? IEntityRowSource.FixedRows => (IEntityRows?)ManagedHost ?? NativeHost;
+    IEntityRows? IEntityRowSource.BatchRows => ManagedHost;
 
     public WorldEntityHost(World world)
     {
