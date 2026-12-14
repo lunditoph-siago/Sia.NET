@@ -24,10 +24,32 @@ internal static class WorldHostUtils
     {
         private readonly ref Outcome<Exception> _result = ref result;
 
+        public void Send<TEntity>() where TEntity : struct, IHList
+        {
+            try {
+                TEntity.HandleTypes(this);
+            }
+            catch (Exception error) {
+                Record(error);
+            }
+            try {
+                dispatcher.Send<WorldEvents.Remove>(entity, ref _result);
+            }
+            catch (Exception error) {
+                Record(error);
+            }
+            try {
+                dispatcher.DetachEntityListeners(entity);
+            }
+            catch (Exception error) {
+                Record(error);
+            }
+        }
+
         public void Handle<T>()
         {
             try {
-                dispatcher.SendRelease<WorldEvents.Remove<T>>(entity, ref _result);
+                dispatcher.Send<WorldEvents.Remove<T>>(entity, ref _result);
             }
             catch (Exception error) {
                 Record(error);

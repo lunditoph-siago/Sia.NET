@@ -47,7 +47,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         => listeners ?? new() { Targeted = true };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private protected ListenerList? FindEventListeners<UEvent>() where UEvent : TEvent
+    private ListenerList? FindEventListeners<UEvent>() where UEvent : TEvent
     {
         var lists = typeof(UEvent).IsValueType ? _valueListeners : _referenceListeners;
         return EventTypeIndexState<UEvent>.TryGetIndex(out var index) && index < lists.Length
@@ -298,21 +298,65 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         }
     }
 
-    private protected void SendToAllListeners<UEvent>(
-        TTarget target, UEvent e, ListenerList? typed, IEventSink<TTarget, UEvent>? owner, scoped ref Outcome<Exception> result)
-        where UEvent : TEvent
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void SendToListeners<UEvent>(
+        TTarget target, IEventSink<TTarget, UEvent>? owner, scoped ref Outcome<Exception> result)
+        where UEvent : SingletonEvent<UEvent>, TEvent, new()
     {
-        var length = typed?.Count ?? 0;
-        var local = _targetListeners.Count == 0 ? null : _targetListeners.GetValueOrDefault(GetKey(target));
-        var localCount = local?.Count ?? 0;
+        var listeners = FindEventListeners<UEvent>();
+        if (listeners is not { Count: > 0 } && owner is null && HasNoUntypedListeners) return;
 
-        _sendDepth++;
-        try {
-            if (_globalListeners.Count != 0) ExecuteAll(target, _globalListeners, e, _globalListeners.Count, ref result);
+        var e = SingletonEvent<UEvent>.Instance;
+        Dispatch(listeners, owner, ref result);
+
+        void Dispatch(ListenerList? typed, IEventSink<TTarget, UEvent>? sink, scoped ref Outcome<Exception> result)
+        {
+            var length = typed?.Count ?? 0;
+            ListenerList? targetListeners = null;
+            if (_targetListeners.Count != 0) _targetListeners.TryGetValue(GetKey(target), out targetListeners);
+            var targetListenerCount = targetListeners?.Count ?? 0;
+
+            _sendDepth++;
+            try {
+                if (_globalListeners.Count != 0) Execute(_globalListeners, _globalListeners.Count, ref result);
+                for (var i = 0; i < length; ++i) {
+                    if (typed![i] is not { } listener) continue;
+                    try {
+                        if (Unsafe.As<Listener<UEvent>>(listener)(target, e)
+                            && RetireCurrentListener(typed, i, length)) {
+                            length--;
+                            i--;
+                        }
+                    }
+                    catch (Exception error) {
+                        result = result.Combine(Outcome<Exception>.Failure(error));
+                    }
+                }
+                if (sink is not null) {
+                    try {
+                        sink.OnEvent(target, e);
+                    }
+                    catch (Exception error) {
+                        result = result.Combine(Outcome<Exception>.Failure(error));
+                    }
+                }
+                if (targetListenerCount != 0) Execute(targetListeners!, targetListenerCount, ref result);
+            }
+            finally {
+                if (--_sendDepth == 0) {
+                    if (_pendingListenerCompactions is { Count: > 0 }) CompleteSend();
+                    else FlushAfterSendActions();
+                }
+            }
+        }
+
+        void Execute(ListenerList listeners, int length, scoped ref Outcome<Exception> result)
+        {
             for (var i = 0; i < length; ++i) {
-                if (typed![i] is not { } listener) continue;
+                if (listeners[i] is not { } listener) continue;
                 try {
-                    if (Unsafe.As<Listener<UEvent>>(listener)(target, e) && RetireCurrentListener(typed, i, length)) {
+                    if (Unsafe.As<IEventListener<TTarget>>(listener).OnEvent(target, e)
+                        && RetireCurrentListener(listeners, i, length)) {
                         length--;
                         i--;
                     }
@@ -320,40 +364,6 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
                 catch (Exception error) {
                     result = result.Combine(Outcome<Exception>.Failure(error));
                 }
-            }
-            if (owner is not null) {
-                try {
-                    owner.OnEvent(target, e);
-                }
-                catch (Exception error) {
-                    result = result.Combine(Outcome<Exception>.Failure(error));
-                }
-            }
-            if (localCount != 0) ExecuteAll(target, local!, e, localCount, ref result);
-        }
-        finally {
-            if (--_sendDepth == 0) {
-                if (_pendingListenerCompactions is { Count: > 0 }) CompleteSend();
-                else FlushAfterSendActions();
-            }
-        }
-    }
-
-    private void ExecuteAll<UEvent>(
-        TTarget target, ListenerList listeners, UEvent e, int length, scoped ref Outcome<Exception> result)
-        where UEvent : TEvent
-    {
-        for (var i = 0; i < length; ++i) {
-            if (listeners[i] is not { } listener) continue;
-            try {
-                if (Unsafe.As<IEventListener<TTarget>>(listener).OnEvent(target, e)
-                    && RetireCurrentListener(listeners, i, length)) {
-                    length--;
-                    i--;
-                }
-            }
-            catch (Exception error) {
-                result = result.Combine(Outcome<Exception>.Failure(error));
             }
         }
     }
