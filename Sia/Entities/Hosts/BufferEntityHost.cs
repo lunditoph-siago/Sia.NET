@@ -13,6 +13,16 @@ internal interface IEntityRows
 public static class BufferEntityHost<TEntity>
     where TEntity : struct, IHList
 {
+    internal readonly struct ComponentChecker : IGenericTypeHandler
+    {
+        public readonly void Handle<T>()
+        {
+            if (EntityIndexer<TEntity, T>.Offset != -1) {
+                EntityExceptionHelper.ThrowComponentExisted<T>();
+            }
+        }
+    }
+
     public static BufferEntityHost<TEntity, TBuffer> Create<TBuffer>(TBuffer buffer)
         where TBuffer : notnull, IBuffer<TEntity>
         => new(buffer);
@@ -596,22 +606,18 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         }
     }
 
-    private readonly struct EntityComponentChecker : IGenericTypeHandler
-    {
-        public readonly void Handle<T>()
-        {
-            if (EntityIndexer<TEntity, T>.Offset != -1) {
-                EntityExceptionHelper.ThrowComponentExisted<T>();
-            }
-        }
-    }
-
     public virtual void AddMany<TList>(Entity entity, in TList list)
         where TList : struct, IHList
     {
-        TList.HandleTypes(new EntityComponentChecker());
-
+        TList.HandleTypes(new BufferEntityHost<TEntity>.ComponentChecker());
         GetEntityState(entity, out var slot);
+        AddManyAt(entity, slot, list);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void AddManyAt<TList>(Entity entity, int slot, in TList list)
+        where TList : struct, IHList
+    {
         var mover = new EntityMover(entity, this);
         if (TryCopyRow(slot, out var row)) row.Concat(list, mover);
         else Storage.GetRef(slot).Concat(list, mover);
@@ -674,8 +680,12 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         public EntityComponentPredicate()
             => TList.HandleTypes(new TypeCollector(_types));
 
-        public readonly bool Predicate<T>(in T value)
-            => !_types.Contains(typeof(T));
+        private static class Component<T>
+        {
+            public static readonly bool Keep = !s_instance._types.Contains(typeof(T));
+        }
+
+        public readonly bool Predicate<T>(in T value) => Component<T>.Keep;
     }
 
     private struct FilteredHListMover(Entity e, BufferEntityHost<TEntity, TBuffer> source)
@@ -695,6 +705,13 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         where TList : struct, IHList
     {
         GetEntityState(entity, out var slot);
+        RemoveManyAt<TList>(entity, slot);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void RemoveManyAt<TList>(Entity entity, int slot)
+        where TList : struct, IHList
+    {
         var mover = new FilteredHListMover(entity, this);
         if (TList.IsStandard && TryCopyRow(slot, out var row)) {
             row.Filter(EntityComponentPredicate<TList>.s_instance, mover);

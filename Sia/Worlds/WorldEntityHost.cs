@@ -69,7 +69,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     internal UnmanagedArrayEntityHost<TEntity>? NativeHost { get; }
 
     private bool HasCreationObservers
-        => OnEntityCreated is not null || World.Dispatcher.MayHaveListeners || World.Actor is not null;
+        => OnEntityCreated is not null || World.Dispatcher.MayHaveReferenceListeners || World.Actor is not null;
 
     internal bool HasMoveOutObservers => Owner.HasIndexes || Volatile.Read(ref _onEntityMovedOut) is not null;
     internal bool HasMoveInObservers => Owner.HasIndexes || Volatile.Read(ref _onEntityMovedIn) is not null;
@@ -118,9 +118,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         return state;
     }
 
-    // Custom lists can execute user code in HandleTypes even with no listeners.
+    // WorldEvents are reference types. Custom lists can still run user code in HandleTypes.
     private bool HasEntityEvents(EntityState state)
-        => !TEntity.IsStandard || state.EventSink is not null || World.Dispatcher.MayHaveListeners || World.Actor is not null;
+        => state.EventSink is not null || World.Dispatcher.MayHaveReferenceListeners || World.Actor is not null;
 
     public Entity Create() => Create(default);
 
@@ -234,7 +234,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         state.Publish(Owner, state.Slot);
         World.Count++;
         OnEntityCreated?.Invoke(entity);
-        if (!entity.IsValid || !HasEntityEvents(state)) return;
+        if (!entity.IsValid || (TEntity.IsStandard && !HasEntityEvents(state))) return;
         World.Dispatcher.Send<WorldEvents.Add>(entity);
         if (entity.IsValid) {
             TEntity.HandleTypes(new AddEventSender(entity, World.Dispatcher));
@@ -269,7 +269,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         World.BeginHostCallback();
         Exception? failure = null;
         try {
-            if (HasEntityEvents(state)) {
+            if (!TEntity.IsStandard || HasEntityEvents(state)) {
                 try {
                     TEntity.HandleTypes(sender);
                 }
@@ -485,16 +485,26 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         else {
             InnerHost.Add(entity, initial);
         }
-        World.Dispatcher.SendAddAndSet<TComponent>(entity);
+        if (HasEntityEvents(state)) World.Dispatcher.SendAddAndSet<TComponent>(entity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddMany<TList>(Entity entity, in TList list) where TList : struct, IHList
     {
         World.EnsureOwnerThread();
-        GetEntityState(entity).EnsureCanMigrate();
-        InnerHost.AddMany(entity, list);
-        TList.HandleTypes(new AddEventSender(entity, World.Dispatcher));
+        var state = GetEntityState(entity);
+        state.EnsureCanMigrate();
+        if (!TList.IsStandard || (ManagedHost is null && NativeHost is null)) {
+            InnerHost.AddMany(entity, list);
+        }
+        else {
+            TList.HandleTypes(new BufferEntityHost<TEntity>.ComponentChecker());
+            if (ManagedHost is { } managed) managed.AddManyAt(entity, state.Slot, list);
+            else NativeHost!.AddManyAt(entity, state.Slot, list);
+        }
+        if (!TList.IsStandard || HasEntityEvents(state)) {
+            TList.HandleTypes(new AddEventSender(entity, World.Dispatcher));
+        }
     }
 
     public bool TryAddAll<TComponent>(ReadOnlySpan<Entity> entities, in TComponent initial)
@@ -517,7 +527,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         var state = GetEntityState(entity);
         if (state.IsTransitioning && !Descriptor.Contains<TComponent>()) EntityState.ThrowCannotMigrate();
         InnerHost.Set(entity, value);
-        World.Dispatcher.Send<WorldEvents.Set<TComponent>>(entity);
+        if (HasEntityEvents(state)) World.Dispatcher.Send<WorldEvents.Set<TComponent>>(entity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -535,7 +545,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             if (ManagedHost is { } managed) managed.RemoveAt<TComponent>(entity, state.Slot);
             else NativeHost!.RemoveAt<TComponent>(entity, state.Slot);
         }
-        if (success) {
+        if (success && HasEntityEvents(state)) {
             World.Dispatcher.Send<WorldEvents.Remove<TComponent>>(entity);
         }
     }
@@ -551,8 +561,12 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             }
             return;
         }
-        InnerHost.RemoveMany<TList>(entity);
-        TList.HandleTypes(new RemoveEventSender(entity, World.Dispatcher, Descriptor));
+        if (ManagedHost is { } managed) managed.RemoveManyAt<TList>(entity, state.Slot);
+        else if (NativeHost is { } native) native.RemoveManyAt<TList>(entity, state.Slot);
+        else InnerHost.RemoveMany<TList>(entity);
+        if (!TList.IsStandard || HasEntityEvents(state)) {
+            TList.HandleTypes(new RemoveEventSender(entity, World.Dispatcher, Descriptor));
+        }
     }
 
     public bool TryRemoveAll<TComponent>(ReadOnlySpan<Entity> entities)

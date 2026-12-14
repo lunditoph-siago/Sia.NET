@@ -236,6 +236,7 @@ public class QuerySubscription : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private HashSet<Entity>? GetPendingEntities()
     {
         if (_activeReplay is not { } replay) return null;

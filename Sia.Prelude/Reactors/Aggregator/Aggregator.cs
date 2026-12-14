@@ -94,6 +94,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     private readonly struct Members(AggregatorBase<TId> owner) : IEntityIndex
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public IndexChange Add(Entity entity, IReactiveEntityHost? source)
             => owner.AddMember(entity, entity.Get<Sid<TId>>().Value);
 
@@ -190,6 +191,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             ? group : default;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool CommitRemoval(Entity entity, Entity current)
     {
         if (!current.IsValid) return false;
@@ -205,7 +207,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         if (!entity.IsValid || entity.GetStateUnchecked().Releasing) return;
         ref var aggr = ref current.GetOrNullRef<Aggregation<TId>>();
         if (!Unsafe.IsNullRef(ref aggr) && aggr.Aggregator == this && aggr._group?.Contains(entity) == true) {
-            World.Dispatcher.Send(current, new Aggregation<TId>.EntityAdded(entity));
+            World.Dispatcher.Dispatch(current, new Aggregation<TId>.EntityAdded(entity));
         }
     }
 
@@ -213,11 +215,12 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     {
         ref var aggr = ref current.GetOrNullRef<Aggregation<TId>>();
         if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this) return;
+        var group = aggr._group;
         try {
-            World.Dispatcher.Send(current, new Aggregation<TId>.EntityRemoved(entity));
+            World.Dispatcher.Dispatch(current, new Aggregation<TId>.EntityRemoved(entity));
         }
         finally {
-            RemoveEmptyAggregation(current);
+            if (group is not { Count: > 0 }) RemoveEmptyAggregation(current);
         }
     }
 

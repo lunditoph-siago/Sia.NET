@@ -44,7 +44,15 @@ internal struct IndexChanges : IDisposable
             => index.Remove(entity, null);
     }
 
-    private IndexChange _first;
+    private const int InlineCapacity = 2;
+
+    [InlineArray(InlineCapacity)]
+    private struct InlineChanges
+    {
+        private IndexChange _first;
+    }
+
+    private InlineChanges _inline;
     private IndexChange[]? _buffer;
     private int _count;
 
@@ -53,22 +61,18 @@ internal struct IndexChanges : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Prepare(Entity entity, IReactiveEntityHost destination, scoped ReadOnlySpan<IEntityIndex> indexes)
     {
-        _first = indexes[0].Remove(entity, destination);
-        if (_first.Notify is not null || _first.Commit is not null) _count = 1;
-        if (indexes.Length > 1) PrepareRemaining(entity, destination, indexes);
-    }
-
-    private void PrepareRemaining(Entity entity, IReactiveEntityHost destination, scoped ReadOnlySpan<IEntityIndex> indexes)
-    {
-        for (var i = 1; i < indexes.Length; i++) {
-            var change = indexes[i].Remove(entity, destination);
+        foreach (var index in indexes) {
+            var change = index.Remove(entity, destination);
             if (change.Commit is null && change.Notify is null) continue;
-            if (_count == 0) _first = change;
-            else {
-                _buffer ??= ArrayPool<IndexChange>.Shared.Rent(indexes.Length);
-                _buffer[_count] = change;
+            if (_count < InlineCapacity) {
+                _inline[_count++] = change;
+                continue;
             }
-            _count++;
+            if (_buffer is null) {
+                _buffer = ArrayPool<IndexChange>.Shared.Rent(indexes.Length);
+                ((ReadOnlySpan<IndexChange>)_inline).CopyTo(_buffer);
+            }
+            _buffer[_count++] = change;
         }
     }
 
@@ -79,8 +83,8 @@ internal struct IndexChanges : IDisposable
         if (_count == 0 && indexes.Length == 1) {
             TOperation.Apply(indexes[0], entity, source).Publish(entity);
         }
-        else if (_count == 1 && indexes.Length == 0) {
-            _first.Publish(entity);
+        else if (_count == 1 && indexes.IsEmpty) {
+            _inline[0].Publish(entity);
         }
         else if (_count + indexes.Length > 1) {
             PublishMany<TOperation>(entity, indexes, source);
@@ -91,19 +95,19 @@ internal struct IndexChanges : IDisposable
         where TOperation : struct, IOperation
     {
         var length = _count + indexes.Length;
-        Span<IndexChange> inline = [default, default];
+        ReadOnlySpan<IndexChange> prepared = _buffer is null ? _inline : _buffer;
+        InlineChanges inline = default;
         IndexChange[]? rented = null;
-        var changes = _buffer is not null && _buffer.Length >= length ? _buffer.AsSpan()
-            : length <= inline.Length ? inline : (rented = ArrayPool<IndexChange>.Shared.Rent(length)).AsSpan();
+        Span<IndexChange> changes = length <= InlineCapacity ? inline
+            : _buffer is not null && _buffer.Length >= length ? _buffer
+            : rented = ArrayPool<IndexChange>.Shared.Rent(length);
         try {
-            if (_count > 0) changes[0] = _first;
-            if (_count > 1 && rented is not null) _buffer.AsSpan(1, _count - 1).CopyTo(changes[1..]);
-
             var result = Outcome<Exception>.Success;
             var written = 0;
             for (var i = 0; i < length; i++) {
                 try {
-                    var change = i < _count ? changes[i] : TOperation.Apply(indexes[i - _count], entity, source);
+                    var change = i < _count ? prepared[i]
+                        : TOperation.Apply(indexes[i - _count], entity, source);
                     if ((change.Commit is null || change.Commit(entity, change.Group)) && change.Notify is not null) {
                         changes[written++] = change;
                     }
@@ -113,10 +117,12 @@ internal struct IndexChanges : IDisposable
                 }
             }
 
-            foreach (var change in changes[..written]) {
-                if (change.Group.IsValid) {
-                    result = result.Attempt((entity, change), static (in item) =>
-                        item.change.Notify!(item.entity, item.change.Group));
+            foreach (ref readonly var change in changes[..written]) {
+                try {
+                    if (change.Group.IsValid) change.Notify!(entity, change.Group);
+                }
+                catch (Exception error) {
+                    result = result.Combine(Outcome<Exception>.Failure(error));
                 }
             }
             result.ThrowIfFailed();
