@@ -17,10 +17,10 @@ public class QuerySubscription : IDisposable
     public IReactiveEntityQuery Query { get; }
 
     private (EntityHandler Added, EntityHandler Removed) _handlers;
-    private readonly EntityHandler _handleAdded;
-    private readonly EntityHandler _handleRemoved;
-    private readonly EntityMigrationHandler _handleMovedOut;
-    private readonly EntityMigrationHandler _handleMovedIn;
+    private EntityHandler? _handleAdded;
+    private EntityHandler? _handleRemoved;
+    private EntityMigrationHandler? _handleMovedOut;
+    private EntityMigrationHandler? _handleMovedIn;
     private readonly Action<IReactiveEntityHost> _onHostAdded;
     private readonly Action<IReactiveEntityHost> _onHostRemoved;
     private readonly List<IReactiveEntityHost> _memberHosts = [];
@@ -71,10 +71,6 @@ public class QuerySubscription : IDisposable
     private QuerySubscription(IReactiveEntityQuery query)
     {
         Query = query;
-        _handleAdded = HandleAdded;
-        _handleRemoved = HandleRemoved;
-        _handleMovedOut = HandleMovedOut;
-        _handleMovedIn = HandleMovedIn;
         _onHostAdded = OnHostAdded;
         _onHostRemoved = OnHostRemoved;
     }
@@ -161,10 +157,15 @@ public class QuerySubscription : IDisposable
         _memberHosts.Add(host);
 
         try {
-            if (this is IEntityIndex index && host is IWorldEntityHost indexed) {
-                indexed.AttachIndex(index);
+            if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
+                indexed.Indexes.Attach(index);
             }
             else {
+                _handleAdded ??= HandleAdded;
+                _handleRemoved ??= HandleRemoved;
+                _handleMovedIn ??= HandleMovedIn;
+                _handleMovedOut ??= HandleMovedOut;
+
                 host.OnEntityCreated += _handleAdded;
                 host.OnEntityReleased += _handleRemoved;
                 host.OnEntityMovedIn += _handleMovedIn;
@@ -368,9 +369,9 @@ public class QuerySubscription : IDisposable
         IReactiveEntityHost host,
         Outcome<Exception> result)
     {
-        if (this is IEntityIndex index && host is IWorldEntityHost indexed) {
+        if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
             return result.Attempt((indexed, index),
-                static (in item) => item.indexed.DetachIndex(item.index));
+                static (in item) => item.indexed.Indexes.Detach(item.index));
         }
         var state = (subscription: this, host);
         return result

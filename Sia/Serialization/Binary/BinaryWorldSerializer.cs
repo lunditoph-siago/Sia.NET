@@ -4,6 +4,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using CommunityToolkit.HighPerformance;
 
 namespace Sia.Serialization.Binary;
@@ -163,13 +164,13 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                 ReadEntityIds(ref block, ref serializer, entityMap, declaredIds, blockIds);
 
                 var start = published.Count;
-                foreach (var id in blockIds) {
-                    published.Add(default);
-                    ref var entity = ref published.AsSpan()[^1];
-                    CreateEntity(host, id, entityMap, ref entity);
-                }
-
-                DeserializeRows(host, published.AsSpan()[start..], new(&serializer, &block, entityMap));
+                CollectionsMarshal.SetCount(published, checked(start + blockIds.Count));
+                var rows = published.AsSpan()[start..];
+                rows.Clear();
+                var batch = new EntityBlock(blockIds.AsSpan(), rows, entityMap, entityMap.Reserved);
+                if (host is IDeserializingEntityHost target) target.Restore(batch);
+                else batch.Create(host);
+                DeserializeRows(host, rows, new(&serializer, &block, entityMap));
 
                 if (entityMap.Reserved is not { Count: > 0 }) {
                     buffer = block;
@@ -205,7 +206,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
 
         foreach (ref readonly var entity in entities) {
-            EnsureEntityHost(entity, host);
+            EntityBlock.EnsureHost(entity, host);
             var row = new RowDeserializer(host, new(in entity), components);
             host.Descriptor.HandleType(ref row);
         }
@@ -221,7 +222,10 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
 
         block = reader.UnreadSequence;
         blockIds.Clear();
-        blockIds.EnsureCapacity((int)Math.Min(entityCount, block.Length / sizeof(int)));
+        var count = (int)Math.Min(entityCount, block.Length / sizeof(int));
+        blockIds.EnsureCapacity(count);
+        declaredIds.EnsureCapacity(count);
+        entityMap.EnsureCapacity(count);
         for (var i = 0; i < entityCount; ++i) {
             EntityId id = default;
             if (!serializer.Deserialize(ref block, ref id, entityMap) || id.Value == 0) {
@@ -234,24 +238,6 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
     }
 
-    private static void CreateEntity(IEntityHost host, EntityId id, DeserializingEntityMap entityMap, ref Entity entity)
-    {
-        var reserved = entityMap.Reserved?.GetValueOrDefault(id) ?? default;
-        try {
-            if (host is not IWorldEntityHost worldHost || !worldHost.TryCreate(reserved, out entity)) {
-                if (reserved != default) {
-                    throw new InvalidDataException("A forward entity reference requires a built-in target host.");
-                }
-                entity = host.Create();
-            }
-        }
-        finally {
-            if (reserved != default && entity == reserved) entityMap.Reserved!.Remove(id);
-        }
-        EnsureEntityHost(entity, host);
-        entityMap[id] = entity;
-    }
-
     private static Outcome<Exception> DisposeSerializer(ref TComponentSerializer serializer, Outcome<Exception> result)
     {
         try {
@@ -260,13 +246,6 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
         catch (Exception error) {
             return result.Combine(Outcome<Exception>.Failure(error));
-        }
-    }
-
-    private static void EnsureEntityHost(Entity entity, IEntityHost host)
-    {
-        if (!ReferenceEquals(entity.Host, host)) {
-            throw new InvalidOperationException("The entity was released or moved during deserialization.");
         }
     }
 }

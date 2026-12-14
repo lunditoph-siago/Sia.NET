@@ -1,7 +1,7 @@
 using System.Collections;
-using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using Sia.Serialization;
 
 namespace Sia;
 
@@ -14,12 +14,10 @@ internal interface IWorldEntityHost : IReactiveEntityHost
     bool HasFixedLayout { get; }
     bool HasMigrationObservers { get; }
     ReadOnlySpan<Entity> EntityHandles { get; }
-    bool TryCreate(Entity reserved, out Entity entity);
-    void AttachIndex(IEntityIndex index);
-    void DetachIndex(IEntityIndex index);
 }
 
-public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEntityHost<TEntity>
+public sealed class WorldEntityHost<TEntity, TInnerHost>
+    : IEntityHost<TEntity>, IWorldEntityHost, IIndexedEntityHost, IDeserializingEntityHost
     where TEntity : struct, IHList
     where TInnerHost : notnull, IEntityHost<TEntity>, new()
 {
@@ -49,7 +47,6 @@ public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEn
 
     private EntityMigrationHandler? _onEntityMovedOut;
     private EntityMigrationHandler? _onEntityMovedIn;
-    private volatile IEntityIndex[]? _indexes;
     private PendingReleases? _pendingReleases;
 
     internal bool IsDisposed { get; private set; }
@@ -60,6 +57,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEn
     bool IWorldEntityHost.IsExactArrayHost => ManagedHost is not null;
     bool IWorldEntityHost.HasFixedLayout => ManagedHost is not null || NativeHost is not null;
 
+    IndexBinding IIndexedEntityHost.Indexes
+        => new(World, Owner, ref OnEntityCreated, ref OnEntityReleased);
+
     ReadOnlySpan<Entity> IWorldEntityHost.EntityHandles
         => ManagedHost is { } managed ? managed.EntityHandles
             : NativeHost is { } native ? native.EntityHandles : UnsafeGetEntitySpan();
@@ -67,9 +67,9 @@ public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEn
     private bool HasCreationObservers
         => OnEntityCreated is not null || World.Dispatcher.MayHaveListeners || World.Actor is not null;
     internal bool HasMoveOutObservers
-        => _indexes is not null || Volatile.Read(ref _onEntityMovedOut) is not null;
+        => Owner.Indexes is not null || Volatile.Read(ref _onEntityMovedOut) is not null;
     internal bool HasMoveInObservers
-        => _indexes is not null || Volatile.Read(ref _onEntityMovedIn) is not null;
+        => Owner.Indexes is not null || Volatile.Read(ref _onEntityMovedIn) is not null;
     internal bool HasMigrationObservers => HasMoveOutObservers || Volatile.Read(ref _onEntityMovedIn) is not null;
     bool IWorldEntityHost.HasMigrationObservers => HasMigrationObservers;
 
@@ -191,38 +191,29 @@ public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEn
         foreach (ref readonly var row in rows) Create(row);
     }
 
-    bool IWorldEntityHost.TryCreate(Entity reserved, out Entity entity)
-    {
-        if (reserved == default) {
-            Create(default, out entity);
-            return true;
-        }
+    void IDeserializingEntityHost.Restore(scoped in EntityBlock block)
+        => block.Create(this);
 
+    internal void CreateReserved(Entity reserved, out Entity entity)
+    {
         World.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsClosed, this);
         World.BeginHostOperation();
-        Exception? operationFailure = null;
+        Exception? failure = null;
         try {
-            if (ManagedHost is { } managed) {
-                managed.CreateReserved(reserved);
-            }
-            else if (NativeHost is { } unmanaged) {
-                unmanaged.CreateReserved(reserved);
-            }
-            else {
-                entity = default;
-                return false;
-            }
+            if (ManagedHost is { } managed) managed.CreateReserved(reserved);
+            else if (NativeHost is { } native) native.CreateReserved(reserved);
+            else throw EntityBlock.UnsupportedReference();
+
             entity = reserved;
             PublishCreated(reserved);
-            return true;
         }
         catch (Exception error) {
-            operationFailure = error;
+            failure = error;
             throw;
         }
         finally {
-            World.EndHostOperation(operationFailure);
+            World.EndHostOperation(failure);
         }
     }
 
@@ -431,51 +422,6 @@ public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEn
         }
     }
 
-    void IWorldEntityHost.AttachIndex(IEntityIndex index)
-    {
-        lock (World.HostState) {
-            if (_indexes is { } indexes) {
-                _indexes = [.. indexes, index];
-            }
-            else {
-                _indexes = [index];
-                ImmutableInterlocked.Update(ref OnEntityCreated,
-                    static (handlers, first) => first + handlers, (EntityHandler)IndexCreated);
-                ImmutableInterlocked.Update(ref OnEntityReleased,
-                    static (handlers, first) => first + handlers, (EntityHandler)IndexReleased);
-            }
-            World.InvalidateBatchObservers();
-        }
-    }
-
-    void IWorldEntityHost.DetachIndex(IEntityIndex index)
-    {
-        lock (World.HostState) {
-            if (_indexes is not { } indexes) return;
-            var position = Array.IndexOf(indexes, index);
-            if (position < 0) return;
-            if (indexes.Length == 1) {
-                OnEntityCreated -= IndexCreated;
-                OnEntityReleased -= IndexReleased;
-                _indexes = null;
-            }
-            else {
-                _indexes = [.. indexes.AsSpan(0, position), .. indexes.AsSpan(position + 1)];
-            }
-            World.InvalidateBatchObservers();
-        }
-    }
-
-    private void IndexCreated(Entity entity)
-    {
-        if (_indexes is { } indexes) default(IndexChanges).Publish<IndexChanges.Add>(entity, indexes);
-    }
-
-    private void IndexReleased(Entity entity)
-    {
-        if (_indexes is { } indexes) default(IndexChanges).Publish<IndexChanges.Release>(entity, indexes);
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
     {
@@ -485,13 +431,13 @@ public sealed class WorldEntityHost<TEntity, TInnerHost> : IWorldEntityHost, IEn
                 throw new InvalidOperationException("Entity changed its host during its migration callback.");
             }
         }
-        if (_indexes is { } indexes) changes.Prepare(entity, destination, indexes);
+        if (Owner.Indexes is { } indexes) changes.Prepare(entity, destination, indexes);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
     {
-        changes.Publish<IndexChanges.Add>(entity, _indexes ?? [], source);
+        changes.Publish<IndexChanges.Add>(entity, Owner.Indexes ?? [], source);
         Volatile.Read(ref _onEntityMovedIn)?.Invoke(entity, source);
     }
 

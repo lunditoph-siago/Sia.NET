@@ -8,6 +8,14 @@ namespace Sia;
 internal class EntityOwner(IEntityHost host)
 {
     public readonly IEntityHost Host = host;
+    public volatile IEntityIndex[]? Indexes;
+
+    public void Publish<TOperation>(Entity entity)
+        where TOperation : struct, IndexChanges.IOperation
+    {
+        if (Indexes is { } indexes) default(IndexChanges).Publish<TOperation>(entity, indexes);
+    }
+
     private readonly EntityDescriptor? _descriptor;
     private readonly ImmutableArray<nint> _offsetSlots;
     private readonly ArrayPoolState? _pool;
