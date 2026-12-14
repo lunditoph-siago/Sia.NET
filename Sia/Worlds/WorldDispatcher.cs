@@ -57,6 +57,14 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Send<TEvent>(Entity target, scoped ref Outcome<Exception> result)
+        where TEvent : SingletonEvent<TEvent>, new()
+    {
+        var sink = target.GetStateUnchecked().EventSink as IEventSink<Entity, TEvent>;
+        SendToListeners(target, sink, ref result);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IEventSink<Entity, TEvent>? GetEventSink<TEvent>(Entity target)
         where TEvent : IEvent
     {

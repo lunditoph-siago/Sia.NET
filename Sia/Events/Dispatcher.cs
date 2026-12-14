@@ -299,6 +299,76 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private protected void SendToListeners<UEvent>(
+        TTarget target, IEventSink<TTarget, UEvent>? owner, scoped ref Outcome<Exception> result)
+        where UEvent : SingletonEvent<UEvent>, TEvent, new()
+    {
+        var listeners = FindEventListeners<UEvent>();
+        if (listeners is not { Count: > 0 } && owner is null && HasNoUntypedListeners) return;
+
+        var e = SingletonEvent<UEvent>.Instance;
+        Dispatch(listeners, owner, ref result);
+
+        void Dispatch(ListenerList? typed, IEventSink<TTarget, UEvent>? sink, scoped ref Outcome<Exception> result)
+        {
+            var length = typed?.Count ?? 0;
+            ListenerList? targetListeners = null;
+            if (_targetListeners.Count != 0) _targetListeners.TryGetValue(GetKey(target), out targetListeners);
+            var targetListenerCount = targetListeners?.Count ?? 0;
+
+            _sendDepth++;
+            try {
+                if (_globalListeners.Count != 0) Execute(_globalListeners, _globalListeners.Count, ref result);
+                for (var i = 0; i < length; ++i) {
+                    if (typed![i] is not { } listener) continue;
+                    try {
+                        if (Unsafe.As<Listener<UEvent>>(listener)(target, e)
+                            && RetireCurrentListener(typed, i, length)) {
+                            length--;
+                            i--;
+                        }
+                    }
+                    catch (Exception error) {
+                        result = result.Combine(Outcome<Exception>.Failure(error));
+                    }
+                }
+                if (sink is not null) {
+                    try {
+                        sink.OnEvent(target, e);
+                    }
+                    catch (Exception error) {
+                        result = result.Combine(Outcome<Exception>.Failure(error));
+                    }
+                }
+                if (targetListenerCount != 0) Execute(targetListeners!, targetListenerCount, ref result);
+            }
+            finally {
+                if (--_sendDepth == 0) {
+                    if (_pendingListenerCompactions is { Count: > 0 }) CompleteSend();
+                    else FlushAfterSendActions();
+                }
+            }
+        }
+
+        void Execute(ListenerList listeners, int length, scoped ref Outcome<Exception> result)
+        {
+            for (var i = 0; i < length; ++i) {
+                if (listeners[i] is not { } listener) continue;
+                try {
+                    if (Unsafe.As<IEventListener<TTarget>>(listener).OnEvent(target, e)
+                        && RetireCurrentListener(listeners, i, length)) {
+                        length--;
+                        i--;
+                    }
+                }
+                catch (Exception error) {
+                    result = result.Combine(Outcome<Exception>.Failure(error));
+                }
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ExecuteListeners<UEvent>(
         TTarget target, ListenerList listeners, in UEvent e, int length)
         where UEvent : TEvent

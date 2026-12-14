@@ -264,30 +264,12 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     private void Release(Entity entity, EntityState state)
     {
         var result = Outcome<Exception>.Success;
-        var dispatcher = World.Dispatcher;
-        var sender = new ReleaseEventSender(entity, dispatcher, ref result);
+        var sender = new ReleaseEventSender(entity, World.Dispatcher, ref result);
         World.BeginHostCallback();
         Exception? failure = null;
         try {
             if (!TEntity.IsStandard || HasEntityEvents(state)) {
-                try {
-                    TEntity.HandleTypes(sender);
-                }
-                catch (Exception error) {
-                    sender.Record(error);
-                }
-                try {
-                    dispatcher.Send<WorldEvents.Remove>(entity);
-                }
-                catch (Exception error) {
-                    sender.Record(error);
-                }
-            }
-            try {
-                dispatcher.DetachEntityListeners(entity);
-            }
-            catch (Exception error) {
-                sender.Record(error);
+                sender.Send<TEntity>();
             }
 
             World.Count--;
