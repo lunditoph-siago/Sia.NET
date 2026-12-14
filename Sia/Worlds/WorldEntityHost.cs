@@ -257,7 +257,6 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             state.Release = EntityState.ReleaseStatus.Pending;
             return;
         }
-        state.Release = EntityState.ReleaseStatus.Pending;
         Release(entity, state);
     }
 
@@ -268,12 +267,12 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         World.BeginHostCallback();
         Exception? failure = null;
         try {
-            if (!TEntity.IsStandard || HasEntityEvents(state)) {
-                sender.Send<TEntity>();
-            }
+            state.Release = EntityState.ReleaseStatus.Pending;
+            var hasEvents = !TEntity.IsStandard || HasEntityEvents(state);
+            if (hasEvents) sender.Send<TEntity>();
 
             World.Count--;
-            if (entity.References(state)) state.Release = EntityState.ReleaseStatus.Notifying;
+            if (!hasEvents || entity.References(state)) state.Release = EntityState.ReleaseStatus.Notifying;
             var observers = OnEntityReleased;
             if (observers is { HasSingleTarget: true }) {
                 try {
