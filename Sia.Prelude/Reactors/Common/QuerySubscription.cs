@@ -190,6 +190,8 @@ public class QuerySubscription : IDisposable
         while (first < snapshots.Length && snapshots[first].Count == 0) first++;
         if (first == snapshots.Length) return;
 
+        // A pending release still notifies new subscribers, but must not claim an index key.
+        var cutoff = this is IEntityIndex ? EntityState.ReleaseStatus.Pending : EntityState.ReleaseStatus.Notifying;
         var cursor = new ReplayCursor(snapshots, _activeReplay) { SnapshotIndex = first };
         _activeReplay = cursor;
         if (_pendingEntities is { } pendingEntities) {
@@ -205,7 +207,7 @@ public class QuerySubscription : IDisposable
                     if (_disposed) return;
                     cursor.EntityIndex++;
                     if (_pendingEntities?.Remove(entity) == false
-                        || entity.Host is not { } host || entity.GetStateUnchecked().Releasing) {
+                        || entity.Host is not { } host || entity.GetStateUnchecked().Release >= cutoff) {
                         continue;
                     }
                     if ((uint)hostIndex >= (uint)_memberHosts.Count

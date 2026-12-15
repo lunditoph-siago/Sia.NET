@@ -6,17 +6,19 @@ namespace Sia;
 internal sealed class EntityState
 {
     public enum MoveStatus : byte { None, Pending, MovedOut }
+    public enum ReleaseStatus : byte { None, Pending, Notifying }
 
     public EntityOwner? Owner { get; private set; }
     public IEntityHost? Host => Owner?.Host;
     public IEventSink<Entity>? EventSink;
     public int Slot = -1;
     public MoveStatus Move;
-    public bool Releasing;
+    public ReleaseStatus Release;
     public bool NotifyingMigration;
     public bool HasPendingListenerCleanup;
     public ulong Token;
 
+    public bool Releasing => Release != ReleaseStatus.None;
     public bool IsTransitioning => Releasing || NotifyingMigration;
     public bool IsLeaving => Releasing || Move == MoveStatus.Pending;
 

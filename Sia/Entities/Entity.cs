@@ -16,7 +16,7 @@ public readonly partial struct Entity : IEquatable<Entity>
         _state = state;
         _token = ((ulong)generation << 32) | (uint)id.Value;
         state.Token = _token;
-        state.Releasing = false;
+        state.Release = EntityState.ReleaseStatus.None;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
