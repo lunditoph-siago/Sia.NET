@@ -24,12 +24,9 @@ internal readonly ref struct EntityBatch(IEntityHost host, int count)
         private readonly EntityBatch _rows = rows;
         public bool Applied;
 
-        public void Handle<TEntity>() where TEntity : struct, IHList
-        {
-            if (_rows.GetSource<TEntity>() is not { } source
-                || !source.World.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)) return;
-            Applied = source.InnerHost.TryBulkAddAll(source, target, new BatchRows<TEntity>.AddHead<TComponent>(initial));
-        }
+        public void Handle<TEntity>()
+            where TEntity : struct, IHList
+            => Applied = _rows.TryAdd<TEntity, TComponent>(initial);
     }
 
     private ref struct RemoveBatch<TComponent>(EntityBatch rows) : IGenericStructTypeHandler<IHList>
@@ -37,21 +34,19 @@ internal readonly ref struct EntityBatch(IEntityHost host, int count)
         private readonly EntityBatch _rows = rows;
         public bool Applied;
 
-        public void Handle<TEntity>() where TEntity : struct, IHList
-        {
-            if (_rows.GetSource<TEntity>() is not { } source) return;
-            var remove = new RemoveHead<TComponent, TEntity>(source);
-            TEntity.HandleTailType(TypeProxy<TComponent>._, ref remove);
-            Applied = remove.Applied;
-        }
+        public void Handle<TEntity>()
+            where TEntity : struct, IHList
+            => Applied = _rows.TryRemove<TEntity, TComponent>();
     }
 
     private struct RemoveHead<TComponent, TEntity>(WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> source)
-        : IGenericStructTypeHandler<IHList> where TEntity : struct, IHList
+        : IGenericStructTypeHandler<IHList>
+        where TEntity : struct, IHList
     {
         public bool Applied;
 
-        public void Handle<TTail>() where TTail : struct, IHList
+        public void Handle<TTail>()
+            where TTail : struct, IHList
         {
             if (source.World.TryGetHost<TTail, ArrayEntityHost<TTail>>(out var target)) {
                 Applied = source.InnerHost.TryBulkRemoveHeadAll<TComponent, TTail>(source, target);
@@ -66,11 +61,26 @@ internal readonly ref struct EntityBatch(IEntityHost host, int count)
         return batch.Applied;
     }
 
+    public bool TryAdd<TEntity, TComponent>(in TComponent initial)
+        where TEntity : struct, IHList
+        => GetSource<TEntity>() is { } source
+            && source.World.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)
+            && source.InnerHost.TryBulkAddAll(source, target, new BatchRows<TEntity>.AddHead<TComponent>(initial));
+
     public bool TryRemove<TComponent>()
     {
         var batch = new RemoveBatch<TComponent>(this);
         host.Descriptor.HandleType(ref batch);
         return batch.Applied;
+    }
+
+    public bool TryRemove<TEntity, TComponent>()
+        where TEntity : struct, IHList
+    {
+        if (GetSource<TEntity>() is not { } source) { return false; }
+        var remove = new RemoveHead<TComponent, TEntity>(source);
+        TEntity.HandleTailType(TypeProxy<TComponent>._, ref remove);
+        return remove.Applied;
     }
 
     public static void CopyTo(IEntityHost host, scoped Span<Entity> destination)
