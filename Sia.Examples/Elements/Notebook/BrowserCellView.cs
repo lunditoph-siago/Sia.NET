@@ -39,7 +39,7 @@ public sealed class BrowserCellView : IDisposable
         output.Append(_diagnostics).Append(_output);
         Output = new(outputWindow, output);
 
-        _render = DomElement.Create("div")
+        _render = DomElement.Create("pre")
             .Class("render-window")
             .Attr("data-render-surface", cell.Id)
             .Attr("aria-live", "polite")
