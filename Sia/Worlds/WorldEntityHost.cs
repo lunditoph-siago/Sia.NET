@@ -40,7 +40,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public Type EntityType => InnerHost.EntityType;
     public EntityDescriptor Descriptor => InnerHost.Descriptor;
     public int Capacity => InnerHost.Capacity;
-    public int Count => InnerHost.Count;
+    public int Count => ManagedHost is { } managed ? managed.Storage.Count : InnerHost.Count;
     public int Version => InnerHost.Version;
     public bool IsClosed => IsDisposed || InnerHost.IsClosed || World.IsClosingHost(this);
 
@@ -586,7 +586,11 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public bool Contains(Entity entity) => InnerHost.Contains(entity);
     public Entity GetEntity(int slot) => InnerHost.GetEntity(slot);
     public ref TEntity GetRef(int slot) => ref InnerHost.GetRef(slot);
-    public ref byte GetByteRef(int slot) => ref InnerHost.GetByteRef(slot);
+
+    public ref byte GetByteRef(int slot)
+        => ref ManagedHost is { } managed
+            ? ref Unsafe.As<TEntity, byte>(ref managed.Storage.GetRef(slot))
+            : ref InnerHost.GetByteRef(slot);
 
     public void GetHList<THandler>(int slot, in THandler handler)
         where THandler : IRefGenericHandler<IHList>
