@@ -10,7 +10,7 @@ public class QueryIterationBenchmarks
     private IReactiveEntityQuery _query = null!;
     private Entity _first;
 
-    [Params(32, 64, 1_024, 65_536)]
+    [Params(32, 44, 48, 64, 1_024, 65_536)]
     public int EntityCount { get; set; }
 
     [Params(1, 4)]
