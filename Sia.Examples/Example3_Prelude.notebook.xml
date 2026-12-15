@@ -34,10 +34,11 @@
     Console.WriteLine("editor follows disabled parent: "
         + !editor.Get<Node<ProcessTree>>().IsEnabled);
 
-    Notebook.Render(
-        $"{init.Get<ProcessName>().Value}\n" +
-        $"  └─ {shell.Get<ProcessName>().Value}\n" +
-        $"       └─ {editor.Get<ProcessName>().Value}");
+    Notebook.Render($"""
+        {init.Get<ProcessName>().Value}
+        └── {shell.Get<ProcessName>().Value}
+            └── {editor.Get<ProcessName>().Value}
+        """);
 
     public readonly record struct ProcessName(string Value);
     public readonly record struct UserId(int Value)
@@ -303,6 +304,7 @@
 
     for (var frame = 0; frame < 3; frame++) {
         Console.WriteLine($"kernel frame {frame}");
+        Notebook.Render($"frame {frame}");
         kernelStage.Tick();          // mutate the real world
         snapshotSystem.RunExtract(); // pull a fresh read-only copy
         monitor.Tick(monitorStage);  // the "other thread" renders what it can see
@@ -344,7 +346,7 @@
             foreach (ref readonly var sample in data) {
                 Console.WriteLine($"    pid {sample.EntityId,-6} load {sample.Value:P0}");
                 var filled = (int)(sample.Value * 10);
-                bars.Add($"pid {sample.EntityId,-6} {new string('#', filled)}{new string('.', 10 - filled)} {sample.Value:P0}");
+                bars.Add($"  pid {sample.EntityId,-6} {new string('#', filled)}{new string('.', 10 - filled)} {sample.Value,4:P0}");
             }
             Notebook.Render(string.Join('\n', bars));
         }
@@ -418,7 +420,7 @@
     var restoredLines = new List<string>();
     foreach (var entity in restored) {
         Console.WriteLine(entity + ": " + entity.Boxed);
-        restoredLines.Add(entity.Boxed.ToString() ?? "");
+        restoredLines.Add($"  {entity.Get<ServiceName>().Value} × {entity.Get<Replicas>().Count}");
     }
     Notebook.Render("restored world:\n" + string.Join('\n', restoredLines));
 
