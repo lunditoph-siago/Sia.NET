@@ -440,9 +440,12 @@
                     display: grid;
                     place-items: center;
                     min-height: 12rem;
+                    overflow: auto;
                     background: var(--surface-subtle);
                     color: var(--color-subtle);
                     font-family: var(--font-mono);
+                    white-space: pre-wrap;
+                    overflow-wrap: anywhere;
                 }
 
                 &.script-window {
