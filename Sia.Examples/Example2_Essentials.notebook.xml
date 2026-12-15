@@ -60,12 +60,11 @@
     {
         public override void Execute(WorldContext context, IEntityQuery query)
         {
-            foreach (var entity in query) {
-                ref readonly var velocity = ref entity.Get<Velocity>();
-                var position = new Position.View(entity, context.World);
+            query.ForSlice(context.World, static (Entity entity, in World world, ref Velocity velocity) => {
+                var position = new Position.View(entity, world);
                 position.X += velocity.X;
                 position.Y += velocity.Y;
-            }
+            });
             Console.WriteLine($"moved {query.Count} entity");
         }
     }

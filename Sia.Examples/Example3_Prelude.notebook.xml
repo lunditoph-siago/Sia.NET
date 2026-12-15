@@ -239,14 +239,16 @@
     <Paragraph> Add, Set, and Remove form an ordered lifecycle. Every recorded event keeps its own previous value. </Paragraph>
   </Section>
   <Section Id="96e8523501234ab89cec0aefd1a215ff" Title="5. Parallel processing">
-    <Paragraph> Workers read the World in parallel and collect commands. The owning thread applies structural changes after all jobs complete. </Paragraph>
+    <Paragraph> Create a batch of jobs in one host. Workers read the jobs in parallel and collect the completed entities. The owning thread destroys them after all workers finish. </Paragraph>
     <CodeCell Id="advanced-parallel" Editable="true">
       <Script Id="advanced-parallel" Name="Parallel"><![CDATA[
     using System.Collections.Concurrent;
 
-    for (var index = 0; index < 256; index++) {
-        world.Create(HList.From(new ParallelJob(index)));
+    var jobs = new HList<ParallelJob, EmptyHList>[256];
+    for (var index = 0; index < jobs.Length; index++) {
+        jobs[index] = HList.From(new ParallelJob(index));
     }
+    world.GetArrayHost<HList<ParallelJob, EmptyHList>>().CreateMany(jobs);
 
     using var stage = SystemChain.Empty
         .Add<ParallelCullSystem>()
@@ -262,18 +264,18 @@
 
         public override void Execute(WorldContext context, IEntityQuery query)
         {
-            query.ForEachOnParallel(this, static (system, entity) => {
-                if (entity.Get<ParallelJob>().Index % 8 == 0) {
-                    system._completed.Push(entity);
-                }
-            });
+            query.ForSliceOnParallel(_completed,
+                static (Entity entity, in ConcurrentStack<Entity> completed, ref ParallelJob job) => {
+                    if (job.Index % 8 == 0) {
+                        completed.Push(entity);
+                    }
+                });
 
             var count = 0;
-            foreach (var entity in _completed) {
+            while (_completed.TryPop(out var entity)) {
                 entity.Destroy();
                 count++;
             }
-            _completed.Clear();
             Console.WriteLine($"destroyed {count} completed jobs after the parallel phase.");
         }
     }
@@ -313,10 +315,9 @@
     {
         public override void Execute(WorldContext context, IEntityQuery query)
         {
-            foreach (var entity in query) {
-                ref var load = ref entity.Get<Load>();
+            query.ForSlice(static (ref Load load) => {
                 load.Value = Math.Clamp(load.Value + (Random.Shared.NextSingle() - 0.4f), 0, 1);
-            }
+            });
         }
     }
 
