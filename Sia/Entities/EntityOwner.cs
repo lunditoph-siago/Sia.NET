@@ -134,7 +134,7 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
     private void PublishIndexChanges<TOperation>(Entity entity)
         where TOperation : struct, IndexChanges.IOperation
     {
-        if (_indexes is { } indexes) default(IndexChanges).Publish<TOperation>(entity, indexes);
+        if (_indexes is { } indexes) IndexChanges.Publish<TOperation>(entity, indexes);
     }
 
     public static WorldEntityOwner Bind<TEntity, THost>(WorldEntityHost<TEntity, THost> host)

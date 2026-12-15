@@ -435,7 +435,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
     {
-        changes.Publish<IndexChanges.Add>(entity, Owner.Indexes, source);
+        changes.PublishMove(entity, Owner.Indexes, source);
         Volatile.Read(ref _onEntityMovedIn)?.Invoke(entity, source);
     }
 

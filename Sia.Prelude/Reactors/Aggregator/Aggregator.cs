@@ -185,14 +185,25 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     {
         var members = _groupPool.TryPop(out var pooled) ? pooled : new EntitySet();
         members.Add(entity);
+        var initial = new Aggregation<TId> { Id = id, First = entity, _group = members };
         var versionBefore = World.Version;
-        var group = CreateAggregationEntity(new() { Id = id, First = entity, _group = members });
+        var group = CreateAggregationEntity(initial);
         if (!group.IsValid || !members.Contains(entity)) return default;
 
-        if (!_groups.TryGetValue(id, out var active)) {
+        _groups.TryGetValue(id, out var active);
+        return active == group && World.Version == versionBefore
+            ? group : ReconcileGroup(group, active, initial);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Entity ReconcileGroup(Entity group, Entity active, in Aggregation<TId> initial)
+    {
+        var entity = initial.First;
+        var id = initial.Id;
+        if (active == default) {
             // A host listener can create a group before the query has attached to the new host.
             ref var aggr = ref group.GetOrNullRef<Aggregation<TId>>();
-            if (_groupSubscription is null || Unsafe.IsNullRef(ref aggr) || aggr._group != members) return default;
+            if (_groupSubscription is null || Unsafe.IsNullRef(ref aggr) || aggr._group != initial._group) return default;
             _groups.Add(id, group);
             aggr.Aggregator = this;
         }
@@ -201,7 +212,6 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             if (Matches(entity, id)) AddMember(entity, id).Publish(entity);
             return default;
         }
-        else if (World.Version == versionBefore) return group;
 
         if (Matches(entity, id)) return group;
         if (CommitRemoval(entity, group)) RemoveEmptyAggregation(group);
