@@ -13,6 +13,38 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public WorldDispatcher Dispatcher { get; }
     public IWorldCommandQueue Commands { get; } = new WorldCommandQueue();
 
+    private int _tickThread;
+
+    public readonly ref struct TickScope
+    {
+        public World? Owner { get; }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public TickScope(World world)
+        {
+            ArgumentNullException.ThrowIfNull(world);
+            world.EnsureOwnerThread();
+            ObjectDisposedException.ThrowIf(world.IsDisposed, world);
+
+            var thread = Environment.CurrentManagedThreadId;
+            var active = Interlocked.CompareExchange(ref world._tickThread, thread, 0);
+            if (active != 0 && active != thread) {
+                throw new InvalidOperationException("The world is ticking on another thread.");
+            }
+            Owner = active == 0 ? world : null;
+        }
+
+        public void Commit()
+        {
+            if (Owner is { } world) world.Commands.Apply(world);
+        }
+
+        public void Dispose()
+        {
+            if (Owner is { } world) Volatile.Write(ref world._tickThread, 0);
+        }
+    }
+
     internal EntityStatePool EntityStates { get; } = new();
 
     private readonly object _actorLifecycleLock = new();
