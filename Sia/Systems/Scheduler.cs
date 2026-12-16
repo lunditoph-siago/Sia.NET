@@ -170,8 +170,15 @@ public sealed class Scheduler : IAddon, IDisposable
     private Scheduler SetSchedule(Schedule schedule)
     {
         var slot = GetOrCreateSlot(schedule.Label);
-        if (!ReferenceEquals(slot.Schedule, schedule)) {
-            slot.Schedule = schedule;
+        var previous = slot.Schedule;
+        if (ReferenceEquals(previous, schedule)) { return this; }
+
+        slot.Schedule = schedule;
+        if (previous != null && ReferenceEquals(previous.Chain, schedule.Chain)
+            && previous.Manual == schedule.Manual) {
+            _planValid = false;
+        }
+        else {
             InvalidateStages().ThrowIfFailed();
         }
         return this;
