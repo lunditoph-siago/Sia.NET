@@ -30,7 +30,7 @@ internal interface IDeserializingEntityHost
     }
 }
 
-public sealed class WorldEntityHost<TEntity, TInnerHost>
+public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     : IEntityHost<TEntity>, IWorldEntityHost, IEntityRowSource, IIndexedEntityHost, IDeserializingEntityHost
     where TEntity : struct, IHList
     where TInnerHost : notnull, IEntityHost<TEntity>, new()
@@ -48,22 +48,30 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public event EntityHandler? OnEntityReleased;
 
     public event EntityMigrationHandler? OnEntityMovedOut {
-        add => World.UpdateBatchObservers(ref _onEntityMovedOut, value, add: true);
-        remove => World.UpdateBatchObservers(ref _onEntityMovedOut, value, add: false);
+        add => World.UpdateBatchObservers(ref Owner.MovedOut, value, add: true);
+        remove => World.UpdateBatchObservers(ref Owner.MovedOut, value, add: false);
     }
 
     public event EntityMigrationHandler? OnEntityMovedIn {
-        add => World.UpdateBatchObservers(ref _onEntityMovedIn, value, add: true);
-        remove => World.UpdateBatchObservers(ref _onEntityMovedIn, value, add: false);
+        add => World.UpdateBatchObservers(ref Owner.MovedIn, value, add: true);
+        remove => World.UpdateBatchObservers(ref Owner.MovedIn, value, add: false);
     }
 
     public event Action<IEntityHost>? OnDisposed;
 
-    private EntityMigrationHandler? _onEntityMovedOut;
-    private EntityMigrationHandler? _onEntityMovedIn;
     private PendingReleases? _pendingReleases;
 
     internal bool IsDisposed { get; private set; }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ValidateDestination(World source, bool storageClosed)
+    {
+        if (!ReferenceEquals(World, source)) {
+            throw new InvalidOperationException("Migration destination belongs to another world.");
+        }
+        ObjectDisposedException.ThrowIf(IsDisposed || storageClosed || World.IsClosingHost(this), this);
+    }
+
     internal WorldEntityOwner Owner { get; }
     internal ArrayEntityHost<TEntity>? ManagedHost { get; }
     internal UnmanagedArrayEntityHost<TEntity>? NativeHost { get; }
@@ -71,9 +79,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     private bool HasCreationObservers
         => OnEntityCreated is not null || World.Dispatcher.MayHaveReferenceListeners || World.Actor is not null;
 
-    internal bool HasMoveOutObservers => Owner.HasIndexes || Volatile.Read(ref _onEntityMovedOut) is not null;
-    internal bool HasMoveInObservers => Owner.HasIndexes || Volatile.Read(ref _onEntityMovedIn) is not null;
-    internal bool HasMigrationObservers => HasMoveOutObservers || Volatile.Read(ref _onEntityMovedIn) is not null;
+    internal bool HasMigrationObservers => Owner.HasMoveOutObservers || Volatile.Read(ref Owner.MovedIn) is not null;
 
     bool IWorldEntityHost.HasMigrationObservers => HasMigrationObservers;
     IEntityRows? IEntityRowSource.FixedRows => (IEntityRows?)ManagedHost ?? NativeHost;
@@ -344,12 +350,12 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         state.ValidateDestination(entity, destination, World);
         IndexChanges changes = default;
         try {
-            if (destination is IReactiveEntityHost reactive && HasMoveOutObservers) {
+            if (destination is IReactiveEntityHost reactive && Owner.HasMoveOutObservers) {
                 state.NotifyingMigration = true;
                 World.BeginHostCallback();
                 Exception? failure = null;
                 try {
-                    PrepareMove(entity, state, reactive, ref changes);
+                    Owner.PrepareMove(entity, state, reactive, ref changes);
                 }
                 catch (Exception error) {
                     failure = error;
@@ -391,11 +397,11 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
             state.Publish(Owner, state.Slot);
             if (source is IReactiveEntityHost reactive) {
                 using var changes = World.TakeIndexes(entity);
-                if (!changes.IsEmpty || HasMoveInObservers) {
+                if (!changes.IsEmpty || Owner.HasMoveInObservers) {
                     state.NotifyingMigration = true;
                     World.BeginHostCallback();
                     try {
-                        PublishMove(entity, reactive, changes);
+                        Owner.PublishMove(entity, reactive, changes);
                     }
                     finally {
                         if (entity.References(state)) state.NotifyingMigration = false;
@@ -420,25 +426,6 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
         => Owner.DetachIndex(World, index, ref OnEntityCreated, ref OnEntityReleased);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
-    {
-        if (Volatile.Read(ref _onEntityMovedOut) is { } observer) {
-            using var move = state.BeginMove(entity);
-            observer(entity, destination);
-            if (!entity.References(state) || !ReferenceEquals(state.Host, this)) {
-                throw new InvalidOperationException("Entity changed its host during its migration callback.");
-            }
-        }
-        if (Owner.Indexes is { IsEmpty: false } indexes) changes.Prepare(entity, destination, indexes);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
-    {
-        changes.PublishMove(entity, Owner.Indexes, source);
-        Volatile.Read(ref _onEntityMovedIn)?.Invoke(entity, source);
-    }
-
     private bool CanBatch(ReadOnlySpan<Entity> entities)
     {
         if (entities.IsEmpty) return false;
@@ -493,13 +480,13 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public bool TryAddAll<TComponent>(ReadOnlySpan<Entity> entities, in TComponent initial)
     {
         if (ManagedHost is not null) return new EntityBatch(this, entities).TryAdd<TEntity, TComponent>(initial);
-        if (entities.Length == 1 && InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> small
-            && InnerHost.GetType() == typeof(TInnerHost) && small.UsesDefaultBatchAdd<TInnerHost>()) return false;
+        if (entities.Length == 1 && InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>>
+            && InnerHost.GetType() == typeof(TInnerHost) && UsesDefaultBatchAdd) return false;
         if (!World.Dispatcher.HasNoTypedListeners<WorldEvents.Add<TComponent>>()
             || !World.Dispatcher.HasNoTypedListeners<WorldEvents.Set<TComponent>>()
             || !CanBatch(entities)) return false;
         if (InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> buffer
-            && buffer.TryAutoBatchAdd(this, entities, initial)) return true;
+            && UsesDefaultBatchAdd && TryBatchAdd(buffer, entities, initial)) return true;
         return InnerHost.TryAddAll(entities, initial);
     }
 
@@ -575,11 +562,11 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     public bool TryRemoveAll<TComponent>(ReadOnlySpan<Entity> entities)
     {
         if (ManagedHost is not null) return new EntityBatch(this, entities).TryRemove<TEntity, TComponent>();
-        if (entities.Length == 1 && InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> small
-            && InnerHost.GetType() == typeof(TInnerHost) && small.UsesDefaultBatchRemove<TInnerHost>()) return false;
+        if (entities.Length == 1 && InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>>
+            && InnerHost.GetType() == typeof(TInnerHost) && UsesDefaultBatchRemove) return false;
         if (!World.Dispatcher.HasNoTypedListeners<WorldEvents.Remove<TComponent>>() || !CanBatch(entities)) return false;
         if (InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> buffer
-            && buffer.TryAutoBatchRemove<TComponent, TInnerHost>(this, entities)) return true;
+            && UsesDefaultBatchRemove && TryBatchRemove(buffer, entities, TypeProxy<TComponent>._)) return true;
         return InnerHost.TryRemoveAll<TComponent>(entities);
     }
 
@@ -624,14 +611,11 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
     private static void ThrowOwnedHostChanged()
         => throw new InvalidOperationException("Owned output changed its host.");
 
-    public IEntityHost<UEntity> GetSiblingHost<UEntity>() where UEntity : struct, IHList
+    public IEntityHost<UEntity> GetSiblingHost<UEntity>()
+        where UEntity : struct, IHList
     {
-        if (ManagedHost is not null) {
-            return World.AcquireHost<UEntity, ArrayEntityHost<UEntity>>();
-        }
-        if (NativeHost is not null) {
-            return World.AcquireHost<UEntity, UnmanagedArrayEntityHost<UEntity>>();
-        }
+        if (ManagedHost is not null) return World.GetArrayHost<UEntity>();
+        if (NativeHost is not null) return World.GetUnmanagedArrayHost<UEntity>();
         return InnerHost.GetSiblingHost<UEntity>();
     }
 
