@@ -25,7 +25,7 @@ public static class WorldEntityHostBatchExtensions
                 && arraySource.ManagedHost is { } managed && managed.Count == count
                 && world.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)) {
                 var rows = new BatchRows<TEntity>.AddHeads<TComponent>(copiedValues.AsSpan(0, count));
-                if (managed.TryBulkAddAll(arraySource, target, rows)) return;
+                if (arraySource.TryBulkAddAll(target, rows)) return;
             }
             var entities = ArrayPool<Entity>.Shared.Rent(count);
             try {
@@ -50,9 +50,9 @@ public static class WorldEntityHostBatchExtensions
         var count = source.Count;
         if (count == 0) return;
         if (source is WorldEntityHost<HList<THead, TTail>, ArrayEntityHost<HList<THead, TTail>>> arraySource
-            && arraySource.ManagedHost is { } managed
+            && arraySource.ManagedHost is not null
             && world.TryGetHost<TTail, ArrayEntityHost<TTail>>(out var target)) {
-            if (managed.TryBulkRemoveHeadAll<THead, TTail>(arraySource, target)) return;
+            if (arraySource.TryBulkRemoveHeadAll<THead, TTail>(target)) return;
         }
         var entities = ArrayPool<Entity>.Shared.Rent(count);
         try {
