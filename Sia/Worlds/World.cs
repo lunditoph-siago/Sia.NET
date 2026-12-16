@@ -11,7 +11,37 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public int Version { get; internal set; }
 
     public WorldDispatcher Dispatcher { get; }
-    public IWorldCommandQueue Commands { get; } = new WorldCommandQueue();
+    private readonly WorldCommandQueue _commands = new();
+    public IWorldCommandQueue Commands => _commands;
+
+    private int _tickThread;
+
+    // A public tick can invoke another stage, including while draining this world's queue.
+    internal readonly ref struct TickScope
+    {
+        private readonly World? _owner;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal TickScope(World world)
+        {
+            var thread = Environment.CurrentManagedThreadId;
+            var active = Interlocked.CompareExchange(ref world._tickThread, thread, 0);
+            if (active != 0 && active != thread) {
+                throw new InvalidOperationException("The world is ticking on another thread.");
+            }
+            _owner = active == 0 ? world : null;
+        }
+
+        public void Commit()
+        {
+            if (_owner is { } world) { world._commands.Apply(world); }
+        }
+
+        public void Dispose()
+        {
+            if (_owner is { } world) { Volatile.Write(ref world._tickThread, 0); }
+        }
+    }
 
     internal EntityStatePool EntityStates { get; } = new();
 
