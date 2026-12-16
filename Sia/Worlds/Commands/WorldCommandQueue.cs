@@ -51,10 +51,10 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
     public void Enqueue(in CommandRequest request)
         => _requests.Enqueue(request);
 
-    public int Apply(World world) => _requests.IsEmpty ? 0 : ApplyPending(world);
-
-    private int ApplyPending(World world)
+    public int Apply(World world)
     {
+        if (_requests.IsEmpty) return 0;
+
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
 
