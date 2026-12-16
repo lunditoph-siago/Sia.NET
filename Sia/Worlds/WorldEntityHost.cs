@@ -492,7 +492,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
 
     public bool TryAddAll<TComponent>(ReadOnlySpan<Entity> entities, in TComponent initial)
     {
-        if (ManagedHost is not null) return new EntityBatch(this, entities).TryAdd(initial);
+        if (ManagedHost is not null) return new EntityBatch(this, entities).TryAdd<TEntity, TComponent>(initial);
         if (entities.Length == 1 && InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> small
             && InnerHost.GetType() == typeof(TInnerHost) && small.UsesDefaultBatchAdd<TInnerHost>()) return false;
         if (!World.Dispatcher.HasNoTypedListeners<WorldEvents.Add<TComponent>>()
@@ -574,7 +574,7 @@ public sealed class WorldEntityHost<TEntity, TInnerHost>
 
     public bool TryRemoveAll<TComponent>(ReadOnlySpan<Entity> entities)
     {
-        if (ManagedHost is not null) return new EntityBatch(this, entities).TryRemove<TComponent>();
+        if (ManagedHost is not null) return new EntityBatch(this, entities).TryRemove<TEntity, TComponent>();
         if (entities.Length == 1 && InnerHost is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> small
             && InnerHost.GetType() == typeof(TInnerHost) && small.UsesDefaultBatchRemove<TInnerHost>()) return false;
         if (!World.Dispatcher.HasNoTypedListeners<WorldEvents.Remove<TComponent>>() || !CanBatch(entities)) return false;
