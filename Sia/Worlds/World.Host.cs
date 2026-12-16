@@ -7,15 +7,14 @@ namespace Sia;
 
 using HostSlot = (IReactiveEntityHost? Host, int Position);
 
-public partial class World
+public partial class World : BufferGrowth.IOwner
 {
     internal readonly record struct HostRegistration(int Index, IReactiveEntityHost Host);
 
-    internal sealed class HostActivity
+    internal sealed class HostActivity : BufferGrowth
     {
         private WeakReference<World>? _world;
         internal int CallbackDepth;
-        internal bool IsGrowingStorage { get; private set; }
 
         internal void AttachWorld(World world)
         {
@@ -24,16 +23,16 @@ public partial class World
             }
         }
 
-        internal World GetWorld() => _world?.TryGetTarget(out var owner) == true ? owner
+        public override IOwner GetOwner() => _world?.TryGetTarget(out var owner) == true ? owner
             : throw new InvalidOperationException("Cannot grow an entity buffer while its world is being finalized.");
 
-        internal void BeginStorageGrowth()
+        public override void BeginStorageGrowth()
         {
             IsGrowingStorage = true;
             CallbackDepth++;
         }
 
-        internal void EndStorageGrowth()
+        public override void EndStorageGrowth()
         {
             CallbackDepth--;
             IsGrowingStorage = false;
@@ -47,6 +46,15 @@ public partial class World
     IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts;
 
     internal readonly HostActivity HostState = new();
+    internal BufferGrowth StorageGrowth {
+        get {
+            HostState.AttachWorld(this);
+            return HostState;
+        }
+    }
+
+    void BufferGrowth.IOwner.CompleteGrowth(Exception? failure) => FlushHostReleases(failure);
+
     internal bool IsGrowingEntityStorage => HostState.IsGrowingStorage;
     internal int HostCallbackDepth => HostState.CallbackDepth;
 
