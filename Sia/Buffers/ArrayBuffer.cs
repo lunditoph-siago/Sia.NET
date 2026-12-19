@@ -7,13 +7,14 @@ namespace Sia;
 internal abstract class BufferGrowth
 {
     public bool IsGrowingStorage { get; protected set; }
-    public abstract IOwner GetOwner();
-    public abstract void BeginStorageGrowth();
-    public abstract void EndStorageGrowth();
 
-    public interface IOwner
+    public abstract Lease Enter();
+    protected abstract void Exit(object owner, Exception? failure);
+
+    public readonly struct Lease(BufferGrowth growth, object owner)
     {
-        void CompleteGrowth(Exception? failure);
+        public void Complete(Exception? failure)
+            => growth?.Exit(owner, failure);
     }
 }
 
@@ -47,10 +48,8 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
             void GrowToCount(int count)
             {
-                var activity = _growth;
-                var owner = activity?.GetOwner();
+                var lease = _growth?.Enter() ?? default;
                 IsReservingRows = true;
-                activity?.BeginStorageGrowth();
                 Exception? failure = null;
                 try {
                     Resize(count);
@@ -61,10 +60,8 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
                     throw;
                 }
                 finally {
-                    activity?.EndStorageGrowth();
                     IsReservingRows = false;
-                    GC.KeepAlive(owner);
-                    owner?.CompleteGrowth(failure);
+                    lease.Complete(failure);
                 }
             }
         }

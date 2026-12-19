@@ -7,7 +7,7 @@ namespace Sia;
 
 using HostSlot = (IReactiveEntityHost? Host, int Position);
 
-public partial class World : BufferGrowth.IOwner
+public partial class World
 {
     internal readonly record struct HostRegistration(int Index, IReactiveEntityHost Host);
 
@@ -23,16 +23,28 @@ public partial class World : BufferGrowth.IOwner
             }
         }
 
-        public override IOwner GetOwner() => _world?.TryGetTarget(out var owner) == true ? owner
-            : throw new InvalidOperationException("Cannot grow an entity buffer while its world is being finalized.");
+        public override Lease Enter()
+        {
+            var world = _world?.TryGetTarget(out var owner) == true ? owner
+                : throw new InvalidOperationException("Cannot grow an entity buffer while its world is being finalized.");
+            BeginStorageGrowth();
+            return new(this, world);
+        }
 
-        public override void BeginStorageGrowth()
+        protected override void Exit(object owner, Exception? failure)
+        {
+            EndStorageGrowth();
+            GC.KeepAlive(owner);
+            ((World)owner).FlushHostReleases(failure);
+        }
+
+        internal void BeginStorageGrowth()
         {
             IsGrowingStorage = true;
             CallbackDepth++;
         }
 
-        public override void EndStorageGrowth()
+        internal void EndStorageGrowth()
         {
             CallbackDepth--;
             IsGrowingStorage = false;
@@ -52,8 +64,6 @@ public partial class World : BufferGrowth.IOwner
             return HostState;
         }
     }
-
-    void BufferGrowth.IOwner.CompleteGrowth(Exception? failure) => FlushHostReleases(failure);
 
     internal bool IsGrowingEntityStorage => HostState.IsGrowingStorage;
     internal int HostCallbackDepth => HostState.CallbackDepth;
