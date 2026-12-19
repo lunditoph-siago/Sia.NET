@@ -101,7 +101,6 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         }
     }
 
-    // Only the compatibility path for derived array hosts inspects overridden methods.
     private static class DerivedBatch
     {
         private static bool Uses(
@@ -114,7 +113,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                     if (map.InterfaceMethods[i].Name == name) return map.TargetMethods[i]?.DeclaringType == declaringType;
                 }
             }
-            catch (Exception error) when (error is ArgumentException or InvalidCastException or NotSupportedException or TypeLoadException) {}
+            catch (Exception error) when (error is ArgumentException or InvalidCastException or NotSupportedException or TypeLoadException) {
+                return false;
+            }
             return false;
         }
 

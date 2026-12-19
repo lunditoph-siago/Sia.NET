@@ -7,7 +7,6 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     where TEntity : struct, IHList
     where TBuffer : notnull, IBuffer<TEntity>
 {
-    // Keep the protected entry points for derived hosts. The world decides whether the move is observable.
     protected bool TryBatchAdd<TComponent, THost>(
         WorldEntityHost<TEntity, THost> source, ReadOnlySpan<Entity> entities, in TComponent initial)
         where THost : notnull, IEntityHost<TEntity>, new()

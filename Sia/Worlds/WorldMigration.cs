@@ -12,17 +12,21 @@ internal static class WorldMigration<TEntity, TBuffer>
     {
         if (RuntimeFeature.IsDynamicCodeSupported && typeof(T) != typeof(TEntity)) {
             if (typeof(TBuffer) == typeof(ArrayBuffer<TEntity>)
-                && state.Host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> { ManagedHost: not null } managed
+                && state.Host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> { ManagedHost: { } managedSource } managed
+                && ReferenceEquals(rows, managedSource) && ReferenceEquals(rows.World, managed.World)
                 && managed.World.TryGetHost<T, ArrayEntityHost<T>>(out var managedTarget)
-                && managedTarget.ManagedHost is { } array) {
+                && managedTarget.ManagedHost is { } array
+                && ReferenceEquals(array.World, managed.World)) {
                 managedTarget.ValidateDestination(managed.World, array.IsClosed);
                 Transfer(rows, managed.World, managed.Owner, managedTarget.Owner, array, entity, state, data);
                 return;
             }
             if (typeof(TBuffer) == typeof(UnmanagedArrayBuffer<TEntity>)
-                && state.Host is WorldEntityHost<TEntity, UnmanagedArrayEntityHost<TEntity>> { NativeHost: not null } native
+                && state.Host is WorldEntityHost<TEntity, UnmanagedArrayEntityHost<TEntity>> { NativeHost: { } nativeSource } native
+                && ReferenceEquals(rows, nativeSource) && ReferenceEquals(rows.World, native.World)
                 && native.World.TryGetHost<T, UnmanagedArrayEntityHost<T>>(out var nativeTarget)
-                && nativeTarget.NativeHost is { } buffer) {
+                && nativeTarget.NativeHost is { } buffer
+                && ReferenceEquals(buffer.World, native.World)) {
                 nativeTarget.ValidateDestination(native.World, buffer.IsClosed);
                 Transfer(rows, native.World, native.Owner, nativeTarget.Owner, buffer, entity, state, data);
                 return;
@@ -61,6 +65,9 @@ internal static class WorldMigration<TEntity, TBuffer>
             if (source.HasMoveOutObservers) {
                 source.PrepareMove(entity, state, (IWorldEntityHost)target.Host, ref changes);
                 ObjectDisposedException.ThrowIf(target.Host.IsClosed, target.Host);
+                if (!ReferenceEquals(destination.World, world)) {
+                    throw new InvalidOperationException("Migration destination belongs to another world.");
+                }
                 rows.ValidateRow(in entity);
             }
             destination.EnsureRowCapacity(checked(destination.Storage.Count + 1));
