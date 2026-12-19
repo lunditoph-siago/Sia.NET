@@ -14,10 +14,16 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public IWorldCommandQueue Commands { get; } = new WorldCommandQueue();
 
     private int _tickThread;
+    private uint _tickGeneration;
 
-    public readonly ref struct TickScope
+    public ref struct TickScope
     {
-        public World? Owner { get; }
+        private World? _owner;
+        private readonly uint _generation;
+
+        public readonly World? Owner
+            => _owner is { } world && Volatile.Read(ref world._tickGeneration) == _generation
+                ? world : null;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public TickScope(World world)
@@ -31,17 +37,26 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             if (active != 0 && active != thread) {
                 throw new InvalidOperationException("The world is ticking on another thread.");
             }
-            Owner = active == 0 ? world : null;
+            if (active == 0) {
+                _owner = world;
+                _generation = unchecked(Volatile.Read(ref world._tickGeneration) + 1);
+                Volatile.Write(ref world._tickGeneration, _generation);
+            }
         }
 
-        public void Commit()
+        public readonly void Commit()
         {
             if (Owner is { } world) world.Commands.Apply(world);
         }
 
         public void Dispose()
         {
-            if (Owner is { } world) Volatile.Write(ref world._tickThread, 0);
+            if (_owner is not { } world) return;
+            _owner = null;
+            if (Volatile.Read(ref world._tickGeneration) == _generation) {
+                Volatile.Write(ref world._tickGeneration, unchecked(_generation + 1));
+                Volatile.Write(ref world._tickThread, 0);
+            }
         }
     }
 
