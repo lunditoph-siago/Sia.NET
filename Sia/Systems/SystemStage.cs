@@ -567,14 +567,13 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         if (_state != StageState.Idle) {
             throw new InvalidOperationException("The system stage is already executing.");
         }
+        using var tick = applyCommands ? new World.TickScope(world) : default;
         _state = StageState.Executing;
 
         Exception? executionError = null;
         try {
             action?.Invoke(context);
-            if (applyCommands) {
-                world.Commands.Apply(world);
-            }
+            tick.Commit();
         }
         catch (Exception error) {
             executionError = error;
