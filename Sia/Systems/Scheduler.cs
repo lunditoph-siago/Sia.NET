@@ -175,23 +175,16 @@ public sealed class Scheduler : IAddon, IDisposable
 
         slot.Schedule = schedule;
         _planValid = false;
-        var sameChain = previous is null
-            ? schedule.Chain.Entries.IsEmpty
-            : ReferenceEquals(previous.Chain, schedule.Chain);
-        if (!sameChain || (previous?.Manual ?? false) != schedule.Manual) {
-            InvalidateSlot(slot);
+        if ((previous?.Chain ?? SystemChain.Empty) != schedule.Chain
+            || (previous?.Manual ?? false) != schedule.Manual) {
+            var stage = slot.Stage;
+            slot.Stage = null;
+            slot.Plan = null;
+            if (stage is not null) {
+                InvokeLifecycle(stage, static (in item) => item.Dispose());
+            }
         }
         return this;
-    }
-
-    private void InvalidateSlot(ScheduleSlot slot)
-    {
-        var stage = slot.Stage;
-        slot.Stage = null;
-        slot.Plan = null;
-        if (stage is not null) {
-            InvokeLifecycle(stage, static (in item) => item.Dispose());
-        }
     }
 
     public Schedule? TryGet(ScheduleLabel label)
