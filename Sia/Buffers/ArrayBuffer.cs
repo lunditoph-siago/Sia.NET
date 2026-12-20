@@ -4,6 +4,20 @@ using System.Runtime.CompilerServices;
 
 namespace Sia;
 
+internal abstract class BufferGrowth
+{
+    public bool IsGrowingStorage { get; protected set; }
+
+    public abstract Lease Enter();
+    protected abstract void Exit(object owner, Exception? failure);
+
+    public readonly struct Lease(BufferGrowth growth, object owner)
+    {
+        public void Complete(Exception? failure)
+            => growth?.Exit(owner, failure);
+    }
+}
+
 internal sealed class ArrayPoolState(Array array, int elementSize)
 {
     public readonly int ElementSize = elementSize;
@@ -26,7 +40,7 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
         get;
         set {
             if (value == field) return;
-            if (IsReservingRows || _hostActivity is { IsGrowingStorage: true }) {
+            if (IsReservingRows || _growth is { IsGrowingStorage: true }) {
                 throw new InvalidOperationException("Cannot change the buffer count during entity storage growth.");
             }
             if (value > _array.Length) GrowToCount(value);
@@ -34,10 +48,8 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
             void GrowToCount(int count)
             {
-                var activity = _hostActivity;
-                var world = activity?.GetWorld();
+                var lease = _growth?.Enter() ?? default;
                 IsReservingRows = true;
-                activity?.BeginStorageGrowth();
                 Exception? failure = null;
                 try {
                     Resize(count);
@@ -48,10 +60,8 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
                     throw;
                 }
                 finally {
-                    activity?.EndStorageGrowth();
                     IsReservingRows = false;
-                    GC.KeepAlive(world);
-                    world?.FlushHostReleases(failure);
+                    lease.Complete(failure);
                 }
             }
         }
@@ -59,7 +69,7 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
     private T[] _array;
     private ArrayPoolState? _pool;
-    private World.HostActivity? _hostActivity;
+    private BufferGrowth? _growth;
     private bool _exposed;
 
     internal bool IsReservingRows { get; set; }
@@ -87,15 +97,13 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
 
     public ArrayBuffer() : this(0) {}
 
-    internal void EnablePooling(World world)
+    internal void EnablePooling(BufferGrowth growth)
     {
-        var activity = world.HostState;
-        activity.AttachWorld(world);
-        _hostActivity = activity;
+        _growth = growth;
         Interlocked.CompareExchange(ref _pool, new(_array, Unsafe.SizeOf<T>()), null);
     }
 
-    internal void DetachHost() => _hostActivity = null;
+    internal void DetachHost() => _growth = null;
 
     internal void MarkExposed()
     {
