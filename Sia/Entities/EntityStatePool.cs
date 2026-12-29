@@ -67,7 +67,7 @@ internal sealed class EntityState
     public void ValidateDestination(Entity entity, IEntityHost destination, World? world)
     {
         using var move = BeginMove(entity);
-        if (!ReferenceEquals(destination.World, world)) {
+        if (!ReferenceEquals(destination.World, world) || destination is IWorldEntityHost { HasForeignStorage: true }) {
             throw new InvalidOperationException("Migration destination belongs to another world.");
         }
         ObjectDisposedException.ThrowIf(destination.IsClosed, destination);
