@@ -42,6 +42,73 @@ public class EntityBatchTests
     }
 
     [Fact]
+    public void TryAddAll_RejectsStaleSnapshotsBeforeMovingCurrentRows()
+    {
+        using var world = new World();
+        using var other = new World();
+        var source = world.GetArrayHost<HList<int, EmptyHList>>();
+        var target = world.GetArrayHost<HList<long, HList<int, EmptyHList>>>();
+        var first = source.Create(HList.From(10));
+        var removed = source.Create(HList.From(20));
+        var removedSlot = removed.Slot;
+        Entity[] stale = [first, removed];
+        removed.Destroy();
+        var replacement = source.Create(HList.From(30));
+        Entity[] current = [first, replacement];
+        other.Create(HList.From(0));
+        var foreign = other.Create(HList.From(40));
+
+        Assert.Equal(removedSlot, replacement.Slot);
+        Assert.Equal(removedSlot, foreign.Slot);
+        Assert.False(source.TryAddAll(stale, 42L));
+        Assert.False(source.TryAddAll([first, foreign], 42L));
+        Assert.False(source.TryAddAll([replacement, first], 42L));
+        Assert.Equal(current, source);
+        Assert.Empty(target);
+        Assert.Equal([10, 30], current.Select(entity => entity.Get<int>()));
+
+        Assert.True(source.TryAddAll(current, 42L));
+        Assert.All(current, entity => Assert.Equal(42L, entity.Get<long>()));
+        Assert.False(target.TryRemoveAll<long>(stale));
+        Assert.Equal(current, target);
+        Assert.All(current, entity => Assert.Equal(42L, entity.Get<long>()));
+        Assert.Empty(source);
+
+        Assert.True(target.TryRemoveAll<long>(current));
+        Assert.Equal(current, source);
+        Assert.Empty(target);
+        Assert.False(removed.IsValid);
+        Assert.Equal([10, 30], current.Select(entity => entity.Get<int>()));
+        Assert.Equal(40, foreign.Get<int>());
+        Assert.Same(other, foreign.Host.World);
+    }
+
+    [Fact]
+    public void CreateMany_SnapshotsOverlappingNativeRowsBeforeCallbacks()
+    {
+        using var world = new World();
+        var host = world.GetUnmanagedArrayHost<HList<int, EmptyHList>>();
+        for (var i = 1; i <= 8; ++i) {
+            host.Create(HList.From(i));
+        }
+        var third = host.GetEntity(2);
+        var created = new List<int>();
+        host.OnEntityCreated += entity => {
+            created.Add(entity.Get<int>());
+            if (created.Count == 1) third.Get<int>() = -3;
+        };
+
+        host.CreateMany(host.InnerHost.Buffer.AsSpan().Slice(1, 2));
+
+        Assert.Equal([2, 3], created);
+        Assert.Equal(-3, third.Get<int>());
+        Assert.Equal(2, host.GetEntity(8).Get<int>());
+        Assert.Equal(3, host.GetEntity(9).Get<int>());
+        Assert.Equal(10, host.Count);
+        Assert.Equal(10, world.Count);
+    }
+
+    [Fact]
     public void Add_ExcludesMatchesCreatedDuringDispatch()
     {
         using var world = new World();

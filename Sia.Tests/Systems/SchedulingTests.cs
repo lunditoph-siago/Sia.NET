@@ -7,6 +7,13 @@ public class SchedulingTests
         public override void Initialize(World world) => calls.Add(name);
     }
 
+    private sealed class Lease : IAddon;
+
+    private sealed class LeaseOwner : AddonSystemBase
+    {
+        public override void Initialize(World world) => AddAddon<Lease>(world);
+    }
+
     private sealed class Entry(string name, List<string> calls) : IScheduleEntry
     {
         public void Tick(WorldContext context) => calls.Add(name);
@@ -52,6 +59,43 @@ public class SchedulingTests
         scheduler.Tick();
 
         Assert.Equal(["startup", "update"], calls);
+    }
+
+    [Fact]
+    public void Tick_ReleasesEarlierStagesAndRebuildsAfterFactoryFailure()
+    {
+        using var world = new World();
+        var released = new List<Lease>();
+        world.OnAddonRemoved += addon => {
+            if (addon is Lease lease) released.Add(lease);
+        };
+        var calls = new List<string>();
+        var error = new InvalidOperationException("update factory");
+        var fail = true;
+        var scheduler = world.AcquireAddon<Scheduler>()
+            .ConfigureSchedule(CoreSchedules.First, static schedule => schedule.Add<LeaseOwner>())
+            .ConfigureSchedule(CoreSchedules.Update, schedule => schedule
+                .After(CoreSchedules.First)
+                .Add(() => fail ? throw error : new InitSystem("update", calls)));
+
+        Assert.Same(error, Assert.Throws<InvalidOperationException>(() => scheduler.Tick()));
+        var rolledBack = Assert.Single(released);
+        Assert.False(world.TryGetAddon<Lease>(out _));
+        Assert.Empty(calls);
+
+        fail = false;
+        scheduler.Tick();
+        var active = world.GetAddon<Lease>();
+        Assert.NotSame(rolledBack, active);
+        Assert.Equal(["update"], calls);
+
+        scheduler.Tick();
+        Assert.Same(active, world.GetAddon<Lease>());
+        Assert.Equal(["update"], calls);
+
+        Assert.True(world.RemoveAddon<Scheduler>());
+        Assert.Equal([rolledBack, active], released);
+        Assert.False(world.TryGetAddon<Lease>(out _));
     }
 
     [Fact]

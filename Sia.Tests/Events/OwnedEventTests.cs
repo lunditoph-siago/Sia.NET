@@ -92,7 +92,10 @@ public sealed class OwnedEventTests
         var calls = 0;
         var sink = new Sink(_ => calls++);
         Assert.Throws<ArgumentException>(() => other.Dispatcher.AttachEventSink(entity, sink));
+        Assert.Throws<ArgumentException>("target", () => other.Send(entity, new Ping()));
         world.Dispatcher.AttachEventSink(entity, sink);
+        Assert.Throws<ArgumentException>("target", () => other.Dispatcher.Send(entity, new Ping()));
+        Assert.Equal(0, calls);
 
         first.Destroy();
         world.Send(entity, new Ping());
@@ -104,6 +107,13 @@ public sealed class OwnedEventTests
         world.Dispatcher.Send(entity, new Ping());
         Assert.Equal(1, calls);
         Assert.Throws<ObjectDisposedException>(() => world.Dispatcher.AttachEventSink(entity, sink));
+
+        var targets = new List<Entity>();
+        world.Dispatcher.AttachEventSink(recycled, new Sink(targets.Add));
+        world.Dispatcher.UnlistenAll(entity);
+        world.Send(recycled, new Ping());
+        Assert.Equal(recycled, Assert.Single(targets));
+        Assert.Equal(1, calls);
     }
 
     [Fact]

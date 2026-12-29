@@ -74,8 +74,9 @@ public class RunnerBarrierTests
     }
 
     [Fact]
-    public void AddCallback_RejectsTheThirtyThirdAndKeepsAllRegisteredCallbacks()
+    public async Task AddCallback_RejectsTheThirtyThirdAndKeepsAllRegisteredCallbacks()
     {
+        using var runner = new ParallelRunner(1);
         var barrier = RunnerBarrier.Get();
         var calls = new List<int>();
         for (var i = 0; i < 32; ++i) {
@@ -83,9 +84,26 @@ public class RunnerBarrierTests
         }
 
         var error = Assert.Throws<InvalidOperationException>(() => barrier.AddCallback(_ => calls.Add(-1)));
-        barrier.WaitAndReturn();
+        var rejectedRuns = 0;
+        var submissionError = Assert.Throws<InvalidOperationException>(() =>
+            runner.Run(3, _ => Interlocked.Increment(ref rejectedRuns), barrier));
+        Assert.Equal(0, barrier.ParticipantCount);
+        await BlockingTask.Run(barrier.WaitAndReturn).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Contains("32", error.Message);
+        Assert.Contains("32", submissionError.Message);
         Assert.Equal(Enumerable.Range(0, 32), calls);
+
+        var retry = RunnerBarrier.Get();
+        var visited = new List<int>();
+        runner.Run(3, range => {
+            var (from, to) = range;
+            for (var i = from; i < to; ++i) {
+                visited.Add(i);
+            }
+        }, retry);
+        await BlockingTask.Run(retry.WaitAndReturn).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal([0, 1, 2], visited);
+        Assert.Equal(0, rejectedRuns);
     }
 }
