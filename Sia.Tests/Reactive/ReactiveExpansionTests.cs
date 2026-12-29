@@ -42,7 +42,7 @@ public class ReactiveExpansionTests
     }
 
     [Fact]
-    public void ForEach_WithManyShallowSiblings_MountsAndUnmountsCleanly()
+    public void ForEach_MountsAndUnmountsManyShallowSiblings()
     {
         const int itemCount = 1000;
         using var world = new World();

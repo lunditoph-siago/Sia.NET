@@ -132,7 +132,7 @@ public class ReactorHooksInteropTests
     }
 
     [Fact]
-    public void HooksComponent_CombinesUseQuery_ReactiveOn_AndSiaCommands_InOneComponent()
+    public void Mount_ObservesQueryMatchesEventsAndCommandsTogether()
     {
         using var world = new World();
         world.AcquireAddon<Reconciler>();
@@ -175,7 +175,7 @@ public class ReactorHooksInteropTests
     private readonly record struct EnableLogCapture(List<(Entity Target, bool Enabled)> Log);
 
     [Fact]
-    public void MixedReactorStack_HierarchyMapperAggregator_PlusHooksComponent_StayConsistent()
+    public void Mount_KeepsHooksInSyncWithHierarchyMapperAndAggregator()
     {
         using var world = new World();
         world.AcquireAddon<Reconciler>();

@@ -92,7 +92,7 @@ public class ReactiveContextTests
     }
 
     [Fact]
-    public void ExpandContextUseState_AddingFirstHookAfterInitialRender_IsRejected()
+    public void Flush_RejectsFirstStateHookAfterInitialRender()
     {
         using var world = new World();
         var reconciler = world.AcquireAddon<Reconciler>();

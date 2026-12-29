@@ -49,7 +49,7 @@ public class ExtractQueryLifetimeTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public void TeardownReleasesOnlyTheOwnedQuery(bool snapshot, bool useSharedQuery)
+    public void Uninitialize_ReleasesOnlyTheOwnedQuery(bool snapshot, bool useSharedQuery)
     {
         using var world = new World();
         var matcher = new CountingMatcher();
@@ -75,7 +75,7 @@ public class ExtractQueryLifetimeTests
     }
 
     [Fact]
-    public void RejectsOverlappingStages()
+    public void CreateStage_RejectsOverlappingStages()
     {
         using var world = new World();
         var matcher = new CountingMatcher();
@@ -105,7 +105,7 @@ public class ExtractQueryLifetimeTests
     }
 
     [Fact]
-    public void FailedInitializationReleasesItsQueryAndAllowsRetry()
+    public void CreateStage_ReleasesQueryAndAllowsRetryAfterInitializationFailure()
     {
         using var world = new World();
         var matcher = new CountingMatcher();
@@ -134,7 +134,7 @@ public class ExtractQueryLifetimeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void RejectsReentrantInitializationAcrossWorlds(bool fromMatcher)
+    public void Initialize_RejectsReentryAcrossWorlds(bool fromMatcher)
     {
         using var world = new World();
         using var otherWorld = new World();

@@ -7,7 +7,7 @@ namespace Sia.Tests.Reactive;
 public class ReactiveListTests
 {
     [Fact]
-    public void ForEach_EmptyThenPopulatedThenEmptyAgain_LeavesNoResidualChildren()
+    public void ForEach_RemovesAllChildrenWhenListBecomesEmpty()
     {
         using var world = new World();
         var reconciler = world.AcquireAddon<Reconciler>();
@@ -66,7 +66,7 @@ public class ReactiveListTests
     }
 
     [Fact]
-    public void ForEach_DuplicateKeyOnInitialMount_RollsBackEarlierSiblingOutputsToo()
+    public void ForEach_RollsBackEarlierSiblingsOnDuplicateMountKey()
     {
         using var world = new World();
         var reconciler = world.AcquireAddon<Reconciler>();

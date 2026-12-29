@@ -8,7 +8,7 @@ public class QuerySubscriptionTests
     private readonly record struct Extra;
 
     [Fact]
-    public void FailedInitialReplayDetachesEveryHandler()
+    public void Replay_DetachesEveryHandlerOnFailure()
     {
         using var world = new World();
         var existing = world.Create(HList.From(new Marker()));
@@ -39,7 +39,7 @@ public class QuerySubscriptionTests
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(false, true)]
-    public void PendingReplayTracksCommittedMigration(bool abort, bool reenter)
+    public void Replay_TracksCommittedMigrationsOfPendingEntities(bool abort, bool reenter)
     {
         using var world = new World();
         var first = world.Create(HList.From(new Marker()));
@@ -76,7 +76,7 @@ public class QuerySubscriptionTests
     }
 
     [Fact]
-    public void SkipsInvalidatedEntitiesDuringReplay()
+    public void Replay_SkipsInvalidatedEntities()
     {
         using var world = new World();
         var first = world.Create(HList.From(new Marker()));
@@ -95,7 +95,7 @@ public class QuerySubscriptionTests
     }
 
     [Fact]
-    public void HostRemovalDetachesBeforeCallbacks()
+    public void ClearHosts_DetachesHandlersBeforeRemovalCallbacks()
     {
         using var world = new World();
         world.Create(HList.From(new Marker()));

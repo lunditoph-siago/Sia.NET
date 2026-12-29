@@ -44,7 +44,7 @@ public partial class SystemBaseTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public void ChildSeesBothSequentialAndParallelWrites(bool padding, bool withConstant)
+    public void Tick_MakesSequentialAndParallelWritesVisibleToChildren(bool padding, bool withConstant)
     {
         using var fixture = new WorldFixture();
         var child = new RecordValues();
@@ -68,7 +68,7 @@ public partial class SystemBaseTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ParallelSystemFinishesBeforeTheNextSystemReads(bool padding)
+    public void Tick_FinishesParallelWritesBeforeTheNextSystemReads(bool padding)
     {
         using var fixture = new WorldFixture();
         fixture.Prepare(new VariableData(), 100, padding);
@@ -84,7 +84,7 @@ public partial class SystemBaseTests
     }
 
     [Fact]
-    public void TriggerAppliesEachChangeOnceAndIgnoresUnchangedEntities()
+    public void Tick_ProcessesTriggeredChangesOnceAndSkipsUnchangedEntities()
     {
         using var world = new World();
         var target = world.Create(HList.From(new VariableData(), new ConstData()));

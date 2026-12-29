@@ -37,7 +37,7 @@ public class ReactiveComponentRegressionTests
     }
 
     [Fact]
-    public void HookTypeChange_AtTheSameIndex_ThrowsInsteadOfCorruptingState()
+    public void FlushReactive_RejectsHookTypeChangesAtTheSameIndex()
     {
         using var world = new World();
         var useBool = false;

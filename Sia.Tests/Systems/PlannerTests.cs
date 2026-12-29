@@ -47,7 +47,7 @@ public class PlannerTests
     }
 
     [Fact]
-    public void ScheduleCopyOrdersSystemsByTypeAndSetWithoutChangingTheOriginal()
+    public void Plan_OrdersByTypeAndSetWithoutMutatingTheOriginalSchedule()
     {
         var original = new Schedule(CoreSchedules.Update);
         var configured = original.Add<AfterSetSystem>().Before(CoreSchedules.Last);
@@ -73,7 +73,7 @@ public class PlannerTests
     [Theory]
     [InlineData(3)]
     [InlineData(1025)] // The last system makes a slot in the first 32 × 32 group ready again.
-    public void NamedFactoriesStayLazyAndInitializeInStablePlanOrder(int count)
+    public void CreateStage_InstantiatesLazyFactoriesInStablePlanOrder(int count)
     {
         using var world = new World();
         var calls = new List<string>();
@@ -101,7 +101,7 @@ public class PlannerTests
     }
 
     [Fact]
-    public void CycleReportExcludesUpstreamSystems()
+    public void Plan_ExcludesUpstreamSystemsFromCycleReports()
     {
         var upstream = SystemId.Func("upstream");
         var first = SystemId.Func("cycle.first");
@@ -121,7 +121,7 @@ public class PlannerTests
     }
 
     [Fact]
-    public void GeneratedDescriptorsUseTypeIdentityEvenWhenFunctionNamesMatch()
+    public void Plan_DistinguishesGeneratedTypesFromSameNamedFunctions()
     {
         var first = SystemId.For<GeneratedFirstSystem>();
         var runtimeId = SystemId.ForType(typeof(GeneratedFirstSystem));
@@ -141,7 +141,7 @@ public class PlannerTests
     }
 
     [Fact]
-    public void GeneratedSetsAndNamedFunctionsExecuteInDependencyOrder()
+    public void Tick_ExecutesGeneratedSetsAndNamedFunctionsInDependencyOrder()
     {
         var calls = new List<string>();
         using var world = new World();

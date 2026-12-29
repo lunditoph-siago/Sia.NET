@@ -69,7 +69,7 @@ public class SchedulerRegistrationTests
     }
 
     [Fact]
-    public void SourceSnapshotDelaysAdditionAndStopsRemovalImmediately()
+    public void Tick_DefersNewSourcesAndStopsRemovedSourcesImmediately()
     {
         var callbacks = new List<string>();
         using var world = new World();
@@ -112,7 +112,7 @@ public class SchedulerRegistrationTests
     }
 
     [Fact]
-    public void EntryRemovalIsImmediateAndReplacementStartsNextTick()
+    public void Tick_RemovesEntriesImmediatelyAndDefersReplacements()
     {
         var callbacks = new List<string>();
         using var world = new World();
@@ -139,7 +139,7 @@ public class SchedulerRegistrationTests
     }
 
     [Fact]
-    public void FailedAttachmentAllowsRetryAndPreservesTheSingleDetachError()
+    public void RegisterSource_AllowsRetryAndPreservesTheDetachError()
     {
         using var world = new World();
         var scheduler = world.AcquireAddon<Scheduler>();
@@ -168,7 +168,7 @@ public class SchedulerRegistrationTests
     [InlineData(nameof(World.RemoveAddon), true)]
     [InlineData(nameof(World.ClearAddons), true)]
     [InlineData(nameof(World.Dispose), true)]
-    public void RejectsWorldTeardownDuringConfiguration(string operation, bool registerAsInterface)
+    public void ConfigureSchedule_RejectsWorldTeardown(string operation, bool registerAsInterface)
     {
         using var world = new World();
         var entity = world.Create();
@@ -210,7 +210,7 @@ public class SchedulerRegistrationTests
     }
 
     [Fact]
-    public void DisposeDetachesAllParticipantsAndAggregatesFailures()
+    public void Dispose_DetachesAllParticipantsAndAggregatesFailures()
     {
         var callbacks = new List<string>();
         var firstError = new InvalidOperationException("entry.detach");

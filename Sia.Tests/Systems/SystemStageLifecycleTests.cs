@@ -69,7 +69,7 @@ public class SystemStageLifecycleTests
     }
 
     [Fact]
-    public void InitializationFailureRollsBackSystemsAndChildrenInReverseOrder()
+    public void CreateStage_RollsBackSystemsAndChildrenInReverseOnFailure()
     {
         var calls = new List<string>();
         var initializationError = new InvalidOperationException("initialize");
@@ -102,7 +102,7 @@ public class SystemStageLifecycleTests
     }
 
     [Fact]
-    public void DisposeRunsEveryCleanupInReverseAndAggregatesFailures()
+    public void Dispose_RunsAllCleanupInReverseAndAggregatesFailures()
     {
         var calls = new List<string>();
         var firstError = new InvalidOperationException("first");
@@ -132,7 +132,7 @@ public class SystemStageLifecycleTests
     }
 
     [Fact]
-    public void ReactiveCollectionTracksOnlyLiveEntitiesAfterFailedTick()
+    public void Tick_TracksOnlyLiveEntitiesAfterFailure()
     {
         using var world = new World();
         var first = world.Create(HList.From(new ProbeComponent()));
@@ -161,7 +161,7 @@ public class SystemStageLifecycleTests
     }
 
     [Fact]
-    public void ReactiveQueryRegistersOncePerEventTypeAndRoutesByHost()
+    public void Tick_RoutesByHostWithOneRegistrationPerEventType()
     {
         using var world = new World();
         var first = world.Create(HList.From(new ProbeComponent()));
@@ -202,7 +202,7 @@ public class SystemStageLifecycleTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void DisposedStageIgnoresPendingHostAddedNotification(bool observerThrows)
+    public void Dispose_IgnoresPendingHostAddedNotifications(bool observerThrows)
     {
         using var world = new World();
         var matcher = Matchers.Of<ProbeComponent>();

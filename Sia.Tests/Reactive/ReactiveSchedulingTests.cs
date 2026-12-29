@@ -98,7 +98,7 @@ public class ReactiveSchedulingTests
     }
 
     [Fact]
-    public void SchedulerFlushesReactiveStateBeforeEnteringASchedule()
+    public void TickSchedule_FlushesReactiveStateBeforeEntry()
     {
         using var world = new World();
         var reconciler = world.AcquireAddon<Reconciler>();
@@ -114,7 +114,7 @@ public class ReactiveSchedulingTests
     }
 
     [Fact]
-    public void FailedScheduleRebuildRemainsPendingUntilTheTreeIsCorrected()
+    public void FlushReactive_RetriesFailedPlansUntilTheCycleIsRemoved()
     {
         using var world = new World();
         world.AcquireAddon<Reconciler>();

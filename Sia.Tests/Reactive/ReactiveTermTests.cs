@@ -80,7 +80,7 @@ public class ReactiveTermTests
     }
 
     [Fact]
-    public void FailedEffectMountStillAttemptsItsInverse()
+    public void Mount_AttemptsCleanupAfterEffectFailure()
     {
         using var world = new World();
         var reconciler = world.AcquireAddon<Reconciler>();

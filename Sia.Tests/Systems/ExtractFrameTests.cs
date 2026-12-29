@@ -20,7 +20,7 @@ public class ExtractFrameTests
     }
 
     [Fact]
-    public void RenderThreadSeesEveryExtractedFrame()
+    public void Tick_PublishesEveryExtractedFrameToTheRenderThread()
     {
         using var world = new World();
         const int entityCount = 100;
@@ -53,7 +53,7 @@ public class ExtractFrameTests
     }
 
     [Fact]
-    public void FullChannelCanDrainAndCompleteWithPendingData()
+    public void Drain_PreservesPendingDataAfterChannelCompletion()
     {
         using var channel = new ExtractChannel<int>(capacity: 3);
         Assert.True(channel.TryWrite(1));
@@ -75,7 +75,7 @@ public class ExtractFrameTests
     }
 
     [Fact]
-    public void RenderThreadDrainsEachBatchInWriteOrder()
+    public void Drain_DeliversEachBatchInWriteOrderOnTheRenderThread()
     {
         using var channel = new ExtractChannel<int>(capacity: 256);
 
@@ -97,7 +97,7 @@ public class ExtractFrameTests
     }
 
     [Fact]
-    public void SnapshotAndChannelDeliverTheSameFrame()
+    public void Tick_DeliversTheSameFrameToSnapshotAndChannel()
     {
         using var world = new World();
         var entity = world.Create(HList.From(new FrameCounter(0)));

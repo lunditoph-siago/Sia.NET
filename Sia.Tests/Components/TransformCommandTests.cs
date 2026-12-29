@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Sia.Tests.Components;
 
-public class ComponentsTests
+public class TransformCommandTests
 {
     [Fact]
     public void SetEuler_UpdatesTheBorrowedRotationWithoutMovingTheEntity()

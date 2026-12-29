@@ -47,7 +47,7 @@ public class ExtractSystemTests
     }
 
     [Fact]
-    public void SubWorldReadsExistingAndNewParentEntitiesAcrossTicks()
+    public void Tick_ExposesExistingAndNewParentEntitiesToTheSubWorld()
     {
         using var parent = new World();
         parent.Create(HList.From(new Health(100)));
@@ -69,7 +69,7 @@ public class ExtractSystemTests
     }
 
     [Fact]
-    public void WithoutParentLiveAndSnapshotQueriesReadTheSameWorldAtDifferentTimes()
+    public void Tick_ReadsLocalLiveDataAndSnapshotsAtDifferentTimes()
     {
         using var world = new World();
         var first = world.Create(HList.From(new Health(42)));
@@ -96,7 +96,7 @@ public class ExtractSystemTests
     }
 
     [Fact]
-    public void SubWorldReadsLiveChangesWhileRenderUsesTheLastSnapshot()
+    public void Tick_ExposesLiveParentChangesWithoutAlteringTheLastSnapshot()
     {
         using var parent = new World();
         var first = parent.Create(HList.From(new Health(100), new Damage(10)));

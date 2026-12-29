@@ -39,7 +39,7 @@ public class SchedulingTests
     }
 
     [Fact]
-    public void OrdersSchedulesByDependency()
+    public void Tick_OrdersSchedulesByDependency()
     {
         var calls = new List<string>();
         using var world = new World();
@@ -55,7 +55,7 @@ public class SchedulingTests
     }
 
     [Fact]
-    public void ReportsOnlyExactScheduleCycle()
+    public void Tick_ReportsOnlyTheExactScheduleCycle()
     {
         using var world = new World();
         var upstream = new ScheduleLabel("upstream");
@@ -73,7 +73,7 @@ public class SchedulingTests
     }
 
     [Fact]
-    public void AppliesSourceContributionsBeforeFirstPlan()
+    public void Tick_AppliesSourceContributionsBeforeTheFirstPlan()
     {
         var calls = new List<string>();
         using var world = new World();
@@ -86,7 +86,7 @@ public class SchedulingTests
     }
 
     [Fact]
-    public void ReplansChangesAndRunsManualSchedulesOnlyExplicitly()
+    public void Tick_ReplansChangesAndSkipsManualSchedulesUntilRequested()
     {
         var calls = new List<string>();
         using var world = new World();
