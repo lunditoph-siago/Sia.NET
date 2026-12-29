@@ -94,7 +94,7 @@ public readonly struct ReactiveNode : IEquatable<ReactiveNode>
                 return;
             }
 
-            if (!node.GetUnchecked<Cell>().Expanded) {
+            if (!context.TryReuseCell(node)) {
                 context.RemountRange(1);
                 Mount(ref context);
                 return;

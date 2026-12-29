@@ -41,6 +41,19 @@ public ref struct GraphContext(
 
     internal void RewindTo(int index) => _cursor = index;
 
+    internal readonly bool TryReuseCell(Entity child)
+    {
+        ref var data = ref child.GetUnchecked<Cell>();
+        if (!data.Expanded) return false;
+
+        // The inherited event target can change even when the child's props are equal.
+        if (data.Output != Output) {
+            data.Output = Output;
+            Reconciler.EnqueueDirty(child);
+        }
+        return true;
+    }
+
     public void RemountRange(int count)
     {
         var start = _cursor;
