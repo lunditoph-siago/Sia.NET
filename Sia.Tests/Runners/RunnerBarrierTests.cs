@@ -42,6 +42,38 @@ public class RunnerBarrierTests
     }
 
     [Fact]
+    public void WaitAndReturn_AggregatesParticipantAndCallbackFailuresInOrder()
+    {
+        var barrier = RunnerBarrier.Get();
+        var first = new InvalidOperationException("first participant");
+        var second = new InvalidOperationException("second participant");
+        var callbackA = new InvalidOperationException("callback A");
+        var callbackB = new InvalidOperationException("callback B");
+        var calls = new List<string>();
+        barrier.AddParticipants(2);
+        barrier.AddCallback(_ => {
+            calls.Add("A");
+            barrier.AddCallback(_ => calls.Add("C"));
+            throw callbackA;
+        });
+        barrier.AddCallback(_ => {
+            calls.Add("B");
+            throw callbackB;
+        });
+
+        barrier.Throw(first);
+        barrier.Throw(second);
+        var error = Assert.Throws<AggregateException>(barrier.WaitAndReturn);
+
+        Assert.Equal(["A", "B", "C"], calls);
+        Assert.Collection(error.InnerExceptions,
+            item => Assert.Same(first, item),
+            item => Assert.Same(second, item),
+            item => Assert.Same(callbackA, item),
+            item => Assert.Same(callbackB, item));
+    }
+
+    [Fact]
     public void AddCallback_RejectsTheThirtyThirdAndKeepsAllRegisteredCallbacks()
     {
         var barrier = RunnerBarrier.Get();

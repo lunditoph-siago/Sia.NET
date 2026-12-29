@@ -107,6 +107,18 @@ public class ReactiveListTests
         var initial = world.FindAllByKey<KeyedValue, int>(v => v.Key);
 
         mount.Update(new PatchListSpec(
+            new KeyedValue[] { new(2, 21), new(2, 99) },
+            new[] { 1 }));
+        var error = Assert.Throws<InvalidOperationException>(reconciler.Flush);
+        Assert.Contains("Duplicate key '2'", error.Message);
+        var unchanged = world.FindAllByKey<KeyedValue, int>(v => v.Key);
+        Assert.Equal(2, unchanged.Count);
+        Assert.Equal(initial[1], unchanged[1]);
+        Assert.Equal(initial[2], unchanged[2]);
+        Assert.Equal(10, unchanged[1].Get<KeyedValue>().Value);
+        Assert.Equal(20, unchanged[2].Get<KeyedValue>().Value);
+
+        mount.Update(new PatchListSpec(
             new KeyedValue[] { new(2, 21), new(3, 30) },
             Array.Empty<int>()));
         reconciler.Flush();

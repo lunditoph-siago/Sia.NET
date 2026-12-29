@@ -60,6 +60,40 @@ public class ReactiveFlushFixpointTests
     }
 
     [Fact]
+    public void UseEffect_CleansUpResourcesWhenSetupUnmountsItsRoot()
+    {
+        using var world = new World();
+        var calls = new List<string>();
+        ReactiveMount<int> mount = default;
+        mount = world.Mount(
+            (in int dependency, ref Hooks hooks) => {
+                hooks.UseEffect(
+                    dependency,
+                    (in int value) => {
+                        calls.Add($"setup{value}");
+                        if (value == 1) mount.Unmount();
+                        return value;
+                    },
+                    (in int resource) => calls.Add($"cleanup{resource}"));
+                return Entity(HList.From(dependency));
+            },
+            0);
+
+        Assert.Equal(["setup0"], calls);
+        Assert.Equal(1, world.Count);
+
+        mount.Update(1);
+        world.FlushReactive();
+
+        Assert.Equal(["setup0", "cleanup0", "setup1", "cleanup1"], calls);
+        Assert.False(mount.IsMounted);
+        Assert.Equal(0, world.Count);
+
+        world.FlushReactive();
+        Assert.Equal(4, calls.Count);
+    }
+
+    [Fact]
     public void EffectsThatKeepRetriggeringEachOther_FailFastInsteadOfHangingForever()
     {
         using var world = new World();

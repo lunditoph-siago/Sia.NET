@@ -58,6 +58,56 @@ public class AggregatorTests
     }
 
     [Fact]
+    public void SetSid_PublishesBothGroupChangesWhenRemovalListenerThrows()
+    {
+        using var world = new World();
+        var aggregator = world.AcquireAddon<Aggregator<ObjectId>>();
+        var mapper = world.AcquireAddon<Mapper<ObjectId>>();
+        var original = new ObjectId(0);
+        var destination = new ObjectId(-1);
+        var member = world.Create(HList.From(Sid.From(original)));
+        Assert.True(aggregator.TryGet(original, out var oldGroup));
+
+        var failure = new InvalidOperationException("removal listener");
+        var changes = new List<(Entity Group, string Change)>();
+        world.Dispatcher.Listen<Aggregation<ObjectId>.EntityRemoved>(OnRemoved);
+        world.Dispatcher.Listen<Aggregation<ObjectId>.EntityAdded>(OnAdded);
+        try {
+            var error = Assert.Throws<InvalidOperationException>(() => member.SetSid(destination));
+            Assert.Same(failure, error);
+        }
+        finally {
+            world.Dispatcher.Unlisten<Aggregation<ObjectId>.EntityRemoved>(OnRemoved);
+            world.Dispatcher.Unlisten<Aggregation<ObjectId>.EntityAdded>(OnAdded);
+        }
+
+        Assert.False(oldGroup.IsValid);
+        Assert.False(aggregator.TryGet(original, out _));
+        Assert.True(aggregator.TryGet(destination, out var newGroup));
+        Assert.Equal([(oldGroup, "removed"), (newGroup, "added")], changes);
+        Assert.Equal(member, aggregator[destination].First);
+        Assert.Equal(member, Assert.Single(aggregator[destination].Group));
+
+        bool OnRemoved(Entity group, in Aggregation<ObjectId>.EntityRemoved e)
+        {
+            changes.Add((group, "removed"));
+            Assert.Equal(member, e.Entity);
+            Assert.True(group.IsValid);
+            Assert.Empty(group.Get<Aggregation<ObjectId>>().Group);
+            Assert.False(mapper.ContainsKey(original));
+            Assert.Equal(member, mapper[destination]);
+            throw failure;
+        }
+
+        bool OnAdded(Entity group, in Aggregation<ObjectId>.EntityAdded e)
+        {
+            changes.Add((group, "added"));
+            Assert.Equal(member, e.Entity);
+            return false;
+        }
+    }
+
+    [Fact]
     public void DestroyingTheAggregationEntity_DoesNotDestroyItsMembers()
     {
         using var world = new World();
