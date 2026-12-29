@@ -78,7 +78,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     internal static ArrayBuffer<TEntity>? GetManagedSliceBuffer(IEntityHost host)
     {
         if (!RuntimeHelpers.IsReferenceOrContainsReferences<TEntity>()) return null;
-        if (host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> { ManagedHost: { } managed }) return managed.Storage;
+        if (host is IEntityRowSource { FixedRows: ArrayEntityHost<TEntity> managed }) return managed.Storage;
         if (host.GetType() == typeof(ArrayEntityHost<TEntity>) && host is ArrayEntityHost<TEntity> array) return array.Storage;
         if (host.GetType() == typeof(BufferEntityHost<TEntity, ArrayBuffer<TEntity>>)
             && host is BufferEntityHost<TEntity, ArrayBuffer<TEntity>> direct) return direct.Storage;
@@ -126,12 +126,8 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var value = initial;
-        if (_usesBuiltInStorage) {
-            var slot = Storage.Count;
-            if (HasRowCapacity(checked(slot + 1))) {
-                ThrowIfGrowingRows();
-                return AddRowWithinCapacity(EntityStates.Rent(), value, slot, _owner);
-            }
+        if (_usesBuiltInStorage && TryReserveRowWithinCapacity(out var slot)) {
+            return AddRowWithinCapacity(EntityStates.Rent(), value, slot, _owner);
         }
         return AddRow(value);
     }
@@ -206,14 +202,22 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     {
         var slot = state.Slot;
         var lastSlot = _entities.Count - 1;
-        if (!_usesBuiltInStorage) {
+        if (Storage is ArrayBuffer<TEntity> array) {
+            ref var last = ref array.GetOwnedRef(lastSlot);
+            if (slot != lastSlot) array.GetOwnedRef(slot) = last;
+            last = default!;
+            array.Count = lastSlot;
+        }
+        else if (Storage is UnmanagedArrayBuffer<TEntity> native) {
+            var rows = native.AsSpan();
+            if (slot != lastSlot) rows[slot] = rows[lastSlot];
+            rows[lastSlot] = default!;
+            native.Count = lastSlot;
+        }
+        else {
             RemoveBufferRow(state, slot, lastSlot, release);
             return;
         }
-        ref var last = ref GetOwnedRef(lastSlot);
-        if (slot != lastSlot) GetOwnedRef(slot) = last;
-        last = default!;
-        Storage.Count = lastSlot;
         RemoveHandle(state, slot, release);
     }
 
@@ -293,7 +297,16 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int ReserveRow()
+    internal bool TryReserveRowWithinCapacity(out int slot)
+    {
+        slot = Storage.Count;
+        if (!HasRowCapacity(checked(slot + 1))) return false;
+        ThrowIfGrowingRows();
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ReserveRow()
     {
         var slot = _usesBuiltInStorage ? Storage.Count : GetBufferAppendSlot();
         EnsureRowCapacity(checked(slot + 1));
@@ -317,7 +330,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ThrowIfGrowingRows()
+    private void ThrowIfGrowingRows()
     {
         if (_growingRows || World is { IsGrowingEntityStorage: true } || Storage is ArrayBuffer<TEntity> { IsReservingRows: true }) {
             throw new InvalidOperationException("Cannot modify an entity host during storage growth.");
@@ -325,7 +338,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool HasRowCapacity(int count)
+    private bool HasRowCapacity(int count)
         => count <= _entities.Capacity && (Storage is not ArrayBuffer<TEntity> array || count <= array.BackingLength);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -408,9 +421,15 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     internal Entity AddRowWithinCapacity(Entity entity, in TEntity data, int slot, EntityOwner owner)
     {
         Version++;
+        WriteNewRow(slot, data);
+        return PublishRow(entity, slot, owner);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteNewRow(int slot, in TEntity data)
+    {
         Storage.Count = slot + 1;
         GetOwnedRef(slot) = data;
-        return PublishRow(entity, slot, owner);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -463,132 +482,27 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     public virtual bool TryRemoveAll<TComponent>(ReadOnlySpan<Entity> entities) => false;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Move<TDestination, TStorage, TSourceHost, TTargetHost>(
-        WorldEntityHost<TEntity, TSourceHost> source, WorldEntityHost<TDestination, TTargetHost> target,
-        BufferEntityHost<TDestination, TStorage> destination, Entity entity, in TDestination data)
+    internal void MoveRow<TDestination, TStorage>(
+        BufferEntityHost<TDestination, TStorage> destination, EntityOwner owner, int slot,
+        Entity entity, EntityState state, in TDestination data)
         where TDestination : struct, IHList
         where TStorage : notnull, IBuffer<TDestination>
-        where TSourceHost : notnull, IEntityHost<TEntity>, new()
-        where TTargetHost : notnull, IEntityHost<TDestination>, new()
     {
-        var state = entity.GetStateUnchecked();
-        if (!ReferenceEquals(source.World, target.World)) {
-            throw new InvalidOperationException("Migration destination belongs to another world.");
-        }
-        ObjectDisposedException.ThrowIf(target.IsDisposed || destination._disposed || source.World.IsClosingHost(target), target);
-        if (source.HasMoveOutObservers || target.HasMoveInObservers
-            || !destination.HasRowCapacity(checked(destination.Storage.Count + 1))) {
-            MoveWithCallbacks(source, target, destination, entity, state, data);
-            return;
-        }
-        destination.ThrowIfGrowingRows();
-        MoveRow(target, destination, entity, state, data);
-    }
-
-    private void MoveWithCallbacks<TDestination, TStorage, TSourceHost, TTargetHost>(
-        WorldEntityHost<TEntity, TSourceHost> source, WorldEntityHost<TDestination, TTargetHost> target,
-        BufferEntityHost<TDestination, TStorage> destination, Entity entity, EntityState state, in TDestination data)
-        where TDestination : struct, IHList
-        where TStorage : notnull, IBuffer<TDestination>
-        where TSourceHost : notnull, IEntityHost<TEntity>, new()
-        where TTargetHost : notnull, IEntityHost<TDestination>, new()
-    {
-        state.NotifyingMigration = true;
-        source.World.BeginHostCallback();
-        Exception? failure = null;
-        IndexChanges changes = default;
-        try {
-            if (source.HasMoveOutObservers) {
-                source.PrepareMove(entity, state, target, ref changes);
-                ObjectDisposedException.ThrowIf(target.IsDisposed || destination._disposed || source.World.IsClosingHost(target), target);
-                GetEntityState(in entity, out _);
-            }
-            destination.EnsureRowCapacity(checked(destination.Storage.Count + 1));
-            MoveRow(target, destination, entity, state, data);
-            target.PublishMove(entity, source, changes);
-        }
-        catch (Exception error) {
-            failure = error;
-            throw;
-        }
-        finally {
-            changes.Dispose();
-            if (entity.References(state)) state.NotifyingMigration = false;
-            source.World.EndHostCallback(failure);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void MoveRow<TDestination, TStorage, TTargetHost>(
-        WorldEntityHost<TDestination, TTargetHost> target,
-        BufferEntityHost<TDestination, TStorage> destination, Entity entity, EntityState state, in TDestination data)
-        where TDestination : struct, IHList
-        where TStorage : notnull, IBuffer<TDestination>
-        where TTargetHost : notnull, IEntityHost<TDestination>, new()
-    {
-        var slot = destination.Storage.Count++;
-        destination.GetOwnedRef(slot) = data;
+        destination.WriteNewRow(slot, data);
         MoveOut(state);
         destination._entities.AddWithinCapacity(entity);
-        state.Publish(target.Owner, slot);
+        state.Publish(owner, slot);
         destination.Version++;
     }
 
-    private void MoveViaSibling<T>(Entity entity, in T data)
-        where T : struct, IHList
-    {
-        var state = GetEntityState(entity, out _);
-        state.EnsureCanMigrate();
-        var host = state.Host!;
-        var world = host.World;
-        world?.BeginHostOperation();
-        Exception? operationFailure = null;
-        try {
-            IEntityHost<T> sibling;
-            state.NotifyingMigration = true;
-            world?.BeginHostCallback();
-            try {
-                using var move = state.BeginMove(entity);
-                sibling = host.GetSiblingHost<T>();
-            }
-            finally {
-                state.NotifyingMigration = false;
-                world?.EndHostCallback(null);
-            }
-            host.MoveOut(entity, sibling);
-            sibling.MoveIn(entity, data, host);
-        }
-        catch (Exception error) {
-            operationFailure = error;
-            throw;
-        }
-        finally {
-            world?.EndHostOperation(operationFailure);
-        }
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal EntityState ValidateRow(in Entity entity)
+        => GetEntityState(in entity, out _);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Move<T>(Entity entity, EntityState state, T data)
         where T : struct, IHList
-    {
-        if (RuntimeFeature.IsDynamicCodeSupported && typeof(T) != typeof(TEntity)) {
-            if (typeof(TBuffer) == typeof(ArrayBuffer<TEntity>)
-                && state.Host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> { ManagedHost: not null } managed
-                && managed.World.TryGetHost<T, ArrayEntityHost<T>>(out var managedTarget)
-                && managedTarget.ManagedHost is { } array) {
-                Move(managed, managedTarget, array, entity, data);
-                return;
-            }
-            if (typeof(TBuffer) == typeof(UnmanagedArrayBuffer<TEntity>)
-                && state.Host is WorldEntityHost<TEntity, UnmanagedArrayEntityHost<TEntity>> { NativeHost: not null } native
-                && native.World.TryGetHost<T, UnmanagedArrayEntityHost<T>>(out var nativeTarget)
-                && nativeTarget.NativeHost is { } buffer) {
-                Move(native, nativeTarget, buffer, entity, data);
-                return;
-            }
-        }
-        MoveViaSibling(entity, data);
-    }
+        => WorldMigration<TEntity, TBuffer>.Move(this, entity, state, in data);
 
     private struct EntityMover(Entity e, BufferEntityHost<TEntity, TBuffer> source)
         : IGenericStructHandler<IHList>
@@ -602,7 +516,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             if (TEntity.IsStandard) source.Move(e, state, data);
             else {
                 var row = data;
-                source.MoveViaSibling(e, row);
+                WorldMigration<TEntity, TBuffer>.MoveViaSibling(source, e, row);
             }
         }
     }

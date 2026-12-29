@@ -49,7 +49,7 @@ internal readonly ref struct EntityBatch(IEntityHost host, int count)
             where TTail : struct, IHList
         {
             if (source.World.TryGetHost<TTail, ArrayEntityHost<TTail>>(out var target)) {
-                Applied = source.InnerHost.TryBulkRemoveHeadAll<TComponent, TTail>(source, target);
+                Applied = source.TryBulkRemoveHeadAll<TComponent, TTail>(target);
             }
         }
     }
@@ -65,7 +65,7 @@ internal readonly ref struct EntityBatch(IEntityHost host, int count)
         where TEntity : struct, IHList
         => GetSource<TEntity>() is { } source
             && source.World.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)
-            && source.InnerHost.TryBulkAddAll(source, target, new BatchRows<TEntity>.AddHead<TComponent>(initial));
+            && source.TryBulkAddAll(target, new BatchRows<TEntity>.AddHead<TComponent>(initial));
 
     public bool TryRemove<TComponent>()
     {

@@ -47,17 +47,23 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
     private readonly ConcurrentQueue<CommandRequest> _requests = new();
 
     public int Count => _requests.Count;
+    internal bool IsEmpty => _requests.IsEmpty;
 
     public void Enqueue(in CommandRequest request)
         => _requests.Enqueue(request);
 
     public int Apply(World world)
     {
-        if (_requests.IsEmpty) return 0;
+        if (world is { IsDisposed: false, Actor: null }) return Drain(world);
+        if (IsEmpty) return 0;
 
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
+        return Drain(world);
+    }
 
+    private int Drain(World world)
+    {
         var count = 0;
         while (!world.IsDisposed && _requests.TryDequeue(out var request)) {
             request.Executor(world, request.Target, request.Command);
