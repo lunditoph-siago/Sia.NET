@@ -5,12 +5,6 @@ public abstract class AddonSystemBase(
     SystemChain? children = null)
     : SystemBase(matcher, trigger, filter, children)
 {
-    // Worlds retain the registration identity, never the system or its dependencies.
-    internal sealed class AddonOwner
-    {
-        public readonly HashSet<int> Slots = [];
-    }
-
     private readonly AddonOwner _owner = new();
 
     protected TAddon AddAddon<TAddon>(World world)

@@ -1,0 +1,71 @@
+namespace Sia.Tests.Worlds;
+
+public class AddonOwnerTests
+{
+    private sealed class First : IAddon;
+    private sealed class Second : IAddon;
+    private sealed class Third : IAddon;
+
+    [Fact]
+    public void RemoveAddons_PreservesRegistrationsMadeDuringRemoval()
+    {
+        using var world = new World();
+        using var other = new World();
+        var owner = new AddonOwner();
+        var first = world.AddAddon(static () => new First(), owner);
+        var second = world.AddAddon(static () => new Second(), owner);
+        var unrelated = world.AddAddon(static () => new Third());
+        var external = other.AddAddon(static () => new Second(), owner);
+        IAddon? replacement = null;
+        world.OnAddonRemoved += ReplaceRemaining;
+
+        world.RemoveAddons(owner);
+
+        Assert.Same(replacement, Assert.Single(world.Addons, addon => addon != unrelated));
+        Assert.Same(unrelated, world.GetAddon<Third>());
+        Assert.Same(external, other.GetAddon<Second>());
+        world.RemoveAddons(owner);
+        Assert.Same(unrelated, Assert.Single(world.Addons));
+        other.RemoveAddons(owner);
+        Assert.Empty(other.Addons);
+
+        void ReplaceRemaining(IAddon removed)
+        {
+            world.OnAddonRemoved -= ReplaceRemaining;
+            if (removed == first) {
+                Assert.True(world.RemoveAddon<Second>());
+                replacement = world.AddAddon(() => second, owner);
+            }
+            else {
+                Assert.Same(second, removed);
+                Assert.True(world.RemoveAddon<First>());
+                replacement = world.AddAddon(() => first, owner);
+            }
+        }
+    }
+
+    [Fact]
+    public void RemoveAddons_ReportsFailuresAfterCleaningEveryOwnedRegistration()
+    {
+        using var world = new World();
+        var owner = new AddonOwner();
+        var other = new AddonOwner();
+        var failure = new InvalidOperationException("removal observer");
+        world.AddAddon(static () => new First(), owner);
+        world.AddAddon(static () => new Second(), owner);
+        var unrelated = world.AddAddon(static () => new Third(), other);
+        world.OnAddonRemoved += FailOnce;
+
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => world.RemoveAddons(owner)));
+        Assert.Same(unrelated, Assert.Single(world.Addons));
+        world.RemoveAddons(owner);
+        world.RemoveAddons(other);
+        Assert.Empty(world.Addons);
+
+        void FailOnce(IAddon _)
+        {
+            world.OnAddonRemoved -= FailOnce;
+            throw failure;
+        }
+    }
+}
