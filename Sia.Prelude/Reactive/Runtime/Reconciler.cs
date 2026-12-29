@@ -110,11 +110,12 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         catch (Exception error) {
             _roots.Remove(identity.Value);
             var operation = (Owner: this, Cell: cell, Identity: identity);
-            return Outcome<Exception>.Failure(error)
+            var result = Outcome<Exception>.Failure(error)
                 .Attempt(operation,
                     static (in (Reconciler Owner, Entity Cell, NodeIdentity Identity) value)
-                        => value.Owner.DestroyCell(value.Cell, value.Identity))
-                .ThrowFailure<MountHandle<TSpec>>();
+                        => value.Owner.DestroyCell(value.Cell, value.Identity));
+            // Pending setups for other roots must wait for the next flush.
+            return DrainEffectCleanups(result).ThrowFailure<MountHandle<TSpec>>();
         }
     }
 
