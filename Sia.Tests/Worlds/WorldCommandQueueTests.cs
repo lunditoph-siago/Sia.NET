@@ -7,6 +7,9 @@ public class WorldCommandQueueTests
         public void Execute(World world, Entity target) => Run(target);
     }
 
+    private static CommandRequest Increment(Entity target)
+        => CommandRequest.Create(target, new Command(static entity => entity.Get<int>()++));
+
     private sealed class CommandRecorder : IEventListener<Entity>
     {
         public List<int> Values { get; } = [];
@@ -28,7 +31,7 @@ public class WorldCommandQueueTests
         world.Dispatcher.Listen(recorder);
         var failure = new InvalidOperationException("command failed");
         var queue = world.Commands;
-        queue.Enqueue(CommandRequest.Create(target, new Command(static entity => entity.Get<int>()++)));
+        queue.Enqueue(Increment(target));
         queue.Enqueue(new CommandRequest(target, new Command(_ => throw failure)));
         queue.Enqueue(CommandRequest.Create(target, new Command(static entity => entity.Destroy())));
 
@@ -42,5 +45,48 @@ public class WorldCommandQueueTests
         Assert.Equal([8], recorder.Values);
         Assert.Equal(0, queue.Count);
         Assert.Equal(0, queue.Apply(world));
+    }
+
+    [Fact]
+    public void Apply_RejectsOutsideExecutionAndDrainsOnTheActorThread()
+    {
+        using var world = new World();
+        using var stage = SystemChain.Empty.CreateStage(world);
+        var target = world.Create(HList.From(0));
+        var recorder = new CommandRecorder();
+        world.Dispatcher.Listen(recorder);
+        var queue = world.Commands;
+        using var actor = new WorldActor(world);
+        try {
+            Assert.Throws<InvalidOperationException>(() => stage.Tick());
+            Assert.Equal(0, queue.Apply(world));
+            queue.Enqueue(Increment(target));
+            Assert.Throws<InvalidOperationException>(() => queue.Apply(world));
+            Assert.Equal(1, queue.Count);
+            Assert.Empty(recorder.Values);
+            actor.PostTick(stage);
+        }
+        finally {
+            actor.Complete();
+            actor.Run();
+        }
+
+        actor.ThrowIfFailed();
+        Assert.Equal([1], recorder.Values);
+        Assert.Equal(0, queue.Count);
+    }
+
+    [Fact]
+    public void Apply_RejectsPendingWorkAfterDisposalWithoutConsumingIt()
+    {
+        var world = new World();
+        var target = world.Create(HList.From(0));
+        var queue = world.Commands;
+        world.Dispose();
+
+        Assert.Equal(0, queue.Apply(world));
+        queue.Enqueue(Increment(target));
+        Assert.Throws<ObjectDisposedException>(() => queue.Apply(world));
+        Assert.Equal(1, queue.Count);
     }
 }

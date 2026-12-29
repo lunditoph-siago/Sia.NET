@@ -72,6 +72,13 @@ public class EntityAddRemoveTests
         }
     }
 
+    private sealed class Creator(World world) : IGenericStructHandler<IHList>
+    {
+        public Entity? Result;
+        public void Handle<T>(in T value) where T : struct, IHList
+            => Result = world.Create(value);
+    }
+
     [Fact]
     public void Remove_PreservesNeighborsDuringMiddleAndHeadRemoval()
     {
@@ -83,7 +90,10 @@ public class EntityAddRemoveTests
         Assert.True(first.Contains<Tag>());
         Assert.Equal(new Position(1, 2), first.Get<Position>());
 
-        var middle = world.Create(HList.From(new Tag(), new Position(3, 4)));
+        var creator = new Creator(world);
+        new DynBundle().Add(new Position(3, 4)).Add(new Tag()).ToHList(creator);
+        var middle = creator.Result
+            ?? throw new InvalidOperationException("Dynamic bundle did not create an entity.");
         var last = world.Create(HList.From(new Tag(), new Position(5, 6)));
         first.Remove<Tag>();
         Assert.False(first.Contains<Tag>());
@@ -133,31 +143,53 @@ public class EntityAddRemoveTests
         Assert.Equal(new Position(1, 2), entity.Get<Position>());
     }
 
-    private sealed class Creator(World world) : IGenericStructHandler<IHList>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Add_PreservesTheSourceAndAllowsRetryWhenTheDestinationChangesWorld(bool native)
     {
-        public Entity? Result;
-        public void Handle<T>(in T value) where T : struct, IHList
-            => Result = world.Create(value);
-    }
-
-    [Fact]
-    public void Remove_LeavesRemainingComponentOnDynamicBundleEntity()
-    {
+        using var other = new World();
         using var world = new World();
-        var bundle = new DynBundle()
-            .Add(new Position(1, 2))
-            .Add(new Tag());
+        var entity = native ? world.CreateUnmanaged(HList.From(7)) : world.Create(HList.From(7));
+        var source = Assert.IsAssignableFrom<IReactiveEntityHost>(entity.Host);
+        EntityMigrationHandler rebind = (_, _) => DestinationStorage().OnInitialize(other);
 
-        var creator = new Creator(world);
-        bundle.ToHList(creator);
-        var entity = creator.Result
-            ?? throw new InvalidOperationException("Dynamic bundle did not create an entity.");
-        Assert.True(entity.Contains<Tag>());
-        Assert.Equal(new Position(1, 2), entity.Get<Position>());
+        // The first move creates the destination. Later moves reuse its storage.
+        AssertRejectedAndRetry(duringMove: true);
+        entity.Remove<long>();
+        AssertRejectedAndRetry(duringMove: false);
+        entity.Remove<long>();
+        AssertRejectedAndRetry(duringMove: true);
+        entity.Destroy();
+        Assert.Equal(0, world.Count);
 
-        entity.Remove<Tag>();
+        IEntityHost DestinationStorage()
+            => native ? world.GetUnmanagedArrayHost<HList<long, HList<int, EmptyHList>>>().InnerHost
+                : world.GetArrayHost<HList<long, HList<int, EmptyHList>>>().InnerHost;
 
-        Assert.False(entity.Contains<Tag>());
-        Assert.Equal(new Position(1, 2), entity.Get<Position>());
+        void AssertRejectedAndRetry(bool duringMove)
+        {
+            if (duringMove) source.OnEntityMovedOut += rebind;
+            else DestinationStorage().OnInitialize(other);
+
+            try {
+                Assert.Throws<InvalidOperationException>(() => entity.Add(42L));
+                Assert.Same(source, entity.Host);
+                Assert.Equal(0, entity.Slot);
+                Assert.Equal(entity, Assert.Single(source));
+                Assert.Equal(1, world.Count);
+                Assert.Equal(7, entity.Get<int>());
+                Assert.Same(other, DestinationStorage().World);
+                Assert.Empty(DestinationStorage());
+            }
+            finally {
+                if (duringMove) source.OnEntityMovedOut -= rebind;
+                DestinationStorage().OnInitialize(world);
+            }
+
+            entity.Add(42L);
+            Assert.Equal(42L, entity.Get<long>());
+            Assert.Equal(7, entity.Get<int>());
+        }
     }
 }
