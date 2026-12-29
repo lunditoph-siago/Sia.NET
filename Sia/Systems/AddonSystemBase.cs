@@ -5,21 +5,18 @@ public abstract class AddonSystemBase(
     SystemChain? children = null)
     : SystemBase(matcher, trigger, filter, children)
 {
-    private readonly Dictionary<Type, Action<World>> _addonRemovers = [];
+    // Worlds retain the registration identity, never the system or its dependencies.
+    internal sealed class AddonOwner
+    {
+        public readonly HashSet<int> Slots = [];
+    }
+
+    private readonly AddonOwner _owner = new();
 
     protected TAddon AddAddon<TAddon>(World world)
         where TAddon : class, IAddon, new()
-    {
-        _addonRemovers.TryAdd(typeof(TAddon),
-            static world => world.RemoveAddon<TAddon>());
-        return world.AddAddon(static () => new TAddon());
-    }
+        => world.AddAddon(static () => new TAddon(), _owner);
 
     public override void Uninitialize(World world)
-    {
-        foreach (var remover in _addonRemovers.Values) {
-            remover(world);
-        }
-        _addonRemovers.Clear();
-    }
+        => world.RemoveAddons(_owner);
 }

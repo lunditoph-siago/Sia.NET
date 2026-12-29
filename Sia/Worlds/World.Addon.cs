@@ -1,6 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
+using AddonOwner = Sia.AddonSystemBase.AddonOwner;
+
 namespace Sia;
 
 public partial class World
@@ -20,6 +22,7 @@ public partial class World
     }
 
     private IAddon?[] _addons = [];
+    private Dictionary<int, AddonOwner>? _addonOwners;
     private readonly HashSet<int> _addonOperations = [];
     private bool _clearingAddons;
     private int _addonCount;
@@ -37,6 +40,10 @@ public partial class World
     }
 
     public TAddon AddAddon<TAddon>(Func<TAddon> create)
+        where TAddon : class, IAddon
+        => AddAddon(create, owner: null);
+
+    internal TAddon AddAddon<TAddon>(Func<TAddon> create, AddonOwner? owner)
         where TAddon : class, IAddon
     {
         EnsureOwnerThread();
@@ -62,6 +69,10 @@ public partial class World
             }
             addon = create();
             addon.OnInitialize(this);
+            if (owner is not null) {
+                owner.Slots.Add(index);
+                (_addonOwners ??= []).Add(index, owner);
+            }
             _addons[index] = addon;
             _addonCount++;
         }
@@ -75,15 +86,30 @@ public partial class World
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool RemoveAddon<TAddon>()
         where TAddon : class, IAddon
+        => RemoveAddon(WorldAddonIndexer<TAddon>.Index);
+
+    internal void RemoveAddons(AddonOwner owner)
     {
         EnsureOwnerThread();
-        var index = WorldAddonIndexer<TAddon>.Index;
+        if (_addonOwners is not { Count: > 0 } owners) return;
+        // A system may serve multiple worlds. Removal callbacks may also replace a later slot.
+        foreach (var index in owner.Slots.ToArray()) {
+            if (owners.TryGetValue(index, out var current) && ReferenceEquals(current, owner)) {
+                RemoveAddon(index);
+            }
+        }
+    }
+
+    private bool RemoveAddon(int index)
+    {
+        EnsureOwnerThread();
         var addons = _addons;
         if ((uint)index >= (uint)addons.Length || addons[index] is not { } addon) return false;
         if (addon is Scheduler { DisposalErrorMessage: { } message }) {
             throw new InvalidOperationException(message);
         }
         _addonOperations.Add(index);
+        _addonOwners?.Remove(index);
         addons[index] = null;
         _addonCount--;
         try {
@@ -168,6 +194,7 @@ public partial class World
             }
         }
         _addons = [];
+        _addonOwners?.Clear();
         _addonCount = 0;
 
         _clearingAddons = true;
