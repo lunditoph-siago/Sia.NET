@@ -117,7 +117,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         World = world;
         if (GetType() == typeof(ArrayEntityHost<TEntity>) && TEntity.IsStandard
             && Storage is ArrayBuffer<TEntity> arrayBuffer) {
-            arrayBuffer.EnablePooling(world);
+            arrayBuffer.EnablePooling(world.StorageGrowth);
         }
     }
 
