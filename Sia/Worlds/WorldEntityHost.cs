@@ -9,6 +9,7 @@ using static Sia.WorldHostUtils;
 internal interface IWorldEntityHost : IReactiveEntityHost
 {
     new World World { get; }
+    bool HasForeignStorage { get; }
     bool HasMigrationObservers { get; }
 }
 
@@ -63,10 +64,15 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
 
     internal bool IsDisposed { get; private set; }
 
+    private bool HasForeignStorage
+        => (ManagedHost?.World ?? NativeHost?.World) is { } owner && !ReferenceEquals(owner, World);
+
+    bool IWorldEntityHost.HasForeignStorage => HasForeignStorage;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateDestination(World source, bool storageClosed)
     {
-        if (!ReferenceEquals(World, source)) {
+        if (!ReferenceEquals(World, source) || HasForeignStorage) {
             throw new InvalidOperationException("Migration destination belongs to another world.");
         }
         ObjectDisposedException.ThrowIf(IsDisposed || storageClosed || World.IsClosingHost(this), this);
