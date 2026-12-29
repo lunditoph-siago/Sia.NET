@@ -280,6 +280,9 @@ public partial class World
         try {
             var host = create(this);
             ArgumentNullException.ThrowIfNull(host);
+            if (host.World is { } owner && !ReferenceEquals(owner, this)) {
+                throw new ArgumentException("The host belongs to a different world.", nameof(create));
+            }
             var page = index / HostPageSize;
             if (page >= _hostPages.Length) {
                 Array.Resize(ref _hostPages, Math.Max(page + 1, _hostPages.Length * 2));
