@@ -87,6 +87,41 @@ public sealed class TickCommandTests
     }
 
     [Fact]
+    public void ActorTick_RejectsOutsideExecutionAndDrainsOnTheOwner()
+    {
+        using var world = new World();
+        using var stage = SystemChain.Empty.CreateStage(world);
+        var target = world.Create(HList.From(0));
+        using var actor = new WorldActor(world);
+        try {
+            Assert.Throws<InvalidOperationException>(() => stage.Tick());
+            Assert.Equal(0, world.Commands.Apply(world));
+            world.Commands.Enqueue(CommandRequest.Create(target, new Increment()));
+            Assert.Throws<InvalidOperationException>(() => world.Commands.Apply(world));
+            Assert.Equal(1, world.Commands.Count);
+            actor.PostTick(stage);
+        }
+        finally {
+            actor.Complete();
+            actor.Run();
+        }
+        actor.ThrowIfFailed();
+        Assert.Equal(0, world.Commands.Count);
+    }
+
+    [Fact]
+    public void Apply_AfterDisposalRejectsPendingWorkWithoutConsumingIt()
+    {
+        var world = new World();
+        var target = world.Create(HList.From(0));
+        world.Dispose();
+        Assert.Equal(0, world.Commands.Apply(world));
+        world.Commands.Enqueue(CommandRequest.Create(target, new Increment()));
+        Assert.Throws<ObjectDisposedException>(() => world.Commands.Apply(world));
+        Assert.Equal(1, world.Commands.Count);
+    }
+
+    [Fact]
     public void ScopeCopies_ShareOneCommitAndAllowExplicitApply()
     {
         using var world = new World();
@@ -126,10 +161,39 @@ public sealed class TickCommandTests
         Assert.Equal(1, target.Get<int>());
     }
 
-    [Fact]
-    public void ConcurrentTick_IsRejectedUntilTheOwnerExits()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmptyTick_RespectsTheOuterScopeAndDrainsPendingCommands(bool useScheduler)
     {
         using var world = new World();
+        using var stage = SystemChain.Empty.CreateStage(world);
+        var scheduler = world.AcquireAddon<Scheduler>();
+        var target = world.Create(HList.From(0));
+        using (var scope = new World.TickScope(world)) {
+            world.Commands.Enqueue(CommandRequest.Create(target, new Increment()));
+            Tick();
+            Assert.Equal(0, target.Get<int>());
+        }
+
+        Tick();
+        Assert.Equal(1, target.Get<int>());
+        Assert.Equal(0, world.Commands.Count);
+
+        void Tick()
+        {
+            if (useScheduler) scheduler.TickSchedule(Label);
+            else stage.Tick();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConcurrentTick_IsRejectedUntilTheOwnerExits(bool useScheduler)
+    {
+        using var world = new World();
+        using var stage = SystemChain.Empty.CreateStage(world);
         var scheduler = world.AcquireAddon<Scheduler>();
         using (var scope = new World.TickScope(world)) {
             Assert.IsType<InvalidOperationException>(TickOnWorker());
@@ -140,7 +204,10 @@ public sealed class TickCommandTests
         {
             Exception? failure = null;
             var worker = new Thread(() => {
-                failure = Xunit.Record.Exception(() => scheduler.Tick());
+                failure = Xunit.Record.Exception(() => {
+                    if (useScheduler) scheduler.Tick();
+                    else stage.Tick();
+                });
             }) { IsBackground = true };
             worker.Start();
             Assert.True(worker.Join(TimeSpan.FromSeconds(5)));

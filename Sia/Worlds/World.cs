@@ -11,11 +11,21 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public int Version { get; internal set; }
 
     public WorldDispatcher Dispatcher { get; }
-    public IWorldCommandQueue Commands { get; } = new WorldCommandQueue();
+    public IWorldCommandQueue Commands => _commands;
 
+    private readonly WorldCommandQueue _commands = new();
     private int _tickThread;
     private bool _tickCommitted;
     private long _tickGeneration;
+
+    internal bool CanSkipTick {
+        get {
+            var thread = Volatile.Read(ref _tickThread);
+            if (thread != 0) return thread == Environment.CurrentManagedThreadId;
+            // A different thread could have drained the queue while entering its tick.
+            return _commands.IsEmpty && Volatile.Read(ref _tickThread) == 0;
+        }
+    }
 
     internal readonly ref struct Tick
     {
@@ -34,7 +44,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
         public void Commit()
         {
-            if (Owner is { } world) world.Commands.Apply(world);
+            if (Owner is { } world) world._commands.Apply(world);
         }
 
         public void Dispose()

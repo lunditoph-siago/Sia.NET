@@ -269,8 +269,9 @@ public sealed class Scheduler : IAddon, IDisposable
 
     public void Tick(CancellationToken cancellation = default)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-        using var tick = BeginTick();
+        if (!ShouldTick()) return;
+        using var tick = new World.Tick(_world);
+        _phase = SchedulerPhase.BeginTick;
         var context = new WorldContext(_world, cancellation);
         try {
             var sources = GetSourceSnapshot();
@@ -299,20 +300,19 @@ public sealed class Scheduler : IAddon, IDisposable
             tick.Commit();
         }
         finally {
-            _phase = SchedulerPhase.Idle;
-            CompactRegistrations();
+            EndTick();
         }
     }
 
     public void TickSchedule(
         ScheduleLabel label, CancellationToken cancellation = default)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-        using var tick = BeginTick();
+        if (!ShouldTick()) return;
+        using var tick = new World.Tick(_world);
+        _phase = SchedulerPhase.BeforeSchedule;
         var context = new WorldContext(_world, cancellation);
         try {
             var sources = GetSourceSnapshot();
-            _phase = SchedulerPhase.BeforeSchedule;
             foreach (var registration in sources) {
                 registration.Source?.OnBeforeSchedule(label);
             }
@@ -325,8 +325,7 @@ public sealed class Scheduler : IAddon, IDisposable
             tick.Commit();
         }
         finally {
-            _phase = SchedulerPhase.Idle;
-            CompactRegistrations();
+            EndTick();
         }
     }
 
@@ -411,17 +410,22 @@ public sealed class Scheduler : IAddon, IDisposable
         NotifyEntryDetached(entry, slot.Label);
     }
 
-    private World.Tick BeginTick()
+    private bool ShouldTick()
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         _world.EnsureOwnerThread();
         if (_phase != SchedulerPhase.Idle || _lifecycleCallbackDepth != 0) {
             throw new InvalidOperationException(
                 "Scheduler ticks cannot be nested or started from a lifecycle callback.");
         }
         ObjectDisposedException.ThrowIf(_world.IsDisposed, _world);
-        var tick = new World.Tick(_world);
-        _phase = SchedulerPhase.BeginTick;
-        return tick;
+        return _slots.Count != 0 || _sourceRegistrations.Count != 0 || !_world.CanSkipTick;
+    }
+
+    private void EndTick()
+    {
+        _phase = SchedulerPhase.Idle;
+        if (_sourcesNeedCompaction || _dirtyEntrySlots.Count != 0) CompactRegistrations();
     }
 
     private RuntimePlan GetSlotPlan(ScheduleSlot slot)
