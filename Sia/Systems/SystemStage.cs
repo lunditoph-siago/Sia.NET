@@ -567,7 +567,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         if (_state != StageState.Idle) {
             throw new InvalidOperationException("The system stage is already executing.");
         }
-        using var tick = applyCommands ? new World.TickScope(world) : default;
+        using var tick = applyCommands ? new World.Tick(world) : default;
         _state = StageState.Executing;
 
         Exception? executionError = null;

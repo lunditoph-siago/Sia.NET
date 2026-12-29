@@ -411,14 +411,15 @@ public sealed class Scheduler : IAddon, IDisposable
         NotifyEntryDetached(entry, slot.Label);
     }
 
-    private World.TickScope BeginTick()
+    private World.Tick BeginTick()
     {
         _world.EnsureOwnerThread();
         if (_phase != SchedulerPhase.Idle || _lifecycleCallbackDepth != 0) {
             throw new InvalidOperationException(
                 "Scheduler ticks cannot be nested or started from a lifecycle callback.");
         }
-        var tick = new World.TickScope(_world);
+        ObjectDisposedException.ThrowIf(_world.IsDisposed, _world);
+        var tick = new World.Tick(_world);
         _phase = SchedulerPhase.BeginTick;
         return tick;
     }

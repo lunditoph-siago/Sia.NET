@@ -14,49 +14,67 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public IWorldCommandQueue Commands { get; } = new WorldCommandQueue();
 
     private int _tickThread;
-    private uint _tickGeneration;
+    private bool _tickCommitted;
+    private long _tickGeneration;
 
-    public ref struct TickScope
+    internal readonly ref struct Tick
     {
-        private World? _owner;
-        private readonly uint _generation;
-
-        public readonly World? Owner
-            => _owner is { } world && Volatile.Read(ref world._tickGeneration) == _generation
-                ? world : null;
+        public World? Owner { get; }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public TickScope(World world)
+        public Tick(World world)
         {
-            ArgumentNullException.ThrowIfNull(world);
-            world.EnsureOwnerThread();
-            ObjectDisposedException.ThrowIf(world.IsDisposed, world);
-
             var thread = Environment.CurrentManagedThreadId;
-            var active = Interlocked.CompareExchange(ref world._tickThread, thread, 0);
-            if (active != 0 && active != thread) {
+            if (Volatile.Read(ref world._tickThread) == thread) return;
+            if (Interlocked.CompareExchange(ref world._tickThread, thread, 0) != 0) {
                 throw new InvalidOperationException("The world is ticking on another thread.");
             }
-            if (active == 0) {
-                _owner = world;
-                _generation = unchecked(Volatile.Read(ref world._tickGeneration) + 1);
-                Volatile.Write(ref world._tickGeneration, _generation);
-            }
+            Owner = world;
         }
 
-        public readonly void Commit()
+        public void Commit()
         {
             if (Owner is { } world) world.Commands.Apply(world);
         }
 
         public void Dispose()
         {
-            if (_owner is not { } world) return;
-            _owner = null;
-            if (Volatile.Read(ref world._tickGeneration) == _generation) {
-                Volatile.Write(ref world._tickGeneration, unchecked(_generation + 1));
-                Volatile.Write(ref world._tickThread, 0);
-            }
+            if (Owner is { } world) Volatile.Write(ref world._tickThread, 0);
+        }
+    }
+
+    public ref struct TickScope
+    {
+        private Tick _tick;
+        private readonly long _generation;
+
+        public readonly World? Owner
+            => _tick.Owner is { } world && Volatile.Read(ref world._tickGeneration) == _generation
+                ? world : null;
+
+        public TickScope(World world)
+        {
+            ArgumentNullException.ThrowIfNull(world);
+            world.EnsureOwnerThread();
+            ObjectDisposedException.ThrowIf(world.IsDisposed, world);
+            _tick = new Tick(world);
+            _generation = world._tickGeneration;
+        }
+
+        public readonly void Commit()
+        {
+            if (Owner is not { } world || world._tickCommitted) return;
+            world._tickCommitted = true;
+            _tick.Commit();
+        }
+
+        public void Dispose()
+        {
+            if (Owner is not { } world) return;
+            world._tickCommitted = false;
+            Volatile.Write(ref world._tickGeneration, unchecked(_generation + 1));
+            _tick.Dispose();
+            _tick = default;
         }
     }
 
