@@ -3,56 +3,43 @@ namespace Sia.Tests.Auxiliary;
 public class BlockingQueueTests
 {
     [Fact]
-    public void BlockingQueue_Enqueue_Test()
+    public void Complete_RejectsNewItemsButDrainsPendingItemsInOrder()
     {
         var queue = new BlockingQueue<int>();
         queue.Enqueue(1);
-
-        Assert.True(queue.TryPeek(out var result));
-        Assert.Equal(1, result);
-    }
-
-    [Fact]
-    public void BlockingQueue_Complete_Test()
-    {
-        var queue = new BlockingQueue<int>();
-        queue.Complete();
-
-        Assert.Throws<InvalidOperationException>(() => queue.Enqueue(1));
-    }
-
-    [Fact]
-    public async Task BlockingQueue_Complete_UnblocksDequeue_Test()
-    {
-        var queue = new BlockingQueue<int>();
-        var task = Task.Run(() => Assert.False(queue.Dequeue(out _)));
+        queue.Enqueue(2);
+        Assert.True(queue.TryPeek(out var head));
+        Assert.Equal(1, head);
 
         queue.Complete();
-        await task;
+        Assert.Throws<InvalidOperationException>(() => queue.Enqueue(3));
+        Assert.True(queue.Dequeue(out var first));
+        Assert.Equal(1, first);
+        Assert.True(queue.TryDequeue(out var second));
+        Assert.Equal(2, second);
+        Assert.False(queue.Dequeue(out _));
     }
 
-    [Fact]
-    public async Task BlockingQueue_Dequeue_BlocksUntilItemIsAvailable_Test()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Dequeue_WaitsForAnItemOrCompletion(bool enqueue)
     {
         var queue = new BlockingQueue<int>();
-        using var reachedDequeue = new ManualResetEventSlim();
-        var dequeued = new TaskCompletionSource<(bool Success, int Item)>();
-
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = Task.Run(() => {
-            reachedDequeue.Set();
+            started.SetResult();
             var success = queue.Dequeue(out var item);
-            dequeued.SetResult((success, item));
+            return (success, item);
         });
 
-        reachedDequeue.Wait();
-        Assert.False(dequeued.Task.IsCompleted);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(worker.IsCompleted);
+        if (enqueue) queue.Enqueue(2);
+        else queue.Complete();
 
-        queue.Enqueue(2);
-
-        var (success, item) = await dequeued.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(success);
-        Assert.Equal(2, item);
-
-        await worker;
+        var result = await worker.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(enqueue, result.success);
+        Assert.Equal(enqueue ? 2 : 0, result.item);
     }
 }

@@ -8,7 +8,7 @@ using FailingTree = global::Sia.Reactive.Group<
 
 namespace Sia.Tests.Reactive;
 
-public class ReconcilerLifecycleTests(QueryTestHelpers helpers) : IClassFixture<QueryTestHelpers>
+public class ReconcilerLifecycleTests
 {
     [Fact]
     public void MountStateUpdateAndUnmount_PreserveOutputOwnership()
@@ -18,7 +18,7 @@ public class ReconcilerLifecycleTests(QueryTestHelpers helpers) : IClassFixture<
         var probe = new LifecycleProbe();
 
         var mount = reconciler.Mount(new LifecycleSpec(probe));
-        var output = helpers.FindSingle<ReactiveValue>(world);
+        var output = world.FindSingle<ReactiveValue>();
 
         Assert.Equal(1, world.Count);
 
@@ -26,7 +26,7 @@ public class ReconcilerLifecycleTests(QueryTestHelpers helpers) : IClassFixture<
         probe.State.Set(3);
         reconciler.Flush();
 
-        Assert.Equal(output, helpers.FindSingle<ReactiveValue>(world));
+        Assert.Equal(output, world.FindSingle<ReactiveValue>());
         Assert.Equal(3, output.Get<ReactiveValue>().Value);
         Assert.Equal(2, probe.Expansions);
 
@@ -58,7 +58,7 @@ public class ReconcilerLifecycleTests(QueryTestHelpers helpers) : IClassFixture<
 
         current.Update(new HandleSpec(3));
         reconciler.Flush();
-        Assert.Equal(3, helpers.FindSingle<ReactiveValue>(world).Get<ReactiveValue>().Value);
+        Assert.Equal(3, world.FindSingle<ReactiveValue>().Get<ReactiveValue>().Value);
     }
 
     [Fact]
@@ -95,32 +95,26 @@ public class ReconcilerLifecycleTests(QueryTestHelpers helpers) : IClassFixture<
     }
 
     [Fact]
-    public void FunctionSpecUsesTheSameValueReconciliationPath()
+    public void FunctionSpec_RecoversFromAMissingExpansionAndUpdatesInPlace()
     {
         using var world = new World();
         var reconciler = world.AcquireAddon<Reconciler>();
+        var error = Assert.Throws<InvalidOperationException>(
+            () => reconciler.Mount(default(Spec<int, EntityTerm<ValueList, UnitTerm>>)));
+        Assert.Contains("does not define an expansion", error.Message);
+        Assert.Equal(0, world.Count);
+
         var mount = reconciler.Mount(
             Spec.Of<int, EntityTerm<ValueList, UnitTerm>>(4, ExpandValue));
-        var output = helpers.FindSingle<ReactiveValue>(world);
+        var output = world.FindSingle<ReactiveValue>();
 
         mount.Update(Spec.Of<int, EntityTerm<ValueList, UnitTerm>>(5, ExpandValue));
         reconciler.Flush();
 
-        Assert.Equal(output, helpers.FindSingle<ReactiveValue>(world));
+        Assert.Equal(output, world.FindSingle<ReactiveValue>());
         Assert.Equal(5, output.Get<ReactiveValue>().Value);
-    }
 
-    [Fact]
-    public void DefaultFunctionSpecFailsClearlyAndRollsBackItsCell()
-    {
-        using var world = new World();
-        var reconciler = world.AcquireAddon<Reconciler>();
-
-        var error = Assert.Throws<InvalidOperationException>(
-            () => reconciler.Mount(default(
-                Spec<int, EntityTerm<ValueList, UnitTerm>>)));
-
-        Assert.Contains("does not define an expansion", error.Message);
+        mount.Unmount();
         Assert.Equal(0, world.Count);
     }
 
@@ -128,7 +122,6 @@ public class ReconcilerLifecycleTests(QueryTestHelpers helpers) : IClassFixture<
         in int value,
         in ExpandContext context)
         => Term.Entity(HList.From(new ReactiveValue(value)));
-
 }
 
 public readonly record struct ReactiveValue(int Value);

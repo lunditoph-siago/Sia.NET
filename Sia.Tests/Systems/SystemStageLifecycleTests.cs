@@ -44,16 +44,6 @@ public class SystemStageLifecycleTests
         }
     }
 
-    private sealed class CountingReactiveSystem() : SystemBase(
-        Matchers.Any,
-        EventUnion.Of<ProbeEvent>())
-    {
-        public int ExecutionCount { get; private set; }
-
-        public override void Execute(WorldContext context, IEntityQuery query)
-            => ExecutionCount++;
-    }
-
     private sealed class AddedReactiveSystem(IEntityMatcher matcher)
         : SystemBase(matcher, EventUnion.Of<WorldEvents.Add>());
 
@@ -142,41 +132,32 @@ public class SystemStageLifecycleTests
     }
 
     [Fact]
-    public void ExecuteFailureRestoresReactiveCollectionForTheNextTick()
+    public void ReactiveCollectionTracksOnlyLiveEntitiesAfterFailedTick()
     {
         using var world = new World();
-        var entity = world.Create(HList.From(new ProbeComponent()));
+        var first = world.Create(HList.From(new ProbeComponent()));
+        var target = world.Create(HList.From(new ProbeComponent()));
         var system = new ThrowOnceReactiveSystem();
         using var stage = SystemChain.Empty
             .Add(SystemId.Func("reactive"), () => system)
             .CreateStage(world);
 
-        world.Send(entity, new ProbeEvent());
+        world.Send(target, new ProbeEvent());
         Assert.Throws<InvalidOperationException>(() => stage.Tick());
-
-        world.Send(entity, new ProbeEvent());
+        world.Send(target, new ProbeEvent());
         stage.Tick();
-
         Assert.Equal(2, system.ExecutionCount);
-    }
-
-    [Fact]
-    public void ReleasedEntityIsUncollectedAfterItsSlotChanges()
-    {
-        using var world = new World();
-        var first = world.Create(HList.From(new ProbeComponent()));
-        var target = world.Create(HList.From(new ProbeComponent()));
-        var system = new CountingReactiveSystem();
-        using var stage = SystemChain.Empty
-            .Add(SystemId.Func("reactive"), () => system)
-            .CreateStage(world);
 
         world.Send(target, new ProbeEvent());
         first.Destroy();
         target.Destroy();
         stage.Tick();
+        Assert.Equal(2, system.ExecutionCount);
 
-        Assert.Equal(0, system.ExecutionCount);
+        var replacement = world.Create(HList.From(new ProbeComponent()));
+        world.Send(replacement, new ProbeEvent());
+        stage.Tick();
+        Assert.Equal(3, system.ExecutionCount);
     }
 
     [Fact]
@@ -197,6 +178,25 @@ public class SystemStageLifecycleTests
 
         Assert.Equal(1, trigger.HandleCount);
         Assert.Equal(2, system.ObservedCount);
+
+        var otherHost = world.Create(HList.From(new ProbeComponent(), new Padding1()));
+        var unmatched = world.Create(HList.From(new Padding1()));
+        world.Send(otherHost, new ProbeEvent());
+        world.Send(unmatched, new ProbeEvent());
+        stage.Tick();
+        Assert.Equal(1, trigger.HandleCount);
+        Assert.Equal(3, system.ObservedCount);
+
+        world.Send(first, new ProbeEvent());
+        world.ClearHosts();
+        stage.Tick();
+        Assert.Equal(3, system.ObservedCount);
+
+        var replacement = world.Create(HList.From(new ProbeComponent()));
+        world.Send(replacement, new ProbeEvent());
+        stage.Tick();
+        Assert.Equal(1, trigger.HandleCount);
+        Assert.Equal(4, system.ObservedCount);
     }
 
     [Theory]

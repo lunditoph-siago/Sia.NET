@@ -31,26 +31,28 @@ public class EntityHandleSerializationTests
     }
 
     [Fact]
-    public void BinaryWorldSerializer_RoundTripsNullableEntityHandle()
+    public void BinaryWorldSerializer_RemapsLiveHandlesAndPreservesNull()
     {
         using var source = new World();
         var target = source.Create(HList.From(42));
         source.Create(HList.From(new SerializedEntityLink(target)));
+        source.Create(HList.From(new SerializedEntityLink(null)));
 
         var writer = new ArrayBufferWriter<byte>();
         BinaryWorldSerializer.Serialize(ref writer, source);
 
-        var payload = writer.WrittenMemory;
-        var sequence = new ReadOnlySequence<byte>(payload);
+        var sequence = new ReadOnlySequence<byte>(writer.WrittenMemory);
         using var restored = new World();
         BinaryWorldSerializer.Deserialize(ref sequence, restored);
 
         var entities = restored.Hosts.SelectMany(static host => host);
         var restoredTarget = entities.Single(entity => entity.Contains<int>());
-        var restoredSource = entities.Single(
-            entity => entity.Contains<SerializedEntityLink>());
+        var links = entities.Where(entity => entity.Contains<SerializedEntityLink>())
+            .Select(entity => entity.Get<SerializedEntityLink>().Target).ToArray();
 
-        Assert.Equal(restoredTarget, restoredSource.Get<SerializedEntityLink>().Target);
+        Assert.Equal(42, restoredTarget.Get<int>());
+        Assert.Single(links, link => link is null);
+        Assert.Equal(restoredTarget, Assert.Single(links, link => link.HasValue));
         Assert.Equal(0, sequence.Length);
     }
 }

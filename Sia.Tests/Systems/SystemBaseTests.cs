@@ -1,111 +1,104 @@
-using CommunityToolkit.HighPerformance.Buffers;
-
 namespace Sia.Tests.Systems;
 
 public partial class SystemBaseTests
 {
     public partial record struct VariableData([Sia] int Value);
-
     public partial record struct ConstData([Sia] int Value);
 
-    public class AssertSystem(int expected) : SystemBase(
-        Matchers.Of<VariableData>())
+    private sealed class RecordValues() : SystemBase(Matchers.Of<VariableData>())
+    {
+        public int[] Values { get; private set; } = [];
+
+        public override void Execute(WorldContext context, IEntityQuery query)
+        {
+            Values = new int[query.Count];
+            query.RecordSlices(Values, static (ref VariableData data, out int value) => value = data.Value);
+        }
+    }
+
+    private sealed class Increment() : SystemBase(Matchers.Of<VariableData>())
     {
         public override void Execute(WorldContext context, IEntityQuery query)
         {
-            using var mem = SpanOwner<int>.Allocate(query.Count);
-
-            query.RecordSlices(mem.DangerousGetArray(),
-                static (ref VariableData num, out int value) => { value = num.Value; });
-
-            Assert.All(mem.DangerousGetArray(), data => Assert.Equal(expected, data));
+            query.ForSlice(static (ref VariableData data) => data.Value++);
+            query.ForSliceOnParallel(static (ref VariableData data) => data.Value++);
         }
     }
 
-    public static class SingleComponentUpdateContext
+    private sealed class AddConstant() : SystemBase(Matchers.Of<VariableData, ConstData>())
     {
-        public class UpdateSingleComponentSystem()
-            : SystemBase(
-                Matchers.Of<VariableData>(),
-                children: SystemChain.Empty.Add<AssertSystem>(() => new(2)))
+        public override void Execute(WorldContext context, IEntityQuery query)
         {
-            public override void Execute(WorldContext context, IEntityQuery query)
-            {
-                query.ForSlice(static (ref VariableData c) => { c.Value++; });
-                query.ForSliceOnParallel(static (ref VariableData c) => { c.Value++; });
-            }
+            query.ForSlice(static (ref VariableData data, ref ConstData delta) => data.Value += delta.Value);
+            query.ForSliceOnParallel(static (ref VariableData data, ref ConstData delta) => data.Value += delta.Value);
         }
     }
 
-    public static class MultiComponentsUpdateContext
+    private sealed class ParallelIncrement : ParallelSystemBase<VariableData>
     {
-        public class UpdateMultiComponentsSystem()
-            : SystemBase(
-                Matchers.Of<VariableData, ConstData>(),
-                children: SystemChain.Empty.Add<AssertSystem>(() => new(2)))
-        {
-            public override void Execute(WorldContext context, IEntityQuery query)
-            {
-                query.ForSlice(static (ref VariableData c1, ref ConstData c2) => { c1.Value += c2.Value; });
-                query.ForSliceOnParallel(static (ref VariableData c1, ref ConstData c2) => { c1.Value += c2.Value; });
-            }
-        }
-
-        public class UpdateMultiComponentsWithTriggerSystem()
-            : SystemBase(
-                Matchers.Of<VariableData, ConstData>(),
-                EventUnion.Of<ConstData.SetValue>())
-        {
-            public override void Execute(WorldContext context, IEntityQuery query)
-            {
-                query.ForSlice(static (ref VariableData c1, ref ConstData c2) => { c1.Value += c2.Value; });
-                query.ForSliceOnParallel(static (ref VariableData c1, ref ConstData c2) => { c1.Value += c2.Value; });
-            }
-        }
+        protected override void HandleSlice(in WorldContext context, ref VariableData data) => data.Value++;
     }
 
     [Theory]
-    [InlineData(true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void ChildSeesBothSequentialAndParallelWrites(bool padding, bool withConstant)
+    {
+        using var fixture = new WorldFixture();
+        var child = new RecordValues();
+        var children = SystemChain.Empty.Add(() => child);
+        SystemChain updates;
+        if (withConstant) {
+            fixture.Prepare(new VariableData(), new ConstData(1), 100, padding);
+            updates = SystemChain.Empty.Add(() => new AddConstant { Children = children });
+        }
+        else {
+            fixture.Prepare(new VariableData(), 100, padding);
+            updates = SystemChain.Empty.Add(() => new Increment { Children = children });
+        }
+
+        using var stage = updates.CreateStage(fixture.World);
+        stage.Tick();
+
+        Assert.Equal(Enumerable.Repeat(2, 100), child.Values);
+    }
+
+    [Theory]
     [InlineData(false)]
-    public void SystemBaseSingleComponent_Match_Test(bool padding)
+    [InlineData(true)]
+    public void ParallelSystemFinishesBeforeTheNextSystemReads(bool padding)
     {
         using var fixture = new WorldFixture();
         fixture.Prepare(new VariableData(), 100, padding);
+        var next = new RecordValues();
+        using var stage = SystemChain.Empty
+            .Add<ParallelIncrement>()
+            .Add(() => next)
+            .CreateStage(fixture.World);
 
-        SystemChain.Empty
-            .Add<SingleComponentUpdateContext.UpdateSingleComponentSystem>()
-            .CreateStage(fixture.World)
-            .Tick();
-    }
+        stage.Tick();
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void SystemBaseMultiComponents_Match_Test(bool padding)
-    {
-        using var fixture = new WorldFixture();
-        fixture.Prepare(new VariableData(), new ConstData { Value = 1 }, 100, padding);
-
-        SystemChain.Empty
-            .Add<MultiComponentsUpdateContext.UpdateMultiComponentsSystem>()
-            .CreateStage(fixture.World)
-            .Tick();
+        Assert.Equal(Enumerable.Repeat(1, 100), next.Values);
     }
 
     [Fact]
-    public void SystemBaseMultiComponents_Trigger_Test()
+    public void TriggerAppliesEachChangeOnceAndIgnoresUnchangedEntities()
     {
-        using var fixture = new WorldFixture();
-        var entity = fixture.World.Create(HList.From(new VariableData(), new ConstData()));
+        using var world = new World();
+        var target = world.Create(HList.From(new VariableData(), new ConstData()));
+        var unchanged = world.Create(HList.From(new VariableData(7), new ConstData(3)));
+        using var stage = SystemChain.Empty
+            .Add(() => new AddConstant { Trigger = EventUnion.Of<ConstData.SetValue>() })
+            .CreateStage(world);
 
-        var stage = SystemChain.Empty
-            .Add<MultiComponentsUpdateContext.UpdateMultiComponentsWithTriggerSystem>()
-            .CreateStage(fixture.World);
-
-        entity.Execute(new ConstData.SetValue(1));
+        target.Execute(new ConstData.SetValue(1));
         stage.Tick();
+        Assert.Equal(2, new VariableData.View(target).Value);
 
-        // Assert
-        Assert.Equal(2, new VariableData.View(entity).Value);
+        stage.Tick();
+        Assert.Equal(2, new VariableData.View(target).Value);
+        Assert.Equal(7, new VariableData.View(unchanged).Value);
     }
 }

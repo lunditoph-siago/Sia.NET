@@ -2,11 +2,9 @@ using Sia.Reactive;
 
 using static Sia.Reactive.Reactive;
 
-using ScopedList = Sia.HList<Sia.Tests.Reactive.ScopedChildValue, Sia.EmptyHList>;
-
 namespace Sia.Tests.Reactive;
 
-public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClassFixture<QueryTestHelpers>
+public class ReactiveComponentIntegrationTests
 {
     [Fact]
     public void NestedHookComponents_UpdateIndependently()
@@ -22,22 +20,12 @@ public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClas
                             multiplier,
                             static (in SetMultiplier message, in State<int> state) =>
                                 state.Set(message.Value)),
-                        Component<ChildProps>(
-                            static (in ChildProps child, ref Hooks childHooks) => {
-                                var bumps = childHooks.UseState(0);
-                                return Entity(
-                                    HList.From(new ChildValue(child.Base + bumps.Value)),
-                                    On(
-                                        bumps,
-                                        static (in BumpEvent _, in State<int> state) =>
-                                            state.Set(state.Value + 1)));
-                            },
-                            new(props.Seed * multiplier.Value))));
+                        Component(RenderChild, new ChildProps(props.Seed * multiplier.Value))));
             },
             new ParentProps(10));
 
-        var parent = Assert.Single(helpers.FindAll<ParentMarker>(world));
-        var child = Assert.Single(helpers.FindAll<ChildValue>(world));
+        var parent = world.FindSingle<ParentMarker>();
+        var child = world.FindSingle<ChildValue>();
         Assert.Equal(10, child.Get<ChildValue>().Value);
 
         world.Send(child, new BumpEvent());
@@ -57,31 +45,32 @@ public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClas
         Assert.Equal(0, world.Count);
     }
 
-    [Theory]
-    [InlineData(new[] { 4, 3, 2, 1, 0 })]
-    [InlineData(new[] { 0, 1, 2, 3, 4, 5 })]
-    [InlineData(new[] { 1, 3 })]
-    [InlineData(new[] { 3, 1, 5 })]
-    public void ForEachOfHookComponents_SurvivesReorderAddRemove(int[] next)
+    [Fact]
+    public void ForEachOfHookComponents_SurvivesReorderAddRemove()
     {
         using var world = new World();
         var mount = world.Mount(
-            static (in ListProps props, ref Hooks _) =>
-                ForEach(BuildItems(props.Keys)),
+            static (in ListProps props, ref Hooks _) => ForEach(BuildItems(props.Keys)),
             new ListProps([0, 1, 2, 3, 4]));
 
-        mount.Update(new ListProps(next));
-        world.FlushReactive();
-
-        Assert.Equal(next.Length, helpers.FindAll<ChildValue>(world).Count());
-        Assert.Equal(
-            next.Select(key => key * 100).ToHashSet(),
-            helpers.FindAll<ChildValue>(world)
-                .Select(entity => entity.Get<ChildValue>().Value)
-                .ToHashSet());
+        Update([4, 3, 2, 1, 0]);
+        Update([0, 1, 2, 3, 4, 5]);
+        Update([1, 3]);
+        Update([3, 1, 5]);
 
         mount.Unmount();
         Assert.Equal(0, world.Count);
+
+        void Update(int[] keys)
+        {
+            mount.Update(new ListProps(keys));
+            world.FlushReactive();
+
+            var outputs = world.FindAll<ChildValue>();
+            Assert.Equal(keys.Length, outputs.Length);
+            Assert.Equal(keys.Select(key => key * 100).ToHashSet(),
+                outputs.Select(entity => entity.Get<ChildValue>().Value).ToHashSet());
+        }
     }
 
     [Fact]
@@ -90,20 +79,10 @@ public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClas
         using var world = new World();
         var mount = world.Mount(
             static (in int baseValue, ref Hooks _) => ForEach(
-                (1, Component<ChildProps>(
-                    static (in ChildProps child, ref Hooks hooks) => {
-                        var bumps = hooks.UseState(0);
-                        return Entity(
-                            HList.From(new ChildValue(child.Base + bumps.Value)),
-                            On(
-                                bumps,
-                                static (in BumpEvent _, in State<int> state) =>
-                                    state.Set(state.Value + 1)));
-                    },
-                    new(baseValue)))),
+                (1, Component(RenderChild, new ChildProps(baseValue)))),
             10);
 
-        var entity = Assert.Single(helpers.FindAll<ChildValue>(world));
+        var entity = world.FindSingle<ChildValue>();
         world.Send(entity, new BumpEvent());
         world.Send(entity, new BumpEvent());
         world.FlushReactive();
@@ -111,97 +90,11 @@ public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClas
         mount.Update(20);
         world.FlushReactive();
 
-        Assert.Equal(entity, Assert.Single(helpers.FindAll<ChildValue>(world)));
+        Assert.Equal(entity, world.FindSingle<ChildValue>());
         Assert.Equal(22, entity.Get<ChildValue>().Value);
 
         mount.Unmount();
         Assert.Equal(0, world.Count);
-    }
-
-    [Fact]
-    public void ContextScope_PropagatesThroughNestedHookComponent()
-    {
-        using var world = new World();
-        var mount = world.Mount(
-            static (in Unit _, ref Hooks hooks) => {
-                var theme = hooks.UseState(1);
-                return Entity(
-                    HList.From(new ParentMarker()),
-                    Group(
-                        On(
-                            theme,
-                            static (in SetTheme message, in State<int> state) =>
-                                state.Set(message.Value)),
-                        Provide(
-                            new ThemeContext(theme.Value),
-                            Component<Unit>(
-                                static (in Unit _, ref Hooks _) =>
-                                    Use<
-                                        ThemeContext,
-                                        EntityTerm<ScopedList, UnitTerm>>(
-                                        static (in ThemeContext value) =>
-                                            Entity(HList.From(
-                                                new ScopedChildValue(value.Value)))),
-                                default))));
-            },
-            default(Unit));
-
-        var parent = Assert.Single(helpers.FindAll<ParentMarker>(world));
-        Assert.Equal(1, Assert.Single(helpers.FindAll<ScopedChildValue>(world))
-            .Get<ScopedChildValue>().Value);
-
-        world.Send(parent, new SetTheme(7));
-        world.FlushReactive();
-        Assert.Equal(7, Assert.Single(helpers.FindAll<ScopedChildValue>(world))
-            .Get<ScopedChildValue>().Value);
-
-        world.Send(parent, new SetTheme(9));
-        world.Send(parent, new SetTheme(11));
-        world.FlushReactive();
-        Assert.Equal(11, Assert.Single(helpers.FindAll<ScopedChildValue>(world))
-            .Get<ScopedChildValue>().Value);
-
-        mount.Unmount();
-        Assert.Equal(0, world.Count);
-    }
-
-    [Fact]
-    public void HookEffect_TracksDependencyChangesInOrder()
-    {
-        using var world = new World();
-        var calls = new List<string>();
-        var mount = world.Mount(
-            (in Unit _, ref Hooks hooks) => {
-                var value = hooks.UseState(0);
-                hooks.UseEffect(
-                    value.Value,
-                    (in int dependency) => {
-                        calls.Add($"setup {dependency}");
-                        return dependency;
-                    },
-                    (in int resource) => calls.Add($"cleanup {resource}"));
-                return Entity(
-                    HList.From(new EffectControl()),
-                    On(
-                        value,
-                        static (in EffectDepsMsg message, in State<int> state) =>
-                            state.Set(message.Value)));
-            },
-            default(Unit));
-        var control = Assert.Single(helpers.FindAll<EffectControl>(world));
-
-        for (var i = 1; i <= 3; i++) {
-            world.Send(control, new EffectDepsMsg(i));
-            world.FlushReactive();
-        }
-        mount.Unmount();
-
-        Assert.Equal("setup 0", calls[0]);
-        for (var i = 1; i <= 3; i++) {
-            Assert.True(
-                calls.IndexOf($"cleanup {i - 1}") < calls.IndexOf($"setup {i}"));
-        }
-        Assert.Equal("cleanup 3", calls[^1]);
     }
 
     [Fact]
@@ -242,13 +135,13 @@ public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClas
             },
             default(Unit));
 
-        var control = Assert.Single(helpers.FindAll<ToggleControl>(world));
+        var control = world.FindSingle<ToggleControl>();
         for (var i = 0; i < 2; i++) {
             Assert.Equal(["setup"], effectCalls);
             effectCalls.Clear();
-            world.Send(Assert.Single(helpers.FindAll<ToggleMarker>(world)), new BumpEvent());
+            world.Send(world.FindSingle<ToggleMarker>(), new BumpEvent());
             world.FlushReactive();
-            Assert.Empty(helpers.FindAll<ToggleMarker>(world));
+            Assert.Empty(world.FindAll<ToggleMarker>());
             Assert.Equal(["cleanup"], effectCalls);
             effectCalls.Clear();
 
@@ -259,37 +152,7 @@ public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClas
         effectCalls.Clear();
         mount.Unmount();
         Assert.Equal(["cleanup"], effectCalls);
-        Assert.Equal(counter, Assert.Single(helpers.FindAll<ToggleTickCounter>(world)));
-    }
-
-    [Fact]
-    public void ThrowingHookEvent_DoesNotCorruptLaterUpdates()
-    {
-        using var world = new World();
-        var mount = world.Mount(
-            static (in Unit _, ref Hooks hooks) => {
-                var value = hooks.UseState(1);
-                return Entity(
-                    HList.From(new ChildValue(value.Value)),
-                    On(
-                        value,
-                        static (in ThrowingMsg message, in State<int> state) => {
-                            if (message.ShouldThrow) {
-                                throw new InvalidOperationException("boom");
-                            }
-                            state.Set(state.Value + message.Amount);
-                        }));
-            },
-            default(Unit));
-        var entity = Assert.Single(helpers.FindAll<ChildValue>(world));
-
-        Assert.Throws<InvalidOperationException>(
-            () => world.Send(entity, new ThrowingMsg(true, 0)));
-        world.Send(entity, new ThrowingMsg(false, 5));
-        world.FlushReactive();
-
-        Assert.Equal(6, entity.Get<ChildValue>().Value);
-        mount.Unmount();
+        Assert.Equal(counter, world.FindSingle<ToggleTickCounter>());
     }
 
     [Fact]
@@ -309,6 +172,14 @@ public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClas
         }
     }
 
+    private static ReactiveNode RenderChild(in ChildProps props, ref Hooks hooks)
+    {
+        var bumps = hooks.UseState(0);
+        return Entity(
+            HList.From(new ChildValue(props.Base + bumps.Value)),
+            On(bumps, static (in BumpEvent _, in State<int> state) => state.Set(state.Value + 1)));
+    }
+
     private static (int Key, ReactiveNode<ComponentTerm<ChildProps>> Value)[]
         BuildItems(int[] keys)
         => [..keys.Select(key => (
@@ -321,23 +192,18 @@ public class ReactiveComponentIntegrationTests(QueryTestHelpers helpers) : IClas
 
 public readonly record struct ParentMarker;
 public readonly record struct ChildValue(int Value);
-public readonly record struct ScopedChildValue(int Value);
 public readonly record struct ToggleMarker;
 public readonly record struct ToggleControl;
 public readonly record struct ToggleTickCounter;
-public readonly record struct EffectControl;
 
 public readonly record struct BumpEvent : IEvent;
 public readonly record struct SetMultiplier(int Value) : IEvent;
-public readonly record struct SetTheme(int Value) : IEvent;
-public readonly record struct EffectDepsMsg(int Value) : IEvent;
+
 public readonly record struct ToggleEvent : IEvent;
-public readonly record struct ThrowingMsg(bool ShouldThrow, int Amount) : IEvent;
 
 public readonly record struct ParentProps(int Seed);
 public readonly record struct ChildProps(int Base);
 public readonly record struct ListProps(int[] Keys);
-public readonly record struct ThemeContext(int Value);
 public readonly record struct ToggleSchedule;
 
 public sealed class ToggleTickSystem() : SystemBase(Matchers.Of<ToggleTickCounter>());

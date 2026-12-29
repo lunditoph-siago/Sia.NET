@@ -4,57 +4,49 @@ namespace Sia.Tests.Auxiliary;
 
 public class HListTests
 {
-    public class MockHandler : IGenericHandler
+    private sealed class HeadRecorder : IGenericHandler
     {
-        public List<object> HandledValues { get; } = [];
+        public List<object> Values { get; } = [];
 
-        public void Handle<T>(in T value)
-        {
-            HandledValues.Add(value!);
-        }
+        public void Handle<T>(in T value) => Values.Add(value!);
     }
 
-    public class MockGenericHandler : IGenericStructHandler<IHList>
+    private sealed class ListRecorder : IGenericStructHandler<IHList>
     {
-        public List<IHList> HandledValues { get; } = [];
+        public List<IHList> Values { get; } = [];
 
         public void Handle<T>(in T value) where T : struct, IHList
-        {
-            HandledValues.Add(value);
-        }
+            => Values.Add(value);
     }
 
     [Fact]
-    public void HList_HandleHead_Test()
+    public void HandleHead_VisitsOnlyTheFirstValueOfANonEmptyList()
     {
-        // Arrange
-        const int value = 1;
-        var list = HList.From(value);
-        var mockHandler = new MockHandler();
+        var recorder = new HeadRecorder();
+        EmptyHList.Default.HandleHead(recorder);
+        Assert.Empty(recorder.Values);
 
-        // Act
-        list.HandleHead(mockHandler);
-
-        // Assert
-        Assert.All(mockHandler.HandledValues, data => Assert.Equal(value, data));
+        HList.From(1, "tail").HandleHead(recorder);
+        Assert.Equal(1, Assert.Single(recorder.Values));
     }
 
     [Fact]
-    public void HList_ConsTwoHLists_Test()
+    public void ConcatAndRemove_PreserveTheOrderAndTypesOfRemainingValues()
     {
-        // Arrange
-        var list1 = HList.From("Mock", 1.0f);
-        var list2 = HList.From(new Vector3(1, 2, 3), true);
-        var mockHandler = new MockGenericHandler();
+        var point = new Vector3(1, 2, 3);
+        var left = HList.From("left", 1.0f);
+        var right = HList.From(point, true);
+        var recorder = new ListRecorder();
 
-        // Act
-        list1.Concat(list2, mockHandler);
-        list1.Remove(1.0f, mockHandler);
-        list2.Remove(TypeProxy<bool>._, mockHandler);
+        left.Concat(right, recorder);
+        Assert.False(left.Remove(-1.0f, recorder));
+        Assert.True(left.Remove(1.0f, recorder));
+        Assert.True(right.Remove(TypeProxy<bool>._, recorder));
 
-        // Assert
-        Assert.Equal(HList.From("Mock", 1.0f, new Vector3(1, 2, 3), true), mockHandler.HandledValues[0]);
-        Assert.Equal(HList.From("Mock"), mockHandler.HandledValues[1]);
-        Assert.Equal(HList.From(new Vector3(1, 2, 3)), mockHandler.HandledValues[2]);
+        Assert.Equal<IHList>([
+            HList.From("left", 1.0f, point, true),
+            HList.From("left"),
+            HList.From(point)
+        ], recorder.Values);
     }
 }

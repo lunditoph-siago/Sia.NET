@@ -4,32 +4,27 @@ namespace Sia.Tests.Reactors;
 
 public class MapperTests
 {
-    private readonly record struct ObjectId(Guid Value);
+    private readonly record struct ObjectId(int Value);
 
     [Fact]
-    public void CreatingAnEntityWithASid_RegistersItInTheMapper()
+    public void Mapper_FollowsCreationRemappingAndDestruction()
     {
         using var world = new World();
         var mapper = world.AcquireAddon<Mapper<ObjectId>>();
-        var id = new ObjectId(Guid.NewGuid());
+        var previous = new ObjectId(0);
+        var current = new ObjectId(-1);
 
-        var entity = world.Create(HList.From(Sid.From(id)));
+        var entity = world.Create(HList.From(Sid.From(previous)));
+        Assert.Equal(entity, mapper[previous]);
 
-        Assert.Equal(entity, mapper[id]);
-    }
+        entity.SetSid(current);
+        Assert.Equal(entity, mapper[current]);
+        Assert.False(mapper.ContainsKey(previous));
 
-    [Fact]
-    public void SettingSid_RemapsTheEntityToTheNewId()
-    {
-        using var world = new World();
-        var mapper = world.AcquireAddon<Mapper<ObjectId>>();
-        var previousId = new ObjectId(Guid.NewGuid());
-        var entity = world.Create(HList.From(Sid.From(previousId)));
-
-        var newId = new ObjectId(Guid.NewGuid());
-        entity.SetSid(newId);
-
-        Assert.Equal(entity, mapper[newId]);
-        Assert.False(mapper.ContainsKey(previousId));
+        var replacement = world.Create(HList.From(Sid.From(current)));
+        entity.Destroy();
+        Assert.Equal(replacement, mapper[current]);
+        replacement.Destroy();
+        Assert.Empty(mapper);
     }
 }

@@ -4,15 +4,21 @@ using static Sia.Reactive.Reactive;
 
 namespace Sia.Tests.Reactive;
 
-public class ReactiveSchedulingTests(QueryTestHelpers helpers) : IClassFixture<QueryTestHelpers>
+public class ReactiveSchedulingTests
 {
     private readonly record struct TestSchedule;
-    private record struct TickCounter(int Value);
+    private record struct TickCounter(int First, int Second);
 
     private sealed class IncrementSystem() : SystemBase(Matchers.Of<TickCounter>())
     {
         public override void Execute(WorldContext context, IEntityQuery query)
-            => query.ForSlice(static (ref TickCounter counter) => counter.Value++);
+            => query.ForSlice(static (ref TickCounter counter) => counter.First++);
+    }
+
+    private sealed class SecondSystem() : SystemBase(Matchers.Of<TickCounter>())
+    {
+        public override void Execute(WorldContext context, IEntityQuery query)
+            => query.ForSlice(static (ref TickCounter counter) => counter.Second++);
     }
 
     [SiaSystem]
@@ -55,14 +61,40 @@ public class ReactiveSchedulingTests(QueryTestHelpers helpers) : IClassFixture<Q
 
         scheduler.TickSchedule(registry.Label);
 
-        Assert.Equal(1, counter.Get<TickCounter>().Value);
+        Assert.Equal(1, counter.Get<TickCounter>().First);
         Assert.Single(registry.CurrentPlan!.Entries);
 
         mount.Unmount();
         scheduler.TickSchedule(registry.Label);
 
-        Assert.Equal(1, counter.Get<TickCounter>().Value);
+        Assert.Equal(1, counter.Get<TickCounter>().First);
         Assert.Empty(reconciler.GetSchedules<TestSchedule>());
+    }
+
+    [Fact]
+    public void SharedSchedule_TicksBothRootsUntilEachIsUnmounted()
+    {
+        using var world = new World();
+        var counter = world.Create(HList.From(new TickCounter()));
+        var scheduler = world.AcquireAddon<Scheduler>();
+        var label = ScheduleLabel.For<TestSchedule>();
+        var first = world.Mount(
+            static (in Unit _, ref Hooks _) => Schedule(default(TestSchedule), System<IncrementSystem>()),
+            default(Unit));
+        var second = world.Mount(
+            static (in Unit _, ref Hooks _) => Schedule(default(TestSchedule), System<SecondSystem>()),
+            default(Unit));
+
+        scheduler.TickSchedule(label);
+        Assert.Equal(new TickCounter(1, 1), counter.Get<TickCounter>());
+
+        first.Unmount();
+        scheduler.TickSchedule(label);
+        Assert.Equal(new TickCounter(1, 2), counter.Get<TickCounter>());
+
+        second.Unmount();
+        scheduler.TickSchedule(label);
+        Assert.Equal(new TickCounter(1, 2), counter.Get<TickCounter>());
     }
 
     [Fact]
@@ -77,7 +109,7 @@ public class ReactiveSchedulingTests(QueryTestHelpers helpers) : IClassFixture<Q
 
         scheduler.TickSchedule(new("unregistered"));
 
-        var output = helpers.FindSingle<ReactiveValue>(world);
+        var output = world.FindSingle<ReactiveValue>();
         Assert.Equal(7, output.Get<ReactiveValue>().Value);
     }
 
