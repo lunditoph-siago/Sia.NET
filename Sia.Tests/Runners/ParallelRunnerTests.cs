@@ -15,7 +15,7 @@ public class ParallelRunnerTests
             runner.Run(() => Interlocked.Increment(ref count), barrier);
         }
         runner.Run(42, (in value) => result = value, barrier);
-        await Task.Run(barrier.WaitAndReturn).WaitAsync(TimeSpan.FromSeconds(5));
+        await BlockingTask.Run(barrier.WaitAndReturn).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(20, count);
         Assert.Equal(42, result);
@@ -35,7 +35,7 @@ public class ParallelRunnerTests
 
         runner.Run(total, range => Visit(plain, range), barrier);
         runner.Run(total, typed, static (in counts, range) => Visit(counts, range), barrier);
-        await Task.Run(barrier.WaitAndReturn).WaitAsync(TimeSpan.FromSeconds(5));
+        await BlockingTask.Run(barrier.WaitAndReturn).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.All(plain, count => Assert.Equal(1, count));
         Assert.All(typed, count => Assert.Equal(1, count));
@@ -77,7 +77,7 @@ public class ParallelRunnerTests
         runner.Run(() => throw failure, barrier);
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => Task.Run(barrier.WaitAndReturn).WaitAsync(TimeSpan.FromSeconds(5)));
+            () => BlockingTask.Run(barrier.WaitAndReturn).WaitAsync(TimeSpan.FromSeconds(5)));
 
         Assert.Same(failure, error);
     }

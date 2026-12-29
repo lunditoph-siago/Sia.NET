@@ -27,19 +27,24 @@ public class BlockingQueueTests
     {
         var queue = new BlockingQueue<int>();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var worker = Task.Run(() => {
+        var worker = BlockingTask.Run(() => {
             started.SetResult();
             var success = queue.Dequeue(out var item);
             return (success, item);
         });
 
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.False(worker.IsCompleted);
-        if (enqueue) queue.Enqueue(2);
-        else queue.Complete();
+        try {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(worker.IsCompleted);
+            if (enqueue) queue.Enqueue(2);
+            else queue.Complete();
 
-        var result = await worker.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(enqueue, result.success);
-        Assert.Equal(enqueue ? 2 : 0, result.item);
+            var result = await worker.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(enqueue, result.success);
+            Assert.Equal(enqueue ? 2 : 0, result.item);
+        }
+        finally {
+            queue.Complete();
+        }
     }
 }

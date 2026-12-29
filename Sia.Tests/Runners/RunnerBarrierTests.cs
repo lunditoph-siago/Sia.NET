@@ -12,12 +12,15 @@ public class RunnerBarrierTests
         barrier.AddCallback(calls.Add);
         barrier.AddCallback(calls.Add, data);
 
-        var wait = Task.Run(barrier.WaitAndReturn);
+        var wait = BlockingTask.Run(barrier.WaitAndReturn);
         await Task.Run(barrier.Signal);
-        Assert.False(wait.IsCompleted);
-        Assert.Empty(calls);
-
-        barrier.Signal();
+        try {
+            Assert.False(wait.IsCompleted);
+            Assert.Empty(calls);
+        }
+        finally {
+            barrier.Signal();
+        }
         await wait.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Collection(calls, Assert.Null, value => Assert.Same(data, value));
     }
