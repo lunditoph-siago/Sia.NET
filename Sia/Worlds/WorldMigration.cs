@@ -11,16 +11,15 @@ internal static class WorldMigration<TEntity, TBuffer>
         where T : struct, IHList
     {
         if (RuntimeFeature.IsDynamicCodeSupported && typeof(T) != typeof(TEntity)) {
-            if (typeof(TBuffer) == typeof(ArrayBuffer<TEntity>)
-                && state.Host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> managed
+            var host = state.Host;
+            if (host is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> managed
                 && ReferenceEquals(rows, managed.ManagedHost) && ReferenceEquals(rows.World, managed.World)
                 && managed.World.TryGetHost<T, ArrayEntityHost<T>>(out var managedTarget)
                 && managedTarget.ManagedHost is { } array) {
                 Transfer(rows, managed, managedTarget, array, entity, state, data);
                 return;
             }
-            if (typeof(TBuffer) == typeof(UnmanagedArrayBuffer<TEntity>)
-                && state.Host is WorldEntityHost<TEntity, UnmanagedArrayEntityHost<TEntity>> native
+            if (host is WorldEntityHost<TEntity, UnmanagedArrayEntityHost<TEntity>> native
                 && ReferenceEquals(rows, native.NativeHost) && ReferenceEquals(rows.World, native.World)
                 && native.World.TryGetHost<T, UnmanagedArrayEntityHost<T>>(out var nativeTarget)
                 && nativeTarget.NativeHost is { } buffer) {
@@ -43,12 +42,11 @@ internal static class WorldMigration<TEntity, TBuffer>
     {
         target.ValidateDestination(source.World, destination.IsClosed);
         if (source.Owner.HasMoveOutObservers || target.Owner.HasMoveInObservers
-            || !destination.HasRowCapacity(checked(destination.Storage.Count + 1))) {
+            || !destination.TryReserveRowWithinCapacity(out var slot)) {
             MoveWithCallbacks(rows, source, target, destination, entity, state, data);
             return;
         }
-        destination.ThrowIfGrowingRows();
-        rows.MoveRow(destination, target.Owner, entity, state, data);
+        rows.MoveRow(destination, target.Owner, slot, entity, state, data);
     }
 
     private static void MoveWithCallbacks<TDestination, TStorage, TSourceHost, TTargetHost>(
@@ -71,8 +69,8 @@ internal static class WorldMigration<TEntity, TBuffer>
                 target.ValidateDestination(world, destination.IsClosed);
                 rows.ValidateRow(in entity);
             }
-            destination.EnsureRowCapacity(checked(destination.Storage.Count + 1));
-            rows.MoveRow(destination, target.Owner, entity, state, data);
+            var slot = destination.ReserveRow();
+            rows.MoveRow(destination, target.Owner, slot, entity, state, data);
             target.Owner.PublishMove(entity, source, changes);
         }
         catch (Exception error) {

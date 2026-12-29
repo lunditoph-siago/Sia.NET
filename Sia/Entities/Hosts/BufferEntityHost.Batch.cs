@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Sia;
 
@@ -101,10 +100,11 @@ internal static class BatchRows<TEntity> where TEntity : struct, IHList
         where TDestination : struct, IHList
         where TMap : struct, IRowMap<TDestination>, allows ref struct
     {
-        ref var source = ref MemoryMarshal.GetReference(sourceRows[..count]);
-        ref var destination = ref MemoryMarshal.GetReference(targetRows.Slice(start, count));
+        var source = sourceRows[..count];
+        var destination = targetRows.Slice(start, count);
+        entities = entities[..count];
         for (var i = 0; i < count; i++) {
-            Unsafe.Add(ref destination, i) = transform.Map(ref Unsafe.Add(ref source, i), i);
+            destination[i] = transform.Map(ref source[i], i);
             entities[i].GetStateUnchecked().Publish(target, start + i);
         }
     }

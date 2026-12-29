@@ -146,9 +146,8 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         var value = initial;
         ObjectDisposedException.ThrowIf(IsClosed, this);
         if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers
-            && managed.HasRowCapacity(checked(managed.Count + 1))) {
-            managed.ThrowIfGrowingRows();
-            acquired = managed.AddRowWithinCapacity(World.EntityStates.Rent(), value, managed.Count, Owner);
+            && managed.TryReserveRowWithinCapacity(out var slot)) {
+            acquired = managed.AddRowWithinCapacity(World.EntityStates.Rent(), value, slot, Owner);
             World.Count++;
             return acquired;
         }

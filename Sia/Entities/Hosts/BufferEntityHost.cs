@@ -126,12 +126,8 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var value = initial;
-        if (_usesBuiltInStorage) {
-            var slot = Storage.Count;
-            if (HasRowCapacity(checked(slot + 1))) {
-                ThrowIfGrowingRows();
-                return AddRowWithinCapacity(EntityStates.Rent(), value, slot, _owner);
-            }
+        if (_usesBuiltInStorage && TryReserveRowWithinCapacity(out var slot)) {
+            return AddRowWithinCapacity(EntityStates.Rent(), value, slot, _owner);
         }
         return AddRow(value);
     }
@@ -206,14 +202,22 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     {
         var slot = state.Slot;
         var lastSlot = _entities.Count - 1;
-        if (!_usesBuiltInStorage) {
+        if (Storage is ArrayBuffer<TEntity> array) {
+            ref var last = ref array.GetOwnedRef(lastSlot);
+            if (slot != lastSlot) array.GetOwnedRef(slot) = last;
+            last = default!;
+            array.Count = lastSlot;
+        }
+        else if (Storage is UnmanagedArrayBuffer<TEntity> native) {
+            var rows = native.AsSpan();
+            if (slot != lastSlot) rows[slot] = rows[lastSlot];
+            rows[lastSlot] = default!;
+            native.Count = lastSlot;
+        }
+        else {
             RemoveBufferRow(state, slot, lastSlot, release);
             return;
         }
-        ref var last = ref GetOwnedRef(lastSlot);
-        if (slot != lastSlot) GetOwnedRef(slot) = last;
-        last = default!;
-        Storage.Count = lastSlot;
         RemoveHandle(state, slot, release);
     }
 
@@ -293,7 +297,16 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int ReserveRow()
+    internal bool TryReserveRowWithinCapacity(out int slot)
+    {
+        slot = Storage.Count;
+        if (!HasRowCapacity(checked(slot + 1))) return false;
+        ThrowIfGrowingRows();
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ReserveRow()
     {
         var slot = _usesBuiltInStorage ? Storage.Count : GetBufferAppendSlot();
         EnsureRowCapacity(checked(slot + 1));
@@ -317,7 +330,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ThrowIfGrowingRows()
+    private void ThrowIfGrowingRows()
     {
         if (_growingRows || World is { IsGrowingEntityStorage: true } || Storage is ArrayBuffer<TEntity> { IsReservingRows: true }) {
             throw new InvalidOperationException("Cannot modify an entity host during storage growth.");
@@ -325,7 +338,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool HasRowCapacity(int count)
+    private bool HasRowCapacity(int count)
         => count <= _entities.Capacity && (Storage is not ArrayBuffer<TEntity> array || count <= array.BackingLength);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -408,9 +421,15 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     internal Entity AddRowWithinCapacity(Entity entity, in TEntity data, int slot, EntityOwner owner)
     {
         Version++;
+        WriteNewRow(slot, data);
+        return PublishRow(entity, slot, owner);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteNewRow(int slot, in TEntity data)
+    {
         Storage.Count = slot + 1;
         GetOwnedRef(slot) = data;
-        return PublishRow(entity, slot, owner);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -464,13 +483,12 @@ public partial class BufferEntityHost<TEntity, TBuffer>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void MoveRow<TDestination, TStorage>(
-        BufferEntityHost<TDestination, TStorage> destination, EntityOwner owner,
+        BufferEntityHost<TDestination, TStorage> destination, EntityOwner owner, int slot,
         Entity entity, EntityState state, in TDestination data)
         where TDestination : struct, IHList
         where TStorage : notnull, IBuffer<TDestination>
     {
-        var slot = destination.Storage.Count++;
-        destination.GetOwnedRef(slot) = data;
+        destination.WriteNewRow(slot, data);
         MoveOut(state);
         destination._entities.AddWithinCapacity(entity);
         state.Publish(owner, slot);

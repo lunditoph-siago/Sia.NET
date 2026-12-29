@@ -19,9 +19,10 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
 
     private bool CanMoveAll(scoped ReadOnlySpan<Entity> entities)
     {
+        var owner = Owner;
         for (var i = 0; i < entities.Length; i++) {
             ref readonly var entity = ref entities[i];
-            if (!ReferenceEquals(entity.Owner, Owner)) return false;
+            if (!ReferenceEquals(entity.Owner, owner)) return false;
             var state = entity.GetStateUnchecked();
             if (state.Slot != i || state.IsTransitioning || state.EventSink is not null) return false;
         }
