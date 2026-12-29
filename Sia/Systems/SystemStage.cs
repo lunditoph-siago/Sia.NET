@@ -558,6 +558,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     internal void Execute(WorldContext context)
         => Execute(context, _combinedAction);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Execute(WorldContext context, Action<WorldContext>? action, bool applyCommands = false)
     {
         var world = World;
@@ -567,14 +568,19 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         if (_state != StageState.Idle) {
             throw new InvalidOperationException("The system stage is already executing.");
         }
+        if (action is null && (!applyCommands || world.CanSkipTick)) return;
+        Run(context, action, applyCommands);
+    }
+
+    private void Run(WorldContext context, Action<WorldContext>? action, bool applyCommands)
+    {
+        using var tick = applyCommands ? new World.Tick(World) : default;
         _state = StageState.Executing;
 
         Exception? executionError = null;
         try {
             action?.Invoke(context);
-            if (applyCommands) {
-                world.Commands.Apply(world);
-            }
+            tick.Commit();
         }
         catch (Exception error) {
             executionError = error;
