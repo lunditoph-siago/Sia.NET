@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Sia;
 
@@ -20,7 +21,8 @@ public partial class World
     }
 
     private IAddon?[] _addons = [];
-    private AddonRegistrations? _ownedAddons;
+    private SparseSet<(AddonOwner Owner, long Version)>? _addonOwners;
+    private long _addonVersion;
     private readonly HashSet<int> _addonOperations = [];
     private bool _clearingAddons;
     private int _addonCount;
@@ -71,7 +73,10 @@ public partial class World
             }
             addon = create();
             addon.OnInitialize(this);
-            if (owner is not null) (_ownedAddons ??= new()).Add(index, owner);
+            if (owner is not null) {
+                var owners = _addonOwners ??= new();
+                owners[index] = (owner, ++_addonVersion);
+            }
             _addons[index] = addon;
             _addonCount++;
         }
@@ -95,7 +100,25 @@ public partial class World
     {
         ArgumentNullException.ThrowIfNull(owner);
         EnsureOwnerThread();
-        _ownedAddons?.RemoveAll(this, owner);
+        if (_addonOwners is not { Count: > 0 } owners) return;
+
+        // Snapshot only this owner's registrations before callbacks can move or reuse slots.
+        using var buffer = SpanOwner<(int Index, long Version)>.Allocate(owners.Count);
+        var pending = buffer.Span;
+        var count = 0;
+        var keys = owners.KeySpan;
+        var entries = owners.ValueSpan;
+        for (var i = 0; i < entries.Length; i++) {
+            if (entries[i].Owner == owner) pending[count++] = (keys[i], entries[i].Version);
+        }
+
+        var result = Outcome<Exception>.Success;
+        foreach (var (index, version) in pending[..count]) {
+            if (!owners.TryGetValue(index, out var current) || current.Version != version) continue;
+            result = result.Attempt((world: this, index),
+                static (in item) => item.world.RemoveAddon(item.index));
+        }
+        result.ThrowIfFailed();
     }
 
     private bool RemoveAddon(int index)
@@ -107,7 +130,7 @@ public partial class World
             throw new InvalidOperationException(message);
         }
         _addonOperations.Add(index);
-        _ownedAddons?.Remove(index);
+        _addonOwners?.Remove(index);
         addons[index] = null;
         _addonCount--;
         try {
@@ -192,7 +215,7 @@ public partial class World
             }
         }
         _addons = [];
-        _ownedAddons = null;
+        _addonOwners?.Clear();
         _addonCount = 0;
 
         _clearingAddons = true;
@@ -210,50 +233,6 @@ public partial class World
         }
         finally {
             _clearingAddons = false;
-        }
-    }
-
-    private sealed class AddonRegistrations
-    {
-        private sealed class Registration(int index, AddonOwner owner)
-        {
-            public readonly int Index = index;
-            public readonly AddonOwner Owner = owner;
-        }
-
-        private readonly Dictionary<int, Registration> _byIndex = [];
-        private readonly Dictionary<AddonOwner, HashSet<Registration>> _byOwner = [];
-
-        public void Add(int index, AddonOwner owner)
-        {
-            if (!_byOwner.TryGetValue(owner, out var group)) {
-                group = [];
-                _byOwner.Add(owner, group);
-            }
-            var registration = new Registration(index, owner);
-            _byIndex.Add(index, registration);
-            group.Add(registration);
-        }
-
-        public void Remove(int index)
-        {
-            if (!_byIndex.Remove(index, out var registration)) return;
-            var group = _byOwner[registration.Owner];
-            group.Remove(registration);
-            if (group.Count == 0) _byOwner.Remove(registration.Owner);
-        }
-
-        public void RemoveAll(World world, AddonOwner owner)
-        {
-            if (!_byOwner.TryGetValue(owner, out var group)) return;
-            var result = Outcome<Exception>.Success;
-            foreach (var registration in group.ToArray()) {
-                // A callback can register even the same addon again under the same owner.
-                if (!group.Contains(registration)) continue;
-                result = result.Attempt((world, registration),
-                    static (in item) => item.world.RemoveAddon(item.registration.Index));
-            }
-            result.ThrowIfFailed();
         }
     }
 }

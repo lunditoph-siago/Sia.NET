@@ -7,6 +7,31 @@ public class AddonOwnerTests
     private sealed class Third : IAddon;
 
     [Fact]
+    public void RemoveAddons_RetriesARejectedRemovalWithoutRepeatingCleanup()
+    {
+        using var world = new World();
+        var owner = new AddonOwner();
+        var scheduler = world.AddAddon(static () => new Scheduler(), owner);
+        var sibling = world.AddAddon(static () => new First(), owner);
+        var removed = new List<IAddon>();
+        world.OnAddonRemoved += removed.Add;
+
+        Assert.Throws<InvalidOperationException>(() => scheduler.ConfigureSchedule(
+            new ScheduleLabel("guard"), schedule => {
+                world.RemoveAddons(owner);
+                return schedule;
+            }));
+
+        Assert.Same(scheduler, world.GetAddon<Scheduler>());
+        Assert.False(scheduler.IsDisposed);
+        Assert.Equal([sibling], removed);
+        world.RemoveAddons(owner);
+        Assert.True(scheduler.IsDisposed);
+        Assert.Equal([sibling, scheduler], removed);
+        Assert.Empty(world.Addons);
+    }
+
+    [Fact]
     public void RemoveAddons_PreservesRegistrationsMadeDuringRemoval()
     {
         using var world = new World();
