@@ -33,6 +33,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
 
     private readonly List<TKey> _staleKeys = [];
     private readonly HashSet<TKey> _seenKeys = [];
+    private Entity _patchOutput;
 
     public void ValidateKeys<TSpec>(ReadOnlySpan<Keyed<TKey, TSpec>> items)
         where TSpec : struct, ISpec, IEquatable<TSpec>
@@ -76,6 +77,13 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             if (ByKey.Remove(key, out var entry) && entry.Cell.IsValid) {
                 context.Reconciler.DestroySlot(entry.Cell);
             }
+        }
+        // Retained keys may be absent from the patch.
+        if (_patchOutput != context.Output) {
+            foreach (var entry in ByKey.Values) {
+                if (entry.Cell.IsValid) context.TryReuseCell(entry.Cell);
+            }
+            _patchOutput = context.Output;
         }
         foreach (ref readonly var item in upserts) {
             UpsertItem(item, Stamp, slotIndex, ref context);
@@ -146,6 +154,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         ByKey.Clear();
         _staleKeys.Clear();
         _seenKeys.Clear();
+        _patchOutput = default;
         Stamp = 0;
     }
 
@@ -158,7 +167,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
     {
         if (ByKey.TryGetValue(item.Key, out var entry)
             && entry.Cell is { IsValid: true } cell) {
-            if (cell.GetUnchecked<Cell>().Expanded) {
+            if (context.TryReuseCell(cell)) {
                 if (!cell.GetUnchecked<TSpec>().Equals(item.Props)) {
                     context.Reconciler.UpdateMount(cell, item.Props);
                 }

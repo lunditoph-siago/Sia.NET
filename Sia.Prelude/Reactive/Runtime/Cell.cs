@@ -28,7 +28,7 @@ public struct Cell
     public Expander Expander { get; init; }
     public ScheduleRegistry? Schedule { get; init; }
     public ContextScope? Scope { get; init; }
-    internal Entity Output { get; init; }
+    internal Entity Output { get; set; }
     public StateCells? States;
     public List<ContextScope>? ContextDependencies;
     public List<ContextScope>? PendingContextDependencies;

@@ -23,7 +23,7 @@ public readonly record struct LiftTerm<TSpec>(TSpec Props) : ITerm<LiftTerm<TSpe
             Mount(next, ref ctx);
             return;
         }
-        if (!cell.GetUnchecked<Cell>().Expanded) {
+        if (!ctx.TryReuseCell(cell)) {
             ctx.RemountRange(1);
             Mount(next, ref ctx);
             return;
