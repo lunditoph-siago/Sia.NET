@@ -7,7 +7,7 @@ namespace Sia;
 internal interface IEntityRows
 {
     World? World { get; }
-    bool IsWrapped { get; set; }
+    ref object? Owner { get; }
     EntityDescriptor Descriptor { get; }
     ReadOnlySpan<Entity> Entities { get; }
 }
@@ -93,7 +93,8 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     private readonly bool _usesBuiltInStorage;
     private EntityStatePool? _entityStates;
     private bool _ownsEntityStates = true;
-    bool IEntityRows.IsWrapped { get; set; }
+    private object? _hostOwner;
+    ref object? IEntityRows.Owner => ref _hostOwner;
     private bool _disposed;
     private bool _growingRows;
     private bool? _useSlotLookup;
@@ -108,7 +109,13 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     void IEntityHost.OnInitialize(World world)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        World?.EnsureOwnerThread();
+        world.EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         ThrowIfGrowingRows();
+        if (_hostOwner is World owner && !ReferenceEquals(world, owner)) {
+            throw new InvalidOperationException("The host is registered in another world.");
+        }
         if (Count != 0) {
             throw new InvalidOperationException(
                 "Cannot initialize a non-empty host.");
@@ -129,6 +136,10 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     public virtual Entity Create(in TEntity initial)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_hostOwner is IWorldEntityHost { CreatingRow: false } wrapper) {
+            return ((IEntityHost<TEntity>)wrapper).Create(initial);
+        }
+        if (_hostOwner is World registered) registered.EnsureOwnerThread();
         var value = initial;
         if (_usesBuiltInStorage && TryReserveRowWithinCapacity(out var slot)) {
             return AddRowWithinCapacity(EntityStates.Rent(), value, slot, _owner);
@@ -146,6 +157,13 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     public virtual void Release(Entity entity)
     {
         var state = GetEntityState(entity, out _);
+        if (state.Release != EntityState.ReleaseStatus.Removing) {
+            if (_hostOwner is IWorldEntityHost owner) {
+                owner.Release(entity);
+                return;
+            }
+            if (_hostOwner is World registered) registered.EnsureOwnerThread();
+        }
         if (state.NotifyingMigration) {
             throw new InvalidOperationException("Cannot release an entity during a migration callback.");
         }
@@ -180,6 +198,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
 
     public void MoveOut(Entity entity, IEntityHost destination)
     {
+        (_hostOwner as World ?? World)?.EnsureOwnerThread();
         var state = GetEntityState(entity, out _);
         state.EnsureCanMigrate();
         if (ReferenceEquals(state.Host, this) && destination is IWorldEntityHost) {
@@ -275,6 +294,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     public void MoveIn(Entity entity, in TEntity data, IEntityHost source)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        (_hostOwner as World ?? World)?.EnsureOwnerThread();
         var state = entity.GetCurrentState();
         state.EnsureCanMigrate();
         var value = data;
@@ -503,6 +523,23 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     internal EntityState ValidateRow(in Entity entity)
         => GetEntityState(in entity, out _);
 
+    internal void ReleaseRow(in Entity entity)
+        => MoveOut(ValidateRow(entity), release: true);
+
+    internal TEntity ReadRow(int slot) => GetOwnedRef(slot);
+
+    internal void RestoreRow(Entity entity, EntityOwner owner, int slot, in TEntity data)
+    {
+        MoveIn(entity, data, owner.Host);
+        var state = entity.GetStateUnchecked();
+        var end = state.Slot;
+        state.Publish(owner, end);
+        if (slot >= end || !_usesBuiltInStorage) return;
+        GetOwnedRef(end) = GetOwnedRef(slot);
+        GetOwnedRef(slot) = data;
+        _entities.Swap(slot, end);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Move<T>(Entity entity, EntityState state, T data)
         where T : struct, IHList
@@ -656,11 +693,16 @@ public partial class BufferEntityHost<TEntity, TBuffer>
 
     public void Dispose()
     {
+        if (_disposed) return;
+        if (_hostOwner is IWorldEntityHost { IsDisposed: false } wrapper) {
+            wrapper.Dispose();
+            return;
+        }
+        if (_hostOwner is World registered && this is IReactiveEntityHost host && registered.TryDisposeHost(host)) return;
         ThrowIfGrowingRows();
         if (Count != 0 && World is { } world && (world.HostCallbackDepth != 0 || world.Dispatcher.IsSending)) {
             throw new InvalidOperationException("Cannot remove a host during entity callbacks or event dispatch.");
         }
-        if (_disposed) return;
         _disposed = true;
         foreach (var entity in _entities) {
             var state = entity.GetStateUnchecked();

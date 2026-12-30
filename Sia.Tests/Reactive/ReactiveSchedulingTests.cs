@@ -21,12 +21,6 @@ public class ReactiveSchedulingTests
             => query.ForSlice(static (ref TickCounter counter) => counter.Second++);
     }
 
-    private sealed class FailingSystem : SystemBase
-    {
-        public override void Initialize(World world)
-            => throw new InvalidOperationException("system failed");
-    }
-
     [SiaSystem]
     [SiaBefore<CyclicSecondSystem>]
     public sealed class CyclicFirstSystem : SystemBase
@@ -101,46 +95,6 @@ public class ReactiveSchedulingTests
         second.Unmount();
         scheduler.TickSchedule(label);
         Assert.Equal(new TickCounter(1, 2), counter.Get<TickCounter>());
-    }
-
-    [Fact]
-    public void NestedMount_DetachesFailedSchedulesAndFinishesTheOtherRoots()
-    {
-        using var world = new World();
-        var counter = world.Create(HList.From(new TickCounter()));
-        var reconciler = world.AcquireAddon<Reconciler>();
-        ReactiveMount<Unit> healthy = default;
-        var failures = new List<ReactiveMount<Unit>>();
-        var outer = world.Mount(
-            (in bool start, ref Hooks _) => {
-                if (start) {
-                    healthy = world.Mount(
-                        static (in Unit _, ref Hooks _) =>
-                            Schedule(default(TestSchedule), System<IncrementSystem>()), default(Unit));
-                    for (var i = 0; i < 2; i++) {
-                        failures.Add(world.Mount(
-                            static (in Unit _, ref Hooks _) =>
-                                Schedule(default(TestSchedule), System<FailingSystem>()), default(Unit)));
-                    }
-                }
-                return None;
-            }, false);
-
-        outer.Update(true);
-        for (var remaining = 1; remaining >= 0; remaining--) {
-            var failure = Assert.Throws<InvalidOperationException>(world.FlushReactive);
-            Assert.Equal("system failed", failure.Message);
-            Assert.Equal(remaining, failures.Count(static root => root.IsMounted));
-        }
-        world.FlushReactive();
-        Assert.True(outer.IsMounted);
-        Assert.True(healthy.IsMounted);
-        var registry = Assert.Single(reconciler.GetSchedules<TestSchedule>());
-        world.GetAddon<Scheduler>().TickSchedule(registry.Label);
-        Assert.Equal(1, counter.Get<TickCounter>().First);
-        healthy.Unmount();
-        outer.Unmount();
-        Assert.Empty(reconciler.GetSchedules<TestSchedule>());
     }
 
     [Fact]

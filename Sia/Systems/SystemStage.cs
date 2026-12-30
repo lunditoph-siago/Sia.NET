@@ -10,7 +10,31 @@ namespace Sia;
 public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 {
     public readonly record struct Entry(
-        ISystem System, Action<WorldContext>? Action, IDisposable? Disposable);
+        ISystem System, Action<WorldContext>? Action, IDisposable? Disposable)
+    {
+        private readonly IDisposable? _resource = Disposable;
+
+        public IDisposable? Disposable {
+            get => _resource is AddonBinding binding ? binding.Resource : _resource;
+            init => _resource = value;
+        }
+
+        internal AddonOwner? Owner => (_resource as AddonBinding)?.Owner;
+    }
+
+    private sealed class AddonBinding(ISystem system, Action<WorldContext>? action, IDisposable? resource) : IDisposable
+    {
+        public AddonOwner Owner { get; } = new();
+        public IDisposable? Resource { get; } = resource;
+
+        public void Execute(WorldContext context)
+        {
+            using var scope = new AddonSystemBase.Scope(system, Owner);
+            action!(context);
+        }
+
+        public void Dispose() => Resource?.Dispose();
+    }
 
     private readonly record struct CollectedSlot(CollectedEntityHost CollectedHost, int Index);
 
@@ -494,14 +518,20 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
     public SystemStage(World world, ExecutionPlan plan)
     {
+        world.EnsureOwnerThread();
+        ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         World = world;
         Plan = plan;
         var entries = ImmutableArray.CreateBuilder<Entry>(plan.Entries.Length);
         try {
             foreach (var entry in plan.Entries) {
                 var system = entry.Creator();
-                var action = CreateSystemAction(
-                    world, system, out var disposable);
+                var action = CreateSystemAction(world, system, out var disposable);
+                if (system is AddonSystemBase) {
+                    var binding = new AddonBinding(system, action, disposable);
+                    if (action != null) action = binding.Execute;
+                    disposable = binding;
+                }
                 entries.Add(new(system, action, disposable));
             }
         }
@@ -519,12 +549,11 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 if (system is ExtractSystemBase extract) {
                     extract.InitializeForStage(world);
                 }
-                else if (system is AddonSystemBase addon) {
-                    addon.InitializeForStage(world);
-                }
-                else {
+                else if (system is AddonSystemBase) {
+                    using var scope = new AddonSystemBase.Scope(system, Entries[i].Owner!);
                     system.Initialize(world);
                 }
+                else system.Initialize(world);
             }
             catch (Exception initializationError) {
                 DisposeInitialized(i, initializationError);
@@ -544,6 +573,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     internal void Dispose(bool deferWhileExecuting)
     {
         if (IsDisposed) return;
+        using var cleanup = new WorldActor.DisposalScope(World.Actor);
         if (_state == StageState.Idle) {
             DisposeInitialized(Entries.Length);
         }
@@ -610,10 +640,17 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             : Outcome<Exception>.Failure(error);
         for (var i = initializedCount - 1; i >= 0; i--) {
             var system = entries[i].System;
-            result = result.Attempt((system, world),
-                static (in state) => state.system.Uninitialize(state.world));
+            if (system is AddonSystemBase) {
+                using var scope = new AddonSystemBase.Scope(system, entries[i].Owner!);
+                Uninitialize(system);
+            }
+            else Uninitialize(system);
         }
         DisposeResources(entries, result).ThrowIfFailed();
+
+        void Uninitialize(ISystem system)
+            => result = result.Attempt((system, world),
+                static (in state) => state.system.Uninitialize(state.world));
     }
 
     private static Outcome<Exception> DisposeResources<TEntries>(

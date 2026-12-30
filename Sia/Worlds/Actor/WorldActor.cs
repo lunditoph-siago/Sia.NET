@@ -14,16 +14,18 @@ public sealed class WorldActor : IDisposable
     [ThreadStatic]
     private static Stack<(WorldActor Actor, bool HoldsWorker)>? s_enclosingActors;
 
-    // A completed actor has no worker. Lend ownership to the disposing thread
-    // without replacing its ambient actor or blocking runtime shutdown.
     internal readonly ref struct DisposalScope
     {
         private readonly WorldActor? _actor;
 
         public DisposalScope(WorldActor? actor)
         {
+            if (actor is null || actor.IsOwnerThread) return;
+            if (!actor.IsCompleted ||
+                Interlocked.CompareExchange(ref actor._ownerThreadId, Environment.CurrentManagedThreadId, 0) != 0) {
+                throw new InvalidOperationException("The actor is still running or another thread is cleaning up.");
+            }
             _actor = actor;
-            if (actor is not null) Volatile.Write(ref actor._ownerThreadId, Environment.CurrentManagedThreadId);
         }
 
         public void Dispose()
@@ -166,7 +168,6 @@ public sealed class WorldActor : IDisposable
 
     public World World { get; }
     public bool IsCompleted => Volatile.Read(ref _completed) != 0;
-    internal bool IsQuiescent => IsCompleted && Volatile.Read(ref _ownerThreadId) == 0;
     public Exception? Failure => Volatile.Read(ref _failure);
 
     public bool IsOwnerThread
@@ -178,7 +179,6 @@ public sealed class WorldActor : IDisposable
 
     internal WorldActor(World world, ActorRuntime? runtime)
     {
-        ArgumentNullException.ThrowIfNull(world);
         World = world;
         _runtime = runtime;
         world.BindActor(this);
@@ -186,8 +186,6 @@ public sealed class WorldActor : IDisposable
 
     public void Post(IWorldMessage message)
     {
-        ArgumentNullException.ThrowIfNull(message);
-
         lock (_gate) {
             if (IsCompleted || Failure != null || (Volatile.Read(ref _completePosted) != 0 && !IsOwnerThread)) {
                 throw new ObjectDisposedException(nameof(WorldActor));

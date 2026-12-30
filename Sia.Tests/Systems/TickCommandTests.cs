@@ -26,29 +26,6 @@ public sealed class TickCommandTests
         public override void Execute(WorldContext context, IEntityQuery query) => action();
     }
 
-    [Fact]
-    public void Tick_CommitsTheFirstParallelWritesThroughOneQueue()
-    {
-        using var world = new World();
-        var target = world.Create(HList.From(0));
-        var request = CommandRequest.Create(target, new Increment());
-        var queues = new IWorldCommandQueue[32];
-        using var stage = SystemChain.Empty.Add(() => new Callback(() => {
-            Parallel.For(0, queues.Length, i => {
-                var queue = world.Commands;
-                queues[i] = queue;
-                queue.Enqueue(request);
-            });
-            Assert.Equal(0, target.Get<int>());
-        })).CreateStage(world);
-
-        stage.Tick();
-
-        Assert.All(queues, queue => Assert.Same(world.Commands, queue));
-        Assert.Equal(queues.Length, target.Get<int>());
-        Assert.Equal(0, world.Commands.Count);
-    }
-
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

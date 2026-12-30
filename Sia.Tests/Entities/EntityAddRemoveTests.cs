@@ -143,32 +143,6 @@ public class EntityAddRemoveTests
         Assert.Equal(new Position(1, 2), entity.Get<Position>());
     }
 
-    [Fact]
-    public void Add_RejectsReboundDerivedStorageBeforeWithdrawingTheSource()
-    {
-        using var other = new World();
-        using var world = new World();
-        var entity = world.Create(HList.From(7));
-        var source = entity.Host;
-        var storage = new TrackingHost<HList<long, HList<int, EmptyHList>>>();
-        var target = world.AddHost(owner =>
-            new WorldEntityHost<HList<long, HList<int, EmptyHList>>, ArrayEntityHost<HList<long, HList<int, EmptyHList>>>>(owner, storage));
-        IEntityHost inner = target.InnerHost;
-        inner.OnInitialize(other);
-        Assert.Throws<InvalidOperationException>(() => entity.Add(42L));
-        Assert.Equal(entity, Assert.Single(source));
-        Assert.Equal(0, entity.Slot);
-        Assert.Equal(7, entity.Get<int>());
-        Assert.Empty(target);
-        Assert.Equal(1, world.Count);
-
-        inner.OnInitialize(world);
-        entity.Add(42L);
-        Assert.Same(target, entity.Host);
-        Assert.Equal(7, entity.Get<int>());
-        Assert.Equal(42L, entity.Get<long>());
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

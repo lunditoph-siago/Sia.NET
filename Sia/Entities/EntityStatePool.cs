@@ -6,7 +6,7 @@ namespace Sia;
 internal sealed class EntityState
 {
     public enum MoveStatus : byte { None, Pending, MovedOut }
-    public enum ReleaseStatus : byte { None, Pending, Notifying }
+    public enum ReleaseStatus : byte { None, Pending, Notifying, Removing }
 
     public EntityOwner? Owner { get; private set; }
     public IEntityHost? Host => Owner?.Host;
@@ -129,7 +129,7 @@ internal sealed class EntityStatePool
     private int _nextId;
     private int _remainingIds;
     private bool _retired;
-    internal long ReleaseVersion { get; private set; }
+    public long ReleaseVersion { get; private set; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity Rent()

@@ -54,16 +54,15 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
 
     public int Apply(World world)
     {
-        if (world is { IsDisposed: false, Actor: null }) return Drain(world);
         if (IsEmpty) return 0;
-
+        using var tick = new World.Tick(world);
         world.EnsureOwnerThread();
-        ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         return Drain(world);
     }
 
-    private int Drain(World world)
+    internal int Drain(World world)
     {
+        ObjectDisposedException.ThrowIf(world.IsDisposed && !IsEmpty, world);
         var count = 0;
         while (!world.IsDisposed && _requests.TryDequeue(out var request)) {
             request.Executor(world, request.Target, request.Command);

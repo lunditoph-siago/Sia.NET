@@ -8,9 +8,36 @@ public abstract class ReactorBase : IAddon
         where UEvent : IEvent;
 
     private event Action? ListenerCleanup;
+    private World? _registration;
 
     [AllowNull]
     public World World { get; private set; }
+
+    void IAddon.OnInitialize(World world)
+    {
+        if (Interlocked.CompareExchange(ref _registration, world, null) != null) {
+            throw new InvalidOperationException("The reactor is already attached.");
+        }
+        try {
+            OnInitialize(world);
+        }
+        catch {
+            Volatile.Write(ref _registration, null);
+            throw;
+        }
+    }
+
+    void IAddon.OnUninitialize(World world)
+    {
+        if (world != _registration) throw new InvalidOperationException("The reactor belongs to another world.");
+        world.EnsureOwnerThread();
+        try {
+            OnUninitialize(world);
+        }
+        finally {
+            Volatile.Write(ref _registration, null);
+        }
+    }
 
     protected void Listen(IEventListener<Entity> listener)
     {

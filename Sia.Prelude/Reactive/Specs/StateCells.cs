@@ -149,7 +149,7 @@ public readonly struct State<T>(
 {
     private readonly StateCell<T> _cell = cell;
     private readonly Reconciler _reconciler = reconciler;
-    private readonly EntityReference _owner = new(owner);
+    private readonly EntityReference _owner = reconciler.GetStateReference(owner, identity);
     private readonly NodeIdentity _identity = identity;
 
     public bool Equals(State<T> other)
@@ -192,15 +192,14 @@ public readonly struct State<T>(
         _reconciler.EnqueueDirty(owner);
     }
 
-    public void Update(Func<T, T> transform)
-    {
-        ArgumentNullException.ThrowIfNull(transform);
-        Set(transform(Value));
-    }
+    public void Update(Func<T, T> transform) => Set(transform(Value));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Entity GetOwner()
-        => _reconciler.IsCell(_owner, _identity)
+    {
+        _reconciler.World.EnsureOwnerThread();
+        return _reconciler.IsCell(_owner, _identity)
             ? _owner.GetUnchecked()
             : throw new ObjectDisposedException(nameof(State<T>));
+    }
 }

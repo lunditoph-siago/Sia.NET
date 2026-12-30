@@ -6,7 +6,7 @@ public struct CellSlot(Entity entity = default)
 {
     private Entity _entity = entity.IsValid ? entity : default;
 
-    internal readonly bool Expired => _entity != default && !_entity.IsValid;
+    public readonly bool Expired => _entity != default && !_entity.IsValid;
 
     public Entity Entity {
         readonly get => _entity.IsValid ? _entity : default;
@@ -37,8 +37,8 @@ public struct Cell
     public bool InDirty;
     public bool IsDestroying;
     public bool Expanded;
-    internal bool Rebinding;
-    internal bool Invalidated;
+    public bool Rebinding;
+    public bool Invalidated;
 }
 
 public struct PrevTree<TTree>

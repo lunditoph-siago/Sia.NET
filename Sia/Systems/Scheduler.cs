@@ -132,9 +132,15 @@ public sealed class Scheduler : IAddon, IDisposable
 
     void IAddon.OnUninitialize(World world) => Dispose();
 
-    private void EnsureCanConfigure()
+    private void EnsureCanChange()
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
+        _world?.EnsureOwnerThread();
+    }
+
+    private void EnsureCanConfigure()
+    {
+        EnsureCanChange();
         if (_lifecycleCallbackDepth != 0
             || _phase is SchedulerPhase.BeforeSchedule or SchedulerPhase.Executing) {
             throw new InvalidOperationException(
@@ -144,7 +150,6 @@ public sealed class Scheduler : IAddon, IDisposable
 
     public Scheduler AddSchedule(Schedule schedule)
     {
-        ArgumentNullException.ThrowIfNull(schedule);
         EnsureCanConfigure();
         return SetSchedule(schedule);
     }
@@ -153,7 +158,6 @@ public sealed class Scheduler : IAddon, IDisposable
         ScheduleLabel label,
         Func<Schedule, Schedule> configure)
     {
-        ArgumentNullException.ThrowIfNull(configure);
         EnsureCanConfigure();
         var current = _slots.TryGetValue(label, out var existing)
             ? existing.Schedule
@@ -205,8 +209,10 @@ public sealed class Scheduler : IAddon, IDisposable
         ScheduleLabel label,
         IScheduleEntry entry)
     {
-        ArgumentNullException.ThrowIfNull(entry);
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        EnsureCanChange();
+        if (entry is SystemStage stage && _world is not null && stage.World != _world) {
+            throw new ArgumentException("The stage belongs to another world.", nameof(entry));
+        }
         var slot = GetOrCreateSlot(label);
         foreach (var registration in slot.Entries) {
             if (ReferenceEquals(registration.Entry, entry)) {
@@ -234,8 +240,7 @@ public sealed class Scheduler : IAddon, IDisposable
 
     public ScheduleRegistration RegisterSource(IScheduleSource source)
     {
-        ArgumentNullException.ThrowIfNull(source);
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        EnsureCanChange();
         foreach (var registration in _sourceRegistrations) {
             if (ReferenceEquals(registration.Source, source)) {
                 throw new InvalidOperationException(
@@ -263,14 +268,26 @@ public sealed class Scheduler : IAddon, IDisposable
     private void Build()
     {
         var sorted = TopologicalSort(_registrationOrder);
+        List<ScheduleSlot>? created = null;
         _planValid = true;
         try {
             foreach (var slot in sorted) {
+                var previous = slot.Stage;
                 GetSlotPlan(slot);
+                if (previous is null && slot.Stage is not null) (created ??= []).Add(slot);
             }
         }
         catch (Exception error) {
-            InvalidateStages(Outcome<Exception>.Failure(error)).ThrowFailure();
+            _planValid = false;
+            var result = Outcome<Exception>.Failure(error);
+            for (var i = (created?.Count ?? 0) - 1; i >= 0; i--) {
+                var slot = created![i];
+                var stage = slot.Stage!;
+                slot.Stage = null;
+                slot.Plan = null;
+                result = ReleaseStage(stage, result);
+            }
+            result.ThrowFailure();
         }
 
         _executionOrder.Clear();
@@ -344,6 +361,7 @@ public sealed class Scheduler : IAddon, IDisposable
         if (IsDisposed) {
             return;
         }
+        using var cleanup = new WorldActor.DisposalScope(_world?.Actor);
         if (DisposalErrorMessage is { } message) {
             throw new InvalidOperationException(message);
         }
@@ -402,6 +420,7 @@ public sealed class Scheduler : IAddon, IDisposable
 
     private void DetachSource(SourceRegistration registration)
     {
+        using var cleanup = new WorldActor.DisposalScope(_world?.Actor);
         if (!registration.TryDeactivate(out var source)) {
             return;
         }
@@ -412,6 +431,7 @@ public sealed class Scheduler : IAddon, IDisposable
 
     private void DetachEntry(EntryRegistration registration)
     {
+        using var cleanup = new WorldActor.DisposalScope(_world?.Actor);
         if (!registration.TryDeactivate(out var entry, out var slot)) {
             return;
         }
@@ -444,12 +464,23 @@ public sealed class Scheduler : IAddon, IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private RuntimePlan BuildSlotPlan(ScheduleSlot slot)
     {
-        if (slot.Stage is null && slot.Schedule is { } schedule
-            && !schedule.Chain.Entries.IsEmpty) {
-            InvokeLifecycle((Slot: slot, schedule.Chain, World: _world),
-                static (in state) => state.Slot.Stage = state.Chain.CreateStage(state.World));
+        if (slot.Stage is not null || slot.Schedule is not { } schedule || schedule.Chain.Entries.IsEmpty) {
+            return AssemblePlan(slot, slot.Stage);
         }
-        var stage = slot.Stage;
+        var stage = InvokeLifecycle((schedule.Chain, World: _world),
+            static state => state.Chain.CreateStage(state.World));
+        try {
+            var plan = AssemblePlan(slot, stage);
+            slot.Stage = stage;
+            return plan;
+        }
+        catch (Exception error) {
+            return ReleaseStage(stage, Outcome<Exception>.Failure(error)).ThrowFailure<RuntimePlan>();
+        }
+    }
+
+    private static RuntimePlan AssemblePlan(ScheduleSlot slot, SystemStage? stage)
+    {
         if (slot.Entries.Count == 0) return new(stage, [], []);
 
         var nodes = new List<RuntimeNode>();
@@ -502,28 +533,10 @@ public sealed class Scheduler : IAddon, IDisposable
         return slot;
     }
 
-    private Outcome<Exception> InvalidateStages(Outcome<Exception> outcome = default)
-    {
-        List<SystemStage>? stagesToDispose = null;
-
-        foreach (var slot in _registrationOrder) {
-            if (slot.Stage is { } stage) {
-                (stagesToDispose ??= []).Add(stage);
-                slot.Stage = null;
-            }
-            slot.Plan = null;
-        }
-        _planValid = false;
-
-        if (stagesToDispose is not null) {
-            foreach (var stage in stagesToDispose) {
-                outcome = outcome.Attempt((Scheduler: this, Stage: stage),
-                    static (in state) => state.Scheduler.InvokeLifecycle(
-                        state.Stage, static (in item) => item.Dispose()));
-            }
-        }
-        return outcome;
-    }
+    private Outcome<Exception> ReleaseStage(SystemStage stage, Outcome<Exception> result)
+        => result.Attempt((Scheduler: this, stage),
+            static (in state) => state.Scheduler.InvokeLifecycle(
+                state.stage, static (in item) => item.Dispose()));
 
     private void MarkEntriesForCompaction(ScheduleSlot slot)
     {

@@ -49,7 +49,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Commit()
         {
-            if (Owner is { } world) Volatile.Read(ref world._commands)?.Apply(world);
+            if (Owner is { } world) Volatile.Read(ref world._commands)?.Drain(world);
         }
 
         public void Dispose()
@@ -69,7 +69,6 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
         public TickScope(World world)
         {
-            ArgumentNullException.ThrowIfNull(world);
             world.EnsureOwnerThread();
             ObjectDisposedException.ThrowIf(world.IsDisposed, world);
             _tick = new Tick(world);
@@ -122,6 +121,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             }
 
             if (disposing) {
+                var thread = Volatile.Read(ref _tickThread);
+                if (thread != 0 && thread != Environment.CurrentManagedThreadId) {
+                    throw new InvalidOperationException("The world is ticking on another thread.");
+                }
                 if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
                     || _clearingAddons || _activeAddon >= 0) {
                     throw new InvalidOperationException("Cannot dispose the world during host or addon lifecycle operations.");
@@ -172,11 +175,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Send<TEvent>(Entity target, in TEvent e)
         where TEvent : IEvent
-    {
-        EnsureOwnerThread();
-        ThrowIfForeignEntity(target);
-        Dispatcher.Send(target, e);
-    }
+        => Dispatcher.Send(target, e);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Execute<TCommand>(Entity target, in TCommand command)
@@ -215,20 +214,13 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     {
         lock (_actorLifecycleLock) {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
-            if (_actor is not null && !ReferenceEquals(_actor, actor)) {
-                throw new InvalidOperationException(
-                    "The world is already bound to a different actor.");
-            }
+            if (_actor is not null) throw new InvalidOperationException("The world is already bound to an actor.");
+            if (Volatile.Read(ref _tickThread) != 0) throw new InvalidOperationException("The world is ticking.");
             Volatile.Write(ref _actor, actor);
         }
     }
 
     public WorldActor? Actor => Volatile.Read(ref _actor);
-
-    internal void EnsureCleanupThread()
-    {
-        if (Actor is { IsQuiescent: false }) EnsureOwnerThread();
-    }
 
     private WorldActor BoundActor => Actor ?? throw new InvalidOperationException("The world is not bound to an actor.");
 

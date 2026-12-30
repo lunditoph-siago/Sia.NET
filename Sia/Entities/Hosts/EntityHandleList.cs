@@ -75,6 +75,14 @@ internal sealed class EntityHandleList
         _version++;
     }
 
+    public void Swap(int first, int second)
+    {
+        (_items[first], _items[second]) = (_items[second], _items[first]);
+        _items[first].GetStateUnchecked().Slot = first;
+        _items[second].GetStateUnchecked().Slot = second;
+        _version++;
+    }
+
     public void Clear()
     {
         ActiveItems.Clear();

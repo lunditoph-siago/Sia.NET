@@ -1,7 +1,40 @@
+using System.Runtime.CompilerServices;
+
 namespace Sia;
 
 internal static class WorldHostUtils
 {
+    // External hosts may report no world and have no storage for an ownership claim.
+    private static readonly ConditionalWeakTable<IEntityHost, object> s_externalOwners = new();
+
+    public static void Claim<THost>(THost host, object owner, string parameter)
+        where THost : notnull, IEntityHost
+    {
+        if (typeof(THost).IsValueType) return;
+        var acquired = host is IEntityRows rows
+            ? Interlocked.CompareExchange(ref rows.Owner, owner, null) is null
+            : s_externalOwners.TryAdd(host, owner);
+        if (!acquired) throw new ArgumentException("The host already has an owner.", parameter);
+    }
+
+    public static void Relinquish<THost>(THost host)
+        where THost : notnull, IEntityHost
+    {
+        if (typeof(THost).IsValueType) return;
+        if (host is IEntityRows rows) Interlocked.Exchange(ref rows.Owner, null);
+        else s_externalOwners.Remove(host);
+    }
+
+    public static void DisposeRegistration(IReactiveEntityHost host)
+    {
+        try {
+            host.Dispose();
+        }
+        finally {
+            if (host is not IWorldEntityHost) Relinquish(host);
+        }
+    }
+
     public readonly struct AddEventSender(Entity entity, WorldDispatcher dispatcher) : IGenericTypeHandler
     {
         public void Handle<T>()

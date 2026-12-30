@@ -29,15 +29,9 @@ public sealed class SubWorld : IDisposable
         World.AddAddon(() => new SubWorldContext(parent));
     }
 
-    ~SubWorld()
-    {
-        DoDispose(false);
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Tick(SystemStage stage, CancellationToken cancellation = default)
     {
-        ArgumentNullException.ThrowIfNull(stage);
         ObjectDisposedException.ThrowIf(IsDisposed, this);
 
         if (!ReferenceEquals(stage.World, World)) {
@@ -50,36 +44,45 @@ public sealed class SubWorld : IDisposable
 
     public void Dispose()
     {
-        DoDispose(true);
-        GC.SuppressFinalize(this);
-    }
-
-    private void DoDispose(bool disposing)
-    {
         if (IsDisposed) { return; }
 
         if (World.Actor is { } actor) {
-            if (disposing) {
-                actor.CompleteAndDispose(_actorDrainTimeout);
-                return;
-            }
-            if (!actor.IsCompleted) return;
+            actor.CompleteAndDispose(_actorDrainTimeout);
+            return;
         }
-
         World.Dispose();
     }
 }
 
 public sealed class SubWorldAddon : IAddon, IDisposable
 {
+    private World? _parent;
+
     public SubWorld SubWorld { get; private set; } = null!;
 
     void IAddon.OnInitialize(World world)
-        => SubWorld = new SubWorld(world);
+    {
+        if (Interlocked.CompareExchange(ref _parent, world, null) is not null) {
+            throw new InvalidOperationException("The subworld already has a parent.");
+        }
+        try {
+            SubWorld = new SubWorld(world);
+        }
+        catch {
+            Volatile.Write(ref _parent, null);
+            throw;
+        }
+    }
 
     void IAddon.OnUninitialize(World world)
-        => SubWorld.Dispose();
+    {
+        Dispose();
+        Volatile.Write(ref _parent, null);
+    }
 
     public void Dispose()
-        => SubWorld.Dispose();
+    {
+        using var cleanup = new WorldActor.DisposalScope(_parent?.Actor);
+        SubWorld?.Dispose();
+    }
 }

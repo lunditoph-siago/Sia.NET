@@ -42,7 +42,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Dispatch<UEvent>(Entity target, in UEvent e) where UEvent : IEvent
     {
-        var sink = GetEventSink<UEvent>(target);
+        var sink = GetEventSink<UEvent>(target, validateOwner: true);
         if (sink is not null || MayHaveListeners) SendToListeners(target, e, sink);
     }
 
@@ -76,16 +76,18 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private IEventSink<Entity, TEvent>? GetEventSink<TEvent>(Entity target)
+    private IEventSink<Entity, TEvent>? GetEventSink<TEvent>(Entity target, bool validateOwner = false)
         where TEvent : IEvent
     {
         World.EnsureOwnerThread();
-        var state = target.IsValid ? target.GetStateUnchecked() : null;
-        if (state?.EventSink is not { } owner) return null;
-        if (!ReferenceEquals(state.Host!.World, World)) {
+        var owner = target.Owner;
+        if (owner == null) return null;
+        var sink = target.GetStateUnchecked().EventSink;
+        if (!validateOwner && sink == null) return null;
+        if (owner.Host.World is { } source && source != World) {
             throw new ArgumentException("The entity belongs to a different world.", nameof(target));
         }
-        return owner as IEventSink<Entity, TEvent>;
+        return sink as IEventSink<Entity, TEvent>;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -101,7 +103,6 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     public void AttachEventSink(Entity target, IEventSink<Entity> owner)
     {
         World.EnsureOwnerThread();
-        ArgumentNullException.ThrowIfNull(owner);
         var state = target.GetState();
         if (!ReferenceEquals(state.Host!.World, World)) {
             throw new ArgumentException("Foreign entity.", nameof(target));
@@ -115,7 +116,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public override void UnlistenAll(Entity target)
     {
-        World.EnsureCleanupThread();
+        using var cleanup = new WorldActor.DisposalScope(World.Actor);
         DetachEntityListeners(target);
     }
 
