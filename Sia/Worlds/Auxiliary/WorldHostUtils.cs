@@ -4,7 +4,6 @@ namespace Sia;
 
 internal static class WorldHostUtils
 {
-    // External hosts may report no world and have no storage for an ownership claim.
     private static readonly ConditionalWeakTable<IEntityHost, object> s_externalOwners = new();
 
     public static void Claim<THost>(THost host, object owner, string parameter)
@@ -34,6 +33,9 @@ internal static class WorldHostUtils
             if (host is not IWorldEntityHost) Relinquish(host);
         }
     }
+
+    public static IEntityHost ResolveOwner(IEntityHost host)
+        => host is IEntityRows rows && rows.Owner is IWorldEntityHost owner ? owner : host;
 
     public readonly struct AddEventSender(Entity entity, WorldDispatcher dispatcher) : IGenericTypeHandler
     {
@@ -71,6 +73,10 @@ internal static class WorldHostUtils
             catch (Exception error) {
                 Record(error);
             }
+        }
+
+        public void Detach()
+        {
             try {
                 dispatcher.DetachEntityListeners(entity);
             }

@@ -6,7 +6,7 @@ namespace Sia;
 internal sealed class EntityState
 {
     public enum MoveStatus : byte { None, Pending, MovedOut }
-    public enum ReleaseStatus : byte { None, Pending, Notifying, Removing }
+    public enum ReleaseStatus : byte { None, Authorizing, Pending, Notifying, Removing }
 
     public EntityOwner? Owner { get; private set; }
     public IEntityHost? Host => Owner?.Host;

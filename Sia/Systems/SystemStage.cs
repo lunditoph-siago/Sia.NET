@@ -30,8 +30,8 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         public void Execute(WorldContext context)
         {
             stage.ValidateContext(context);
+            using var tick = new World.Tick(stage.World);
             using var scope = new AddonSystemBase.Scope(system, stage.World, Owner);
-            // Entry.Action is also callable directly, outside the normal stage dispatch.
             if (stage._state == StageState.Executing) action!(context);
             else stage.Execute(context, action);
         }
@@ -523,7 +523,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     {
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
-        using var lifecycle = new World.StageLifecycle(world);
+        using var lifecycle = new World.LifecycleScope(world);
         World = world;
         Plan = plan;
         var entries = ImmutableArray.CreateBuilder<Entry>(plan.Entries.Length);
@@ -571,6 +571,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     void ISystemScheduleEntry.TickSystem(int index, WorldContext context)
     {
         ValidateContext(context);
+        using var tick = new World.Tick(World);
         Execute(context, Entries[index].Action);
     }
 
@@ -648,7 +649,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     {
         _state = StageState.Disposed;
         var world = World;
-        using var lifecycle = new World.StageLifecycle(world);
+        using var lifecycle = new World.LifecycleScope(world);
         var entries = Entries;
         var result = error is null
             ? Outcome<Exception>.Success

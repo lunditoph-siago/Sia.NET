@@ -152,7 +152,6 @@ public readonly struct State<T> : IEquatable<State<T>>
     {
         _cell = cell;
         _identity = identity;
-        // Capture authority once. A plain entity may acquire a Cell after construction.
         if (owner.Contains<Cell>()) {
             _owner = reconciler.GetStateReference(owner, identity);
             _binding = reconciler;
@@ -163,20 +162,16 @@ public readonly struct State<T> : IEquatable<State<T>>
         }
     }
 
-    // A round trip through a non-graph host can change access, but not handle identity.
     private static object BindingIdentity(object binding)
         => binding is Reconciler owner ? owner.StateIdentity : binding;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Equals(State<T> other)
         => ReferenceEquals(_cell, other._cell)
-            && (ReferenceEquals(_binding, other._binding) || SameReconciler(_binding, other._binding))
+            && (ReferenceEquals(_binding, other._binding)
+                || ReferenceEquals(BindingIdentity(_binding), BindingIdentity(other._binding)))
             && _owner.Equals(other._owner)
             && _identity == other._identity;
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool SameReconciler(object first, object second)
-        => ReferenceEquals(BindingIdentity(first), BindingIdentity(second));
 
     public override bool Equals(object? obj)
         => obj is State<T> other && Equals(other);
@@ -200,7 +195,7 @@ public readonly struct State<T> : IEquatable<State<T>>
         if (EqualityComparer<T>.Default.Equals(_cell.Value, value)) {
             return;
         }
-        if (!owner.IsValid) throw new ObjectDisposedException(nameof(State<T>));
+        if (!typeof(T).IsPrimitive && !typeof(T).IsEnum) _ = GetOwner(out _);
         _cell.Value = value;
         reconciler.EnqueueDirty(owner);
     }

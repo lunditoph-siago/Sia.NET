@@ -1,22 +1,20 @@
 namespace Sia.Reactive;
 
-public readonly struct StateRef<TState>(
-    Reconciler reconciler,
-    Entity owner,
-    NodeIdentity identity)
+public readonly struct StateRef<TState>
     where TState : struct
 {
-    private readonly Reconciler? _reconciler = reconciler;
-    private readonly EntityReference _owner = Capture(reconciler, owner, identity);
-    private readonly NodeIdentity _identity = identity;
+    private readonly Reconciler? _reconciler;
+    private readonly EntityReference _owner;
+    private readonly NodeIdentity _identity;
 
-    private static EntityReference Capture(Reconciler reconciler, Entity owner, NodeIdentity identity)
+    public StateRef(Reconciler reconciler, Entity owner, NodeIdentity identity)
     {
-        var cell = reconciler.GetStateReference(owner, identity);
+        _reconciler = reconciler;
+        _owner = reconciler.GetStateReference(owner, identity);
+        _identity = identity;
         if (owner.Descriptor.Components is not [_, var state, ..] || state.Type != typeof(TState)) {
             throw new ArgumentException("The node has a different state type.", nameof(owner));
         }
-        return cell;
     }
 
     public TState Value => GetOwner(out _).GetUnchecked<TState>();
@@ -26,7 +24,7 @@ public readonly struct StateRef<TState>(
         var owner = GetOwner(out var reconciler);
         reconciler.GuardStateMutation(owner);
         if (EqualityComparer<TState>.Default.Equals(owner.GetUnchecked<TState>(), value)) return;
-        // Equality can run user code that releases the owner or moves its row.
+        if (!typeof(TState).IsPrimitive && !typeof(TState).IsEnum) owner = GetOwner(out _);
         owner.Get<TState>() = value;
         reconciler.EnqueueDirty(owner);
     }

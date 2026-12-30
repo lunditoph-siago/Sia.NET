@@ -106,7 +106,6 @@ public readonly struct ReactiveNode : IEquatable<ReactiveNode>
                 context.Reconciler.UpdateMount(node, next);
             }
             else {
-                // Equal trees can still own an output that was destroyed outside this graph.
                 foreach (ref readonly var slot in node.GetUnchecked<Cell>().Slots.AsSpan()) {
                     if (slot.Expired) {
                         context.Reconciler.EnqueueDirty(node);

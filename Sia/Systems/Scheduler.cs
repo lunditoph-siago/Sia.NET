@@ -73,14 +73,15 @@ public sealed class Scheduler : IAddon, IDisposable
         int SystemIndex = 0,
         int Version = 0);
 
-    private readonly record struct EntryVersion(ISystemScheduleEntry Entry, int Version);
+    private readonly record struct EntryVersion(EntryRegistration Registration, int Version);
 
     private sealed class RuntimePlan(SystemStage? stage, RuntimeNode[] nodes, EntryVersion[] versions)
     {
         public bool IsCurrent {
             get {
                 foreach (ref readonly var snapshot in versions.AsSpan()) {
-                    if (snapshot.Entry.Version != snapshot.Version) return false;
+                    if (snapshot.Registration.Entry is not ISystemScheduleEntry entry
+                        || entry.Version != snapshot.Version) return false;
                 }
                 return true;
             }
@@ -95,7 +96,7 @@ public sealed class Scheduler : IAddon, IDisposable
                 if (node.SystemEntry is not { } entry) {
                     node.Registration!.Entry!.Tick(context);
                 }
-                else if (entry.Version == node.Version) {
+                else if (entry.Version == node.Version && node.Registration is not { IsAttached: false }) {
                     entry.TickSystem(node.SystemIndex, context);
                 }
             }
@@ -107,7 +108,7 @@ public sealed class Scheduler : IAddon, IDisposable
     internal World World => _world;
 
     internal string? DisposalErrorMessage
-        => !IsDisposed && (_phase != SchedulerPhase.Idle || _lifecycleCallbackDepth != 0)
+        => _phase != SchedulerPhase.Idle || _lifecycleCallbackDepth != 0
             ? "The scheduler cannot be disposed during a tick or lifecycle callback."
             : null;
 
@@ -515,8 +516,11 @@ public sealed class Scheduler : IAddon, IDisposable
         foreach (var registration in slot.Entries) {
             if (registration.Entry is ISystemScheduleEntry entry) {
                 var version = entry.Version;
-                versions.Add(new(entry, version));
-                if (entry.Plan is { } plan) AddSystems(registration, entry, plan, version);
+                if (!registration.IsAttached) continue;
+                var plan = entry.Plan;
+                if (!registration.IsAttached) continue;
+                versions.Add(new(registration, version));
+                if (plan != null) AddSystems(registration, entry, plan, version);
             }
             else if (registration.IsAttached) {
                 nodes.Add(new(registration));

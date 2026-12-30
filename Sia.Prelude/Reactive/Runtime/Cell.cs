@@ -17,6 +17,21 @@ public struct CellSlot(Entity entity = default)
 public struct Cell
 {
     private EntityReference _parent;
+    private IEntityHost? _host;
+    private ulong _token;
+
+    internal void Bind(Entity entity)
+    {
+        var state = entity.GetStateUnchecked();
+        _host = state.Host;
+        _token = state.Token;
+    }
+
+    internal readonly bool Matches(Entity entity)
+    {
+        var state = entity.GetStateUnchecked();
+        return state.Token == _token && state.Host == _host;
+    }
 
     public NodeIdentity Identity { get; init; }
     public Entity? Parent {

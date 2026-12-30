@@ -15,6 +15,7 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
     public Entity this[TId key] => _maps[key];
 
     private readonly Dictionary<TId, Entity> _maps = [];
+    private Removal? _spareRemoval;
 
     protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
     {
@@ -37,15 +38,47 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public IndexChange Add(Entity entity, IReactiveEntityHost? source)
         {
-            owner._maps[entity.Get<Sid<TId>>().Value] = entity;
+            var id = entity.Get<Sid<TId>>().Value;
+            if (entity.GetStateUnchecked().Releasing) owner._maps.TryAdd(id, entity);
+            else owner._maps[id] = entity;
             return default;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
         {
-            owner.RemoveMap(entity, entity.Get<Sid<TId>>().Value);
-            return default;
+            var id = entity.Get<Sid<TId>>().Value;
+            if (destination is null) {
+                owner.RemoveMap(entity, id);
+                return default;
+            }
+
+            var removal = owner._spareRemoval ?? new Removal(owner);
+            owner._spareRemoval = null;
+            removal.Id = id;
+            return new(entity, null, removal.Commit);
+        }
+    }
+
+    private sealed class Removal
+    {
+        private readonly Mapper<TId> _owner;
+        public readonly Func<Entity, Entity, bool> Commit;
+        public TId Id = default!;
+
+        public Removal(Mapper<TId> owner)
+        {
+            _owner = owner;
+            Commit = Apply;
+        }
+
+        private bool Apply(Entity member, Entity _)
+        {
+            var id = Id;
+            Id = default!;
+            _owner._spareRemoval = this;
+            _owner.RemoveMap(member, id);
+            return false;
         }
     }
 

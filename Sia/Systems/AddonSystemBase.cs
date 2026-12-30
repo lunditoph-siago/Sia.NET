@@ -16,6 +16,7 @@ public abstract class AddonSystemBase(
     {
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
+        using var lifecycle = new World.LifecycleScope(world);
         var version = world.AddonVersion;
         try {
             Initialize(world);
