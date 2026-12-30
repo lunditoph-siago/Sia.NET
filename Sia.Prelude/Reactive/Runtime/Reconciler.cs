@@ -54,6 +54,8 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private Retirement _retirement;
     private int _destroyDepth;
 
+    internal override bool IsInitializing => base.IsInitializing || (_scheduler == null && _retirement == Retirement.None);
+
     public override void OnInitialize(World world)
     {
         if (_retirement != Retirement.None) {
@@ -185,13 +187,15 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         var reference = new EntityReference(cell);
         var expanding = cell == _expandingCell;
         if (!expanding) EnsureActive();
-        if (IsCell(reference, identity)) {
+        ref var data = ref ResolveCellUnchecked(cell);
+        if (!Unsafe.IsNullRef(ref data) && data.Identity == identity) {
             if (expanding) return reference;
             if (_graphHosts.UnsafeRawValues.Contains(cell.Host)
                 && FindRoot(cell) is { IsValid: true } root
                 && _roots.TryGetValue(root.GetUnchecked<Cell>().Identity.Value, out var entry)
                 && entry.Cell.Matches(root)) return reference;
         }
+        else if (expanding) EnsureActive();
         throw new ArgumentException("The state does not belong to this reconciler.", nameof(cell));
     }
 
@@ -283,15 +287,15 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         var mark = _pendingWork.Count;
         try {
             expander.Expand(this, cell);
-            ref var data = ref cell.GetUnchecked<Cell>();
+            ref var data = ref ResolveCell(cell);
+            if (Unsafe.IsNullRef(ref data)) throw new ObjectDisposedException(nameof(Cell));
             data.Expanded = true;
             data.Rebinding = false;
         }
         catch (Exception error) {
             _reconcilingCell = default;
-            if (cell.IsValid && cell.GetUnchecked<Cell>().Rebinding) {
-                EnqueueDirty(cell);
-            }
+            ref var data = ref ResolveCell(cell);
+            if (!Unsafe.IsNullRef(ref data) && data.Rebinding) EnqueueDirty(cell, ref data);
             var result = RollbackNestedMount(cell, Outcome<Exception>.Failure(error));
             FinishRetirement(result).ThrowFailure();
         }
@@ -372,12 +376,24 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private static ref Cell ResolveCell(EntityReference cell, NodeIdentity identity)
     {
         if (cell.TryGet(out var entity)) {
-            var state = entity.GetStateUnchecked();
-            var host = state.Owner!.Host;
-            if (state.Slot >= 0 && host.Descriptor.TryGetOffset<Cell>(out var offset)) {
-                ref var data = ref offset.Get(ref host.GetByteRef(state.Slot));
-                if (data.Identity == identity && !data.IsDestroying && data.Matches(entity)) return ref data;
-            }
+            ref var data = ref ResolveCellUnchecked(entity);
+            if (!Unsafe.IsNullRef(ref data) && data.Identity == identity) return ref data;
+        }
+        return ref Unsafe.NullRef<Cell>();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ref Cell ResolveCell(Entity entity)
+        => ref (entity.IsValid ? ref ResolveCellUnchecked(entity) : ref Unsafe.NullRef<Cell>());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ref Cell ResolveCellUnchecked(Entity entity)
+    {
+        var state = entity.GetStateUnchecked();
+        var host = state.Owner!.Host;
+        if (state.Slot >= 0 && host.Descriptor.TryGetOffset<Cell>(out var offset)) {
+            ref var data = ref offset.Get(ref host.GetByteRef(state.Slot));
+            if (!data.IsDestroying && data.Matches(entity)) return ref data;
         }
         return ref Unsafe.NullRef<Cell>();
     }
@@ -547,7 +563,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     internal void EnqueueDirty(Entity cell)
         => EnqueueDirty(cell, ref cell.GetUnchecked<Cell>());
 
-    private void EnqueueDirty(Entity cell, scoped ref Cell cellData)
+    internal void EnqueueDirty(Entity cell, scoped ref Cell cellData)
     {
         _effectWrites?.Record(cell);
         if (cellData.InDirty) {
@@ -908,9 +924,8 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     private void DestroyCell(Entity cell, NodeIdentity identity)
     {
-        if (!cell.IsValid) return;
-        ref var data = ref ResolveCell(new(cell), identity);
-        if (Unsafe.IsNullRef(ref data)) return;
+        ref var data = ref ResolveCell(cell);
+        if (Unsafe.IsNullRef(ref data) || data.Identity != identity) return;
 
         var worklist = RentDestroyWorklist();
         Outcome<Exception> result;

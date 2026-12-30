@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Sia.Reactive;
 
 public readonly record struct ReactiveNode<TTerm>(TTerm Term)
@@ -101,14 +103,20 @@ public readonly struct ReactiveNode : IEquatable<ReactiveNode>
             }
 
             var next = new ReactiveNodeSpec<TTerm>(_term);
-            if (!EqualityComparer<ReactiveNodeSpec<TTerm>>.Default.Equals(
-                    node.GetUnchecked<ReactiveNodeSpec<TTerm>>(), next)) {
+            var equal = EqualityComparer<ReactiveNodeSpec<TTerm>>.Default.Equals(
+                node.GetUnchecked<ReactiveNodeSpec<TTerm>>(), next);
+            ref var data = ref Reconciler.ResolveCell(node);
+            if (Unsafe.IsNullRef(ref data)) {
+                Mount(ref context);
+                return;
+            }
+            if (!equal) {
                 context.Reconciler.UpdateMount(node, next);
             }
             else {
-                foreach (ref readonly var slot in node.GetUnchecked<Cell>().Slots.AsSpan()) {
+                foreach (ref readonly var slot in data.Slots.AsSpan()) {
                     if (slot.Expired) {
-                        context.Reconciler.EnqueueDirty(node);
+                        context.Reconciler.EnqueueDirty(node, ref data);
                         break;
                     }
                 }

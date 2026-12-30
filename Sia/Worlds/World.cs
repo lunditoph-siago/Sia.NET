@@ -60,7 +60,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         public Tick(World world)
         {
             var thread = Environment.CurrentManagedThreadId;
-            if (Volatile.Read(ref world._tickThread) == thread) return;
+            if (Volatile.Read(ref world._tickThread) == thread) {
+                world.EnsureOwnerThread();
+                return;
+            }
             if (Interlocked.CompareExchange(ref world._tickThread, thread, 0) != 0) {
                 throw new InvalidOperationException("The world is ticking on another thread.");
             }

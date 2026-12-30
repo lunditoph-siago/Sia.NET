@@ -8,7 +8,7 @@ public abstract class ReactorBase : IAddon
         where UEvent : IEvent;
 
     private event Action? ListenerCleanup;
-    private enum Attachment { Manual, Initializing, Registered, Detaching }
+    private enum Attachment { Manual, Claimed, Initializing, Registered, Detaching }
     private Attachment _attachment;
     private World? _registration;
 
@@ -26,7 +26,7 @@ public abstract class ReactorBase : IAddon
     void IAddon.OnInitialize(World world)
     {
         Claim(world);
-        _attachment = Attachment.Initializing;
+        _attachment = Attachment.Claimed;
         try {
             OnInitialize(world);
             _attachment = Attachment.Registered;
@@ -41,6 +41,7 @@ public abstract class ReactorBase : IAddon
     void IAddon.OnUninitialize(World world)
     {
         EnsureRegistration(world);
+        if (IsInitializing) throw new InvalidOperationException("The reactor is initializing.");
         if (_attachment == Attachment.Detaching) throw new InvalidOperationException("The reactor is detaching.");
         _attachment = Attachment.Detaching;
         try {
@@ -53,6 +54,8 @@ public abstract class ReactorBase : IAddon
             Volatile.Write(ref _registration, null);
         }
     }
+
+    internal virtual bool IsInitializing => _attachment is Attachment.Claimed or Attachment.Initializing;
 
     internal void EnsureRegistration(World world)
     {
@@ -93,8 +96,8 @@ public abstract class ReactorBase : IAddon
 
     public virtual void OnInitialize(World world)
     {
-        if (world == _registration && _attachment == Attachment.Initializing) {
-            _attachment = Attachment.Registered;
+        if (world == _registration && _attachment == Attachment.Claimed) {
+            _attachment = Attachment.Initializing;
         }
         else {
             Claim(world);
