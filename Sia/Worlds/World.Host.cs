@@ -84,6 +84,7 @@ public partial class World
     private HostPage?[] _hostPages = [];
     private readonly List<IReactiveEntityHost> _hosts = [];
     private readonly List<int> _hostKeys = [];
+    private HashSet<IReactiveEntityHost>? _registeredHostInstances;
     private readonly HashSet<int> _initializingHosts = [];
     private IReactiveEntityHost? _closingHost;
     private bool _clearingHosts;
@@ -280,8 +281,19 @@ public partial class World
         try {
             var host = create(this);
             ArgumentNullException.ThrowIfNull(host);
-            if (host.World is { } owner && !ReferenceEquals(owner, this)) {
+            if ((host.World is { } owner && !ReferenceEquals(owner, this))
+                || host is IWorldEntityHost { HasForeignStorage: true }) {
                 throw new ArgumentException("The host belongs to a different world.", nameof(create));
+            }
+            if (ReferenceEquals(host, _closingHost) || host.IsClosed) {
+                throw new ArgumentException("Cannot register a closing or closed host.", nameof(create));
+            }
+            // Exact type keys already guarantee uniqueness until the first base or interface key.
+            if (host.GetType() != typeof(THost)) {
+                _registeredHostInstances ??= new(_hosts, ReferenceEqualityComparer.Instance);
+            }
+            if (_registeredHostInstances?.Add(host) == false) {
+                throw new ArgumentException("The host is already registered.", nameof(create));
             }
             var page = index / HostPageSize;
             if (page >= _hostPages.Length) {
@@ -362,9 +374,7 @@ public partial class World
 
     public void ClearHosts()
     {
-        if (!IsDisposed) {
-            EnsureOwnerThread();
-        }
+        EnsureOwnerThread();
         EnsureHostsCanBeReleased();
 
         var hosts = _hosts.ToArray();
@@ -373,6 +383,7 @@ public partial class World
             _hostPages = [];
             _hostKeys.Clear();
             _hosts.Clear();
+            _registeredHostInstances = null;
             Version++;
             InvalidateBatchObservers();
             var result = Outcome<Exception>.Success;
@@ -464,6 +475,7 @@ public partial class World
         slot = default;
         _hosts.RemoveAt(last);
         _hostKeys.RemoveAt(last);
+        _registeredHostInstances?.Remove(registration.Host);
         Version++;
         InvalidateBatchObservers();
         return NotifyObservers(OnEntityHostRemoved, registration.Host, result)

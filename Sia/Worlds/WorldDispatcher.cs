@@ -115,9 +115,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public override void UnlistenAll(Entity target)
     {
-        if (!World.IsDisposed && World.Actor is not { IsCompleted: true }) {
-            World.EnsureOwnerThread();
-        }
+        World.EnsureCleanupThread();
         DetachEntityListeners(target);
     }
 

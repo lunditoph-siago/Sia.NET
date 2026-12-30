@@ -14,6 +14,24 @@ public sealed class WorldActor : IDisposable
     [ThreadStatic]
     private static Stack<(WorldActor Actor, bool HoldsWorker)>? s_enclosingActors;
 
+    // A completed actor has no worker. Lend ownership to the disposing thread
+    // without replacing its ambient actor or blocking runtime shutdown.
+    internal readonly ref struct DisposalScope
+    {
+        private readonly WorldActor? _actor;
+
+        public DisposalScope(WorldActor? actor)
+        {
+            _actor = actor;
+            if (actor is not null) Volatile.Write(ref actor._ownerThreadId, Environment.CurrentManagedThreadId);
+        }
+
+        public void Dispose()
+        {
+            if (_actor is not null) Volatile.Write(ref _actor._ownerThreadId, 0);
+        }
+    }
+
     private readonly ref struct ExecutionScope
     {
         private readonly WorldActor? _previousActor;
@@ -148,6 +166,7 @@ public sealed class WorldActor : IDisposable
 
     public World World { get; }
     public bool IsCompleted => Volatile.Read(ref _completed) != 0;
+    internal bool IsQuiescent => IsCompleted && Volatile.Read(ref _ownerThreadId) == 0;
     public Exception? Failure => Volatile.Read(ref _failure);
 
     public bool IsOwnerThread
@@ -436,6 +455,7 @@ public sealed class WorldActor : IDisposable
         if (Volatile.Read(ref _completed) != 0) {
             return;
         }
+        Volatile.Write(ref _ownerThreadId, 0);
         Volatile.Write(ref _completed, 1);
         _completion.Set();
         _runtime?.OnActorCompleted(this);

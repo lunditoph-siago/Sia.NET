@@ -2,6 +2,106 @@ namespace Sia.Tests.Worlds;
 
 public class WorldActorTests
 {
+    private sealed class Cleanup(Action<World> cleanup) : IAddon
+    {
+        public void OnUninitialize(World world) => cleanup(world);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompleteAndDispose_RunsCleanupAsTheCompletedActorAndRestoresTheCaller(bool pooled)
+    {
+        using var parent = new World();
+        using var child = new World();
+        using var runtime = pooled ? new ActorRuntime(workerCount: 1) : null;
+        var cleaned = 0;
+        var failure = new InvalidOperationException("cleanup");
+        child.AddAddon(() => new Cleanup(world => {
+            world.EnsureOwnerThread();
+            Assert.False(world.RemoveAddon<Cleanup>());
+            Assert.Throws<ObjectDisposedException>(() => world.AddAddon(() => new Cleanup(_ => {})));
+            cleaned++;
+            throw failure;
+        }));
+        using var actor = runtime?.CreateActor(child) ?? new WorldActor(child);
+        actor.Complete();
+        if (!pooled) {
+            var thread = new Thread(() => actor.Run()) { IsBackground = true };
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(5)));
+        }
+        Assert.True(actor.WaitForCompletion(TimeSpan.FromSeconds(5)));
+        Assert.Throws<InvalidOperationException>(child.EnsureOwnerThread);
+
+        using var caller = new WorldActor(parent);
+        caller.Post(new Message(() => {
+            Assert.Same(failure, Assert.Throws<InvalidOperationException>(
+                () => actor.CompleteAndDispose(TimeSpan.FromSeconds(5))));
+            Assert.True(caller.IsOwnerThread);
+            Assert.False(actor.IsOwnerThread);
+            Assert.True(child.IsDisposed);
+            Assert.Throws<InvalidOperationException>(child.EnsureOwnerThread);
+            child.Dispose();
+        }));
+        caller.Complete();
+        caller.Run();
+        caller.ThrowIfFailed();
+        Assert.False(caller.IsOwnerThread);
+        Assert.Throws<InvalidOperationException>(parent.EnsureOwnerThread);
+        Assert.Equal(1, cleaned);
+    }
+
+    [Fact]
+    public void CompleteAndDispose_RejectsConcurrentCleanupFromAnotherThread()
+    {
+        using var world = new World();
+        var host = world.GetArrayHost<EmptyHList>();
+        var entity = host.Create();
+        var cleanups = 0;
+        world.AddAddon(() => new Cleanup(w => {
+            w.EnsureOwnerThread();
+            cleanups++;
+        }));
+        world.OnEntityHostRemoved += _ => {
+            Exception? clear = null, release = null, detach = null;
+            var other = new Thread(() => {
+                clear = Record.Exception(world.ClearAddons);
+                release = Record.Exception(host.Dispose);
+                detach = Record.Exception(() => world.Dispatcher.UnlistenAll(entity));
+            }) { IsBackground = true };
+            other.Start();
+            Assert.True(other.Join(TimeSpan.FromSeconds(5)));
+            Assert.IsType<InvalidOperationException>(clear);
+            Assert.IsType<InvalidOperationException>(release);
+            Assert.IsType<InvalidOperationException>(detach);
+            Assert.Equal(0, cleanups);
+        };
+        using var actor = new WorldActor(world);
+        actor.Complete();
+        actor.Run();
+        actor.CompleteAndDispose(TimeSpan.FromSeconds(5));
+        Assert.False(entity.IsValid);
+        Assert.Equal(1, cleanups);
+    }
+
+    [Fact]
+    public void CompleteAndDispose_CleanupDoesNotOccupyAnActorWorker()
+    {
+        using var world = new World();
+        using var runtime = new ActorRuntime(workerCount: 1);
+        world.AddAddon(() => new Cleanup(w => {
+            w.EnsureOwnerThread();
+            runtime.Dispose();
+        }));
+        using var actor = runtime.CreateActor(world);
+
+        actor.CompleteAndDispose(TimeSpan.FromSeconds(5));
+
+        Assert.True(world.IsDisposed);
+        Assert.False(actor.IsOwnerThread);
+    }
+
     [Fact]
     public void Run_RejectsPendingMessagesAfterFailure()
     {

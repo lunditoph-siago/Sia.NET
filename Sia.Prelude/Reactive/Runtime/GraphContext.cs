@@ -49,6 +49,7 @@ public ref struct GraphContext(
         // The inherited event target can change even when the child's props are equal.
         if (data.Output != Output) {
             data.Output = Output;
+            data.Rebinding = true;
             Reconciler.EnqueueDirty(child);
         }
         return true;

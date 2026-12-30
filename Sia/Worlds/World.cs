@@ -11,19 +11,23 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public int Version { get; internal set; }
 
     public WorldDispatcher Dispatcher { get; }
-    public IWorldCommandQueue Commands => _commands;
+    public IWorldCommandQueue Commands => Volatile.Read(ref _commands) ?? InitializeCommands();
 
-    private readonly WorldCommandQueue _commands = new();
+    private WorldCommandQueue? _commands;
     private int _tickThread;
     private bool _tickCommitted;
     private long _tickGeneration;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private WorldCommandQueue InitializeCommands()
+        => LazyInitializer.EnsureInitialized(ref _commands);
 
     internal bool CanSkipTick {
         get {
             var thread = Volatile.Read(ref _tickThread);
             if (thread != 0) return thread == Environment.CurrentManagedThreadId;
             // A different thread could have drained the queue while entering its tick.
-            return _commands.IsEmpty && Volatile.Read(ref _tickThread) == 0;
+            return Volatile.Read(ref _commands) is not { IsEmpty: false } && Volatile.Read(ref _tickThread) == 0;
         }
     }
 
@@ -42,9 +46,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             Owner = world;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Commit()
         {
-            if (Owner is { } world) world._commands.Apply(world);
+            if (Owner is { } world) Volatile.Read(ref world._commands)?.Apply(world);
         }
 
         public void Dispose()
@@ -105,6 +110,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     private void Dispose(bool disposing)
     {
+        WorldActor.DisposalScope ownership;
         lock (_actorLifecycleLock) {
             if (IsDisposed) { return; }
 
@@ -129,21 +135,24 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
                     }
                 }
             }
+            ownership = new(_actor);
             IsDisposed = true;
         }
 
-        var result = Outcome<Exception>.Success
-            .Attempt(ClearHosts)
-            .Attempt(EntityStates.Retire)
-            .Attempt(ClearAddons);
-        if (_pendingIndexes is not null) {
-            foreach (var changes in _pendingIndexes.Values) changes.Dispose();
-            _pendingIndexes = null;
+        using (ownership) {
+            var result = Outcome<Exception>.Success
+                .Attempt(ClearHosts)
+                .Attempt(EntityStates.Retire)
+                .Attempt(ClearAddons);
+            if (_pendingIndexes is not null) {
+                foreach (var changes in _pendingIndexes.Values) changes.Dispose();
+                _pendingIndexes = null;
+            }
+            result = NotifyObservers(OnDisposed, this, result);
+            OnEntityHostAdded = null;
+            OnEntityHostRemoved = null;
+            if (disposing) result.ThrowIfFailed();
         }
-        result = NotifyObservers(OnDisposed, this, result);
-        OnEntityHostAdded = null;
-        OnEntityHostRemoved = null;
-        if (disposing) result.ThrowIfFailed();
     }
 
     public void Dispose()
@@ -215,6 +224,11 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     }
 
     public WorldActor? Actor => Volatile.Read(ref _actor);
+
+    internal void EnsureCleanupThread()
+    {
+        if (Actor is { IsQuiescent: false }) EnsureOwnerThread();
+    }
 
     private WorldActor BoundActor => Actor ?? throw new InvalidOperationException("The world is not bound to an actor.");
 

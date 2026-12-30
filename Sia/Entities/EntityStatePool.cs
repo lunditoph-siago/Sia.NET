@@ -129,6 +129,7 @@ internal sealed class EntityStatePool
     private int _nextId;
     private int _remainingIds;
     private bool _retired;
+    internal long ReleaseVersion { get; private set; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity Rent()
@@ -160,6 +161,7 @@ internal sealed class EntityStatePool
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Return(EntityState state)
     {
+        ReleaseVersion++;
         state.EventSink = null;
         state.Publish(null, -1);
         if ((uint)(state.Token >> 32) == uint.MaxValue || _retired) {

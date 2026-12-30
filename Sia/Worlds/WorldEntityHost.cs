@@ -65,7 +65,13 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     internal bool IsDisposed { get; private set; }
 
     private bool HasForeignStorage
-        => (ManagedHost?.World ?? NativeHost?.World) is { } owner && !ReferenceEquals(owner, World);
+        => (ManagedHost?.World ?? NativeHost?.World) is { } owner
+            ? !ReferenceEquals(owner, World)
+            : HasForeignOwner(InnerHost, World);
+
+    private static bool HasForeignOwner(TInnerHost innerHost, World world)
+        => (innerHost is IEntityRows { World: { } storage } && !ReferenceEquals(storage, world))
+            || (innerHost.World is { } owner && !ReferenceEquals(owner, world));
 
     bool IWorldEntityHost.HasForeignStorage => HasForeignStorage;
 
@@ -96,7 +102,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         World = world;
         var inner = new TInnerHost();
         try {
-            inner.OnInitialize(world);
+            Initialize(world, ref inner);
         }
         catch (Exception error) {
             Outcome<Exception>.Failure(error).Attempt(inner.Dispose).ThrowFailure();
@@ -109,12 +115,31 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
 
     public WorldEntityHost(World world, TInnerHost innerHost)
     {
+        if (HasForeignOwner(innerHost, world)) {
+            throw new ArgumentException("The inner host belongs to another world.", nameof(innerHost));
+        }
         World = world;
-        innerHost.OnInitialize(world);
+        Initialize(world, ref innerHost);
         InnerHost = innerHost;
         ManagedHost = ExactHost<ArrayEntityHost<TEntity>>(innerHost);
         NativeHost = ExactHost<UnmanagedArrayEntityHost<TEntity>>(innerHost);
         Owner = WorldEntityOwner.Bind(this);
+    }
+
+    private static void Initialize(World world, ref TInnerHost innerHost)
+    {
+        var rows = innerHost as IEntityRows;
+        if (rows is not null) {
+            if (rows.IsWrapped) throw new ArgumentException("The inner host is already wrapped.", nameof(innerHost));
+            rows.IsWrapped = true;
+        }
+        try {
+            innerHost.OnInitialize(world);
+        }
+        catch {
+            if (rows is not null) rows.IsWrapped = false;
+            throw;
+        }
     }
 
     private static THost? ExactHost<THost>(TInnerHost inner) where THost : class, IEntityHost<TEntity>
@@ -134,6 +159,13 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     private bool HasEntityEvents(EntityState state)
         => state.EventSink is not null || World.Dispatcher.MayHaveReferenceListeners || World.Actor is not null;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EnsureStorageAvailable()
+    {
+        ObjectDisposedException.ThrowIf(IsClosed, this);
+        if (HasForeignStorage) throw new InvalidOperationException("The inner host belongs to another world.");
+    }
+
     public Entity Create() => Create(default);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -144,7 +176,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     {
         World.EnsureOwnerThread();
         var value = initial;
-        ObjectDisposedException.ThrowIf(IsClosed, this);
+        EnsureStorageAvailable();
         if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers
             && managed.TryReserveRowWithinCapacity(out var slot)) {
             acquired = managed.AddRowWithinCapacity(World.EntityStates.Rent(), value, slot, Owner);
@@ -177,7 +209,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     {
         if (rows.IsEmpty) return;
         World.EnsureOwnerThread();
-        ObjectDisposedException.ThrowIf(IsClosed, this);
+        EnsureStorageAvailable();
         if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers) {
             World.BeginHostOperation();
             Exception? failure = null;
@@ -212,7 +244,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     internal bool TryCreateReserved(Entity reserved, out Entity entity)
     {
         World.EnsureOwnerThread();
-        ObjectDisposedException.ThrowIf(IsClosed, this);
+        EnsureStorageAvailable();
         World.BeginHostOperation();
         Exception? failure = null;
         try {
@@ -391,7 +423,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         Exception? operationFailure = null;
         try {
             using var move = state.BeginMove(entity);
-            ObjectDisposedException.ThrowIf(IsClosed, this);
+            EnsureStorageAvailable();
             if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
                 throw new InvalidOperationException("Migration source does not own the entity or belongs to another world.");
             }
@@ -630,9 +662,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     public void Dispose()
     {
         if (IsDisposed) return;
-        if (!World.IsDisposed && World.Actor is not { IsCompleted: true }) {
-            World.EnsureOwnerThread();
-        }
+        World.EnsureCleanupThread();
         if (World.HostCallbackDepth != 0 || World.Dispatcher.IsSending) {
             throw new InvalidOperationException("Cannot remove a host during entity callbacks or event dispatch.");
         }

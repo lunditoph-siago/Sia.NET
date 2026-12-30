@@ -29,7 +29,7 @@ public partial class World
     private IAddon?[] _addons = [];
     private AddonLink[]?[] _addonPages = [];
     private Dictionary<AddonOwner, (int Head, int Count)>? _addonGroups;
-    private long _addonVersion;
+    internal long AddonVersion { get; private set; }
     private int _activeAddon = -1;
     private HashSet<int>? _nestedAddonOperations;
     private bool _clearingAddons;
@@ -117,12 +117,12 @@ public partial class World
         ref var entry = ref page[index % AddonPageSize];
         ref var group = ref CollectionsMarshal.GetValueRefOrAddDefault(_addonGroups ??= [], owner, out var exists);
         if (!exists) {
-            entry = new(owner, ++_addonVersion, index, index);
+            entry = new(owner, ++AddonVersion, index, index);
             group = (index, 1);
             return;
         }
         ref var head = ref GetAddonLink(group.Head);
-        entry = new(owner, ++_addonVersion, head.Previous, group.Head);
+        entry = new(owner, ++AddonVersion, head.Previous, group.Head);
         GetAddonLink(head.Previous).Next = index;
         head.Previous = index;
         group.Count++;
@@ -153,12 +153,15 @@ public partial class World
         => RemoveAddon(WorldAddonIndexer<TAddon>.Index);
 
     public void RemoveAddons(AddonOwner owner)
+        => RemoveAddons(owner, afterVersion: 0);
+
+    internal void RemoveAddons(AddonOwner owner, long afterVersion)
     {
         ArgumentNullException.ThrowIfNull(owner);
         EnsureOwnerThread();
         if (_addonGroups is null || !_addonGroups.TryGetValue(owner, out var group)) return;
         if (group.Count == 1) {
-            RemoveAddon(group.Head);
+            if (GetAddonLink(group.Head).Version > afterVersion) RemoveAddon(group.Head);
             return;
         }
 
@@ -173,6 +176,7 @@ public partial class World
 
         var result = Outcome<Exception>.Success;
         foreach (var (index, version) in pending) {
+            if (version <= afterVersion) continue;
             var current = GetAddonLink(index);
             if (current.Owner != owner || current.Version != version) continue;
             result = result.Attempt((world: this, index),
@@ -256,9 +260,7 @@ public partial class World
 
     public void ClearAddons()
     {
-        if (!IsDisposed) {
-            EnsureOwnerThread();
-        }
+        EnsureOwnerThread();
         if (_clearingAddons || _activeAddon >= 0) {
             throw new InvalidOperationException("Cannot clear addons during addon initialization or removal.");
         }

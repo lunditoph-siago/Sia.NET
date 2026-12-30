@@ -519,6 +519,9 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 if (system is ExtractSystemBase extract) {
                     extract.InitializeForStage(world);
                 }
+                else if (system is AddonSystemBase addon) {
+                    addon.InitializeForStage(world);
+                }
                 else {
                     system.Initialize(world);
                 }

@@ -6,6 +6,8 @@ namespace Sia;
 
 internal interface IEntityRows
 {
+    World? World { get; }
+    bool IsWrapped { get; set; }
     EntityDescriptor Descriptor { get; }
     ReadOnlySpan<Entity> Entities { get; }
 }
@@ -91,6 +93,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     private readonly bool _usesBuiltInStorage;
     private EntityStatePool? _entityStates;
     private bool _ownsEntityStates = true;
+    bool IEntityRows.IsWrapped { get; set; }
     private bool _disposed;
     private bool _growingRows;
     private bool? _useSlotLookup;
@@ -105,6 +108,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     void IEntityHost.OnInitialize(World world)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfGrowingRows();
         if (Count != 0) {
             throw new InvalidOperationException(
                 "Cannot initialize a non-empty host.");

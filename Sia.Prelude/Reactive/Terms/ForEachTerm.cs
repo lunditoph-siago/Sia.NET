@@ -13,6 +13,7 @@ public interface IForEachCleanup
 
 internal interface IRecyclableForEachCleanup : IForEachCleanup
 {
+    public void CopyChildren(List<Entity> destination);
     public CellSlot[] RentChildren(out int count);
     public void Reset();
 }
@@ -92,12 +93,19 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
 
     public void CollectChildren(List<Entity> destination)
     {
+        CopyChildren(destination);
+        ByKey.Clear();
+    }
+
+    void IRecyclableForEachCleanup.CopyChildren(List<Entity> destination) => CopyChildren(destination);
+
+    private void CopyChildren(List<Entity> destination)
+    {
         foreach (var entry in ByKey.Values) {
             if (entry.Cell.IsValid) {
                 destination.Add(entry.Cell);
             }
         }
-        ByKey.Clear();
     }
 
     CellSlot[] IRecyclableForEachCleanup.RentChildren(out int count)
