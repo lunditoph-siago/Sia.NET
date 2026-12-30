@@ -55,6 +55,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     public override void OnUninitialize(World world)
     {
+        EnsureRegistration(world);
         world.ComponentIndex<Sid<TId>>() -= OnEntityIdChanged;
         var groupSubscription = _groupSubscription;
         _groupSubscription = null;

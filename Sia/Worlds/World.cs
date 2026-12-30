@@ -17,10 +17,27 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     private int _tickThread;
     private bool _tickCommitted;
     private long _tickGeneration;
+    private int _stageLifecycleDepth;
+
+    internal readonly ref struct StageLifecycle
+    {
+        private readonly World _world;
+
+        public StageLifecycle(World world)
+        {
+            _world = world;
+            world._stageLifecycleDepth++;
+        }
+
+        public void Dispose() => _world._stageLifecycleDepth--;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private WorldCommandQueue InitializeCommands()
-        => LazyInitializer.EnsureInitialized(ref _commands);
+    {
+        var commands = new WorldCommandQueue(this);
+        return Interlocked.CompareExchange(ref _commands, commands, null) ?? commands;
+    }
 
     internal bool CanSkipTick {
         get {
@@ -43,7 +60,18 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             if (Interlocked.CompareExchange(ref world._tickThread, thread, 0) != 0) {
                 throw new InvalidOperationException("The world is ticking on another thread.");
             }
+            // Binding and shutdown acquire the same slot. Validate the state they published.
+            if (world.IsDisposed || world.Actor != null) ValidateOwnership(world);
             Owner = world;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ValidateOwnership(World world)
+        {
+            if (!world.IsDisposed && world.Actor!.IsOwnerThread) return;
+            Volatile.Write(ref world._tickThread, 0);
+            ObjectDisposedException.ThrowIf(world.IsDisposed, world);
+            ThrowNotOwner();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -120,38 +148,32 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
                     "Call WorldActor.CompleteAndDispose(...) instead of World.Dispose() directly.");
             }
 
-            if (disposing) {
-                var thread = Volatile.Read(ref _tickThread);
-                if (thread != 0 && thread != Environment.CurrentManagedThreadId) {
-                    throw new InvalidOperationException("The world is ticking on another thread.");
-                }
-                if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-                    || _clearingAddons || _activeAddon >= 0) {
-                    throw new InvalidOperationException("Cannot dispose the world during host or addon lifecycle operations.");
-                }
-                for (int i = 0, addonAcc = 0; addonAcc < _addonCount; ++i) {
-                    if (_addons[i] is { } addon) {
-                        addonAcc++;
-                        if (addon is Scheduler { DisposalErrorMessage: { } message }) {
-                            throw new InvalidOperationException(message);
-                        }
-                    }
-                }
-            }
             ownership = new(_actor);
-            IsDisposed = true;
+            try {
+                using var tick = disposing ? new Tick(this) : default;
+                if (disposing) EnsureLifecycleIdle();
+                IsDisposed = true;
+            }
+            catch {
+                ownership.Dispose();
+                throw;
+            }
         }
 
         using (ownership) {
             var result = Outcome<Exception>.Success
-                .Attempt(ClearHosts)
-                .Attempt(EntityStates.Retire)
-                .Attempt(ClearAddons);
+                .Attempt(this, static (in world) => world.ClearHosts())
+                .Attempt(EntityStates, static (in states) => states.Retire())
+                .Attempt(this, static (in world) => world.ClearAddons());
             if (_pendingIndexes is not null) {
                 foreach (var changes in _pendingIndexes.Values) changes.Dispose();
                 _pendingIndexes = null;
             }
-            result = NotifyObservers(OnDisposed, this, result);
+            result = NotifyObservers(OnDisposed, this, result)
+                .Attempt(Dispatcher, static (in dispatcher) => dispatcher.Clear());
+            OnDisposed = null;
+            OnAddonCreated = null;
+            OnAddonRemoved = null;
             OnEntityHostAdded = null;
             OnEntityHostRemoved = null;
             if (disposing) result.ThrowIfFailed();
@@ -210,12 +232,31 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         }
     }
 
+    private void EnsureLifecycleIdle()
+    {
+        if (HostsInUse || _hostOperationDepth != 0 || _stageLifecycleDepth != 0
+            || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
+            || _clearingAddons || _activeAddon >= 0 || _initializingQueries.Count != 0) {
+            throw new InvalidOperationException("Cannot change world ownership during lifecycle operations.");
+        }
+        for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
+            if (_addons[i] is { } addon) {
+                remaining--;
+                if (addon is Scheduler { DisposalErrorMessage: { } message }) {
+                    throw new InvalidOperationException(message);
+                }
+            }
+        }
+    }
+
     internal void BindActor(WorldActor actor)
     {
         lock (_actorLifecycleLock) {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
             if (_actor is not null) throw new InvalidOperationException("The world is already bound to an actor.");
-            if (Volatile.Read(ref _tickThread) != 0) throw new InvalidOperationException("The world is ticking.");
+            using var tick = new Tick(this);
+            if (tick.Owner == null) throw new InvalidOperationException("The world is ticking.");
+            EnsureLifecycleIdle();
             Volatile.Write(ref _actor, actor);
         }
     }
@@ -239,12 +280,13 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public void EnsureOwnerThread()
     {
         var actor = Actor;
-        if (actor != null && !actor.IsOwnerThread) {
-            throw new InvalidOperationException(
-                "World operations must run on the actor owner thread. " +
-                "Post a message to the WorldActor instead.");
-        }
+        if (actor != null && !actor.IsOwnerThread) ThrowNotOwner();
     }
+
+    private static void ThrowNotOwner()
+        => throw new InvalidOperationException(
+            "World operations must run on the actor owner thread. " +
+            "Post a message to the WorldActor instead.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public WorldEntity Spawn()

@@ -26,6 +26,7 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
 
     public override void OnUninitialize(World world)
     {
+        EnsureRegistration(world);
         world.ComponentIndex<Sid<TId>>() -= OnEntityIdChanged;
         _maps.Clear();
         base.OnUninitialize(world);

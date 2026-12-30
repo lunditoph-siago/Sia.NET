@@ -6,10 +6,10 @@ public abstract class AddonSystemBase(
     : SystemBase(matcher, trigger, filter, children), ISystem
 {
     [ThreadStatic]
-    private static (ISystem System, AddonOwner Owner) s_active;
+    private static (ISystem System, World World, AddonOwner Owner) s_active;
 
     private AddonOwner? _owner;
-    private AddonOwner Owner => s_active.System == this
+    private AddonOwner GetOwner(World world) => s_active.System == this && s_active.World == world
         ? s_active.Owner : LazyInitializer.EnsureInitialized(ref _owner);
 
     void ISystem.Initialize(World world)
@@ -23,7 +23,7 @@ public abstract class AddonSystemBase(
         catch (Exception error) {
             if (world.AddonVersion == version) throw;
             Outcome<Exception>.Failure(error)
-                .Attempt((world, owner: Owner, version),
+                .Attempt((world, owner: GetOwner(world), version),
                     static (in state) => state.world.RemoveAddons(state.owner, state.version))
                 .ThrowFailure();
         }
@@ -31,12 +31,12 @@ public abstract class AddonSystemBase(
 
     internal readonly ref struct Scope
     {
-        private readonly (ISystem System, AddonOwner Owner) _previous;
+        private readonly (ISystem System, World World, AddonOwner Owner) _previous;
 
-        public Scope(ISystem system, AddonOwner owner)
+        public Scope(ISystem system, World world, AddonOwner owner)
         {
             _previous = s_active;
-            s_active = (system, owner);
+            s_active = (system, world, owner);
         }
 
         public void Dispose() => s_active = _previous;
@@ -44,8 +44,8 @@ public abstract class AddonSystemBase(
 
     protected TAddon AddAddon<TAddon>(World world)
         where TAddon : class, IAddon, new()
-        => world.AddAddon(static () => new TAddon(), Owner);
+        => world.AddAddon(static () => new TAddon(), GetOwner(world));
 
     public override void Uninitialize(World world)
-        => world.RemoveAddons(Owner);
+        => world.RemoveAddons(GetOwner(world));
 }

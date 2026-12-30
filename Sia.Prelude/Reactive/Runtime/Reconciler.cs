@@ -34,6 +34,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private List<PendingSetup>? _spareEffectSetups;
     private readonly Dictionary<long, (EntityReference Cell, long ReleaseVersion)> _roots = [];
     private HashSet<Entity>? _nestedMounts;
+    private EffectWrites? _effectWrites;
     private readonly SparseSet<IEntityHost> _graphHosts = [];
     private Entity _expandingCell;
     private Entity _reconcilingCell;
@@ -171,9 +172,10 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     internal EntityReference GetStateReference(Entity cell, NodeIdentity identity)
     {
         var reference = new EntityReference(cell);
-        if (cell == _expandingCell || !IsCell(reference, identity)) return reference;
+        if (cell == _expandingCell && cell.GetUnchecked<Cell>().Identity == identity) return reference;
         EnsureActive();
-        if (FindRoot(cell) is { IsValid: true } root
+        if (IsCell(reference, identity) && _graphHosts.UnsafeRawValues.Contains(cell.Host)
+            && FindRoot(cell) is { IsValid: true } root
             && _roots.TryGetValue(root.GetUnchecked<Cell>().Identity.Value, out var entry)
             && entry.Cell.Matches(root)) return reference;
         throw new ArgumentException("The state does not belong to this reconciler.", nameof(cell));
@@ -528,6 +530,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     private void EnqueueDirty(Entity cell, scoped ref Cell cellData)
     {
+        _effectWrites?.Record(cell);
         if (cellData.InDirty) {
             return;
         }
@@ -610,9 +613,11 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     result.ThrowFailure();
                 }
 
-                var lastPass = pass + 1 >= MaxFlushPasses;
-                HashSet<Entity>? producers = lastPass && _nestedMounts is { Count: > 0 } ? [] : null;
-                DrainEffects(producers);
+                if (_nestedMounts is { Count: > 0 } mounts && (_effectSetups.Count != 0 || _effectCleanups.Count != 0)) {
+                    (_effectWrites ??= new()).Nested.UnionWith(mounts);
+                }
+                if (_effectWrites != null) _effectWrites.Pass = pass;
+                DrainEffects();
 
                 if (_pendingWork.Count == 0
                     && _dirtyDepths.Count == 0
@@ -621,15 +626,23 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     && _effectCleanups.Count == 0) {
                     break;
                 }
-                if (lastPass) {
+                if (pass + 1 >= MaxFlushPasses) {
                     var result = Outcome<Exception>.Failure(new InvalidOperationException(
                         $"Reactive flush did not settle after {MaxFlushPasses} "
                         + "passes. Effects or the state changes they trigger may "
                         + "be retriggering each other indefinitely; increase "
                         + "Reconciler.MaxFlushPasses if this many settle passes "
                         + "is expected."));
+                    if (_effectWrites is { } writes) {
+                        _effectWrites = null;
+                        foreach (var root in writes.CyclicMounts()) {
+                            if (!root.IsValid) continue;
+                            _nestedMounts!.Add(root);
+                            result = RollbackNestedMount(root, result);
+                        }
+                    }
                     if (_nestedMounts is { Count: > 0 }) {
-                        producers ??= [];
+                        HashSet<Entity> producers = [];
                         foreach (var entry in _pendingWork) {
                             if (IsCell(entry.Cell, entry.Identity)) producers.Add(entry.Cell.GetUnchecked());
                         }
@@ -644,6 +657,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             }
         }
         finally {
+            _effectWrites = null;
             _flushing = false;
             if (_nestedMounts is { Count: > 0 } nested) {
                 if (_pendingWork.Count == 0 && _rebuildQueue.Count == 0
@@ -657,49 +671,87 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    private Outcome<Exception> DrainEffectCleanups(
-        Outcome<Exception> result, HashSet<Entity>? producers = null)
+    // Keep the writers that queued each root for its latest pass. A feedback
+    // loop may span passes, and a passive recipient can also be dirty at the limit.
+    private sealed class EffectWrites
+    {
+        private readonly Dictionary<Entity, (int Pass, HashSet<Entity> Sources)> _writers = [];
+        public readonly HashSet<Entity> Nested = [];
+        public Entity Source;
+        public int Pass;
+
+        public void Record(Entity cell)
+        {
+            if (Source == default) return;
+            var target = FindRoot(cell);
+            if (!_writers.TryGetValue(target, out var entry)) {
+                _writers.Add(target, (Pass, [Source]));
+                return;
+            }
+            if (entry.Pass != Pass) {
+                entry.Sources.Clear();
+                _writers[target] = (Pass, entry.Sources);
+            }
+            entry.Sources.Add(Source);
+        }
+
+        public IEnumerable<Entity> CyclicMounts()
+        {
+            var visited = new HashSet<(Entity, bool)>();
+            var pending = new Stack<(Entity Cell, bool Current)>();
+            foreach (var target in Nested) {
+                if (!_writers.ContainsKey(target)) continue;
+                pending.Clear();
+                visited.Clear();
+                pending.Push((target, false));
+                while (pending.TryPop(out var step)) {
+                    if (!visited.Add(step) || !_writers.TryGetValue(step.Cell, out var prior)) continue;
+                    var current = step.Current || prior.Pass == Pass;
+                    if (current && prior.Sources.Contains(target)) {
+                        yield return target;
+                        break;
+                    }
+                    foreach (var source in prior.Sources) pending.Push((source, current));
+                }
+            }
+        }
+    }
+
+    private Outcome<Exception> DrainEffectCleanups(Outcome<Exception> result)
     {
         if (_effectCleanups.Count == 0) {
             return result;
         }
         var cleanups = TakeEffectBatch(ref _effectCleanups, ref _spareEffectCleanups);
+        var previous = _effectWrites?.Source ?? default;
         try {
             var actions = CollectionsMarshal.AsSpan(cleanups);
             for (var index = actions.Length - 1; index >= 0; index--) {
                 ref readonly var cleanup = ref actions[index];
-                var owner = producers == null ? default : PendingEffectOwner(cleanup.Cell);
+                if (_effectWrites != null) _effectWrites.Source = FindRoot(cleanup.Cell);
                 result = result.Attempt(cleanup.Callback);
-                if (owner != default && DirtyRoots().Contains(owner)) producers!.Add(owner);
             }
             return result;
         }
         finally {
+            if (_effectWrites != null) _effectWrites.Source = previous;
             ReturnEffectBatch(cleanups, ref _spareEffectCleanups);
         }
     }
 
-    // At the pass limit only an effect that requeues its own root is responsible.
-    private Entity PendingEffectOwner(Entity cell)
-    {
-        var root = FindRoot(cell);
-        return _nestedMounts!.Contains(root) && !DirtyRoots().Contains(root) ? root : default;
-    }
-
-    private void DrainEffects(HashSet<Entity>? producers)
+    private void DrainEffects()
     {
         if (_effectCleanups.Count == 0 && _effectSetups.Count == 0) return;
 
-        var result = DrainEffectCleanups(Outcome<Exception>.Success, producers);
+        var result = DrainEffectCleanups(Outcome<Exception>.Success);
         if (_effectSetups.Count != 0) {
             List<Entity>? failed = null;
             var setups = TakeEffectBatch(ref _effectSetups, ref _spareEffectSetups);
             try {
                 foreach (ref readonly var setup in CollectionsMarshal.AsSpan(setups)) {
                     try {
-                        var owner = producers == null ? default : PendingEffectOwner(setup.Cell);
+                        if (_effectWrites != null) _effectWrites.Source = FindRoot(setup.Cell);
                         setup.Effect.RunSetup(setup.Version);
-                        if (owner != default && DirtyRoots().Contains(owner)) producers!.Add(owner);
                     }
                     catch (Exception error) {
                         result = result.Combine(Outcome<Exception>.Failure(error));
@@ -710,6 +762,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                 }
             }
             finally {
+                if (_effectWrites != null) _effectWrites.Source = default;
                 ReturnEffectBatch(setups, ref _spareEffectSetups);
             }
             if (failed != null) {
@@ -1066,7 +1119,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
         _rebuildQueue.Remove(registry);
         registry.RebuildQueued = false;
-        registry.ScopeCount = 0;
         DisposeRegistry(registry);
     }
 
@@ -1086,18 +1138,23 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         SystemStage[] runtimes = order.IsEmpty ? [] : new SystemStage[order.Length];
         var built = 0;
         try {
-            for (; built < order.Length; built++) {
+            while (built < order.Length) {
                 var index = order[built];
                 var slot = slots[index];
                 planEntries[built] = entries[index].GetValueOrDefault();
                 runtimes[built] = slot.Runtime ??
                     new SystemStage(World, new ExecutionPlan(ImmutableArray.Create(slot.Entry)));
+                built++;
+                // System initialization can detach the reconciler and clear the registry.
+                if (registry.ScopeCount == 0) throw new ObjectDisposedException(nameof(ScheduleRegistry));
             }
         }
         catch (Exception error) {
             var result = Outcome<Exception>.Failure(error);
             for (var i = built - 1; i >= 0; i--) {
-                if (slots[order[i]].Runtime == null) result = result.Attempt(runtimes[i].Dispose);
+                if (registry.ScopeCount == 0 || slots[order[i]].Runtime == null) {
+                    result = result.Attempt(runtimes[i].Dispose);
+                }
             }
             result.ThrowFailure();
         }
@@ -1113,6 +1170,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     private static void DisposeRegistry(ScheduleRegistry registry)
     {
+        registry.ScopeCount = 0;
         var result = Outcome<Exception>.Success.Attempt(registry,
             static (in item) => item.Registration?.Dispose());
         registry.Registration = null;

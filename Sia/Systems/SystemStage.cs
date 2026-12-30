@@ -22,15 +22,18 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         internal AddonOwner? Owner => (_resource as AddonBinding)?.Owner;
     }
 
-    private sealed class AddonBinding(ISystem system, Action<WorldContext>? action, IDisposable? resource) : IDisposable
+    private sealed class AddonBinding(SystemStage stage, ISystem system, Action<WorldContext>? action, IDisposable? resource) : IDisposable
     {
         public AddonOwner Owner { get; } = new();
         public IDisposable? Resource { get; } = resource;
 
         public void Execute(WorldContext context)
         {
-            using var scope = new AddonSystemBase.Scope(system, Owner);
-            action!(context);
+            stage.ValidateContext(context);
+            using var scope = new AddonSystemBase.Scope(system, stage.World, Owner);
+            // Entry.Action is also callable directly, outside the normal stage dispatch.
+            if (stage._state == StageState.Executing) action!(context);
+            else stage.Execute(context, action);
         }
 
         public void Dispose() => Resource?.Dispose();
@@ -520,6 +523,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     {
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
+        using var lifecycle = new World.StageLifecycle(world);
         World = world;
         Plan = plan;
         var entries = ImmutableArray.CreateBuilder<Entry>(plan.Entries.Length);
@@ -528,7 +532,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 var system = entry.Creator();
                 var action = CreateSystemAction(world, system, out var disposable);
                 if (system is AddonSystemBase) {
-                    var binding = new AddonBinding(system, action, disposable);
+                    var binding = new AddonBinding(this, system, action, disposable);
                     if (action != null) action = binding.Execute;
                     disposable = binding;
                 }
@@ -550,7 +554,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                     extract.InitializeForStage(world);
                 }
                 else if (system is AddonSystemBase) {
-                    using var scope = new AddonSystemBase.Scope(system, Entries[i].Owner!);
+                    using var scope = new AddonSystemBase.Scope(system, world, Entries[i].Owner!);
                     system.Initialize(world);
                 }
                 else system.Initialize(world);
@@ -565,7 +569,17 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     ExecutionPlan? ISystemScheduleEntry.Plan => Plan;
 
     void ISystemScheduleEntry.TickSystem(int index, WorldContext context)
-        => Execute(context, Entries[index].Action);
+    {
+        ValidateContext(context);
+        Execute(context, Entries[index].Action);
+    }
+
+    private void ValidateContext(WorldContext context)
+    {
+        if (context.World != World) {
+            throw new ArgumentException("The stage belongs to another world.", nameof(context));
+        }
+    }
 
     public void Dispose()
         => Dispose(deferWhileExecuting: false);
@@ -634,6 +648,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     {
         _state = StageState.Disposed;
         var world = World;
+        using var lifecycle = new World.StageLifecycle(world);
         var entries = Entries;
         var result = error is null
             ? Outcome<Exception>.Success
@@ -641,7 +656,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         for (var i = initializedCount - 1; i >= 0; i--) {
             var system = entries[i].System;
             if (system is AddonSystemBase) {
-                using var scope = new AddonSystemBase.Scope(system, entries[i].Owner!);
+                using var scope = new AddonSystemBase.Scope(system, world, entries[i].Owner!);
                 Uninitialize(system);
             }
             else Uninitialize(system);

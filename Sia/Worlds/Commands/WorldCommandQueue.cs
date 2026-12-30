@@ -45,6 +45,11 @@ public interface IWorldCommandQueue
 public sealed class WorldCommandQueue : IWorldCommandQueue
 {
     private readonly ConcurrentQueue<CommandRequest> _requests = new();
+    private readonly World? _owner;
+
+    public WorldCommandQueue() {}
+
+    internal WorldCommandQueue(World owner) => _owner = owner;
 
     public int Count => _requests.Count;
     internal bool IsEmpty => _requests.IsEmpty;
@@ -55,8 +60,11 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
     public int Apply(World world)
     {
         if (IsEmpty) return 0;
-        using var tick = new World.Tick(world);
+        if (_owner != null && _owner != world) {
+            throw new ArgumentException("The command queue belongs to another world.", nameof(world));
+        }
         world.EnsureOwnerThread();
+        using var tick = new World.Tick(world);
         return Drain(world);
     }
 

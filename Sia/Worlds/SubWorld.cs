@@ -66,6 +66,9 @@ public sealed class SubWorldAddon : IAddon, IDisposable
             throw new InvalidOperationException("The subworld already has a parent.");
         }
         try {
+            if (SubWorld is { IsDisposed: false }) {
+                throw new InvalidOperationException("The previous subworld has not finished shutting down.");
+            }
             SubWorld = new SubWorld(world);
         }
         catch {
@@ -76,13 +79,20 @@ public sealed class SubWorldAddon : IAddon, IDisposable
 
     void IAddon.OnUninitialize(World world)
     {
-        Dispose();
-        Volatile.Write(ref _parent, null);
+        if (world != _parent) throw new InvalidOperationException("The subworld belongs to another parent.");
+        try {
+            Dispose();
+        }
+        finally {
+            Volatile.Write(ref _parent, null);
+        }
     }
 
     public void Dispose()
     {
-        using var cleanup = new WorldActor.DisposalScope(_parent?.Actor);
-        SubWorld?.Dispose();
+        var child = SubWorld;
+        if (child == null || child.IsDisposed) return;
+        using var cleanup = new WorldActor.DisposalScope(child.Parent.Actor);
+        child.Dispose();
     }
 }

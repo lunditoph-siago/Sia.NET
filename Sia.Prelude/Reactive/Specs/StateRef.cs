@@ -25,9 +25,9 @@ public readonly struct StateRef<TState>(
     {
         var owner = GetOwner(out var reconciler);
         reconciler.GuardStateMutation(owner);
-        ref var current = ref owner.GetUnchecked<TState>();
-        if (EqualityComparer<TState>.Default.Equals(current, value)) return;
-        current = value;
+        if (EqualityComparer<TState>.Default.Equals(owner.GetUnchecked<TState>(), value)) return;
+        // Equality can run user code that releases the owner or moves its row.
+        owner.Get<TState>() = value;
         reconciler.EnqueueDirty(owner);
     }
 

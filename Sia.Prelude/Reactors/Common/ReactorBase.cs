@@ -8,35 +8,56 @@ public abstract class ReactorBase : IAddon
         where UEvent : IEvent;
 
     private event Action? ListenerCleanup;
+    private enum Attachment { Manual, Initializing, Registered, Detaching }
+    private Attachment _attachment;
     private World? _registration;
 
     [AllowNull]
     public World World { get; private set; }
 
-    void IAddon.OnInitialize(World world)
+    private void Claim(World world)
     {
+        world.EnsureOwnerThread();
         if (Interlocked.CompareExchange(ref _registration, world, null) != null) {
             throw new InvalidOperationException("The reactor is already attached.");
         }
+    }
+
+    void IAddon.OnInitialize(World world)
+    {
+        Claim(world);
+        _attachment = Attachment.Initializing;
         try {
             OnInitialize(world);
+            _attachment = Attachment.Registered;
         }
-        catch {
+        catch (Exception error) {
+            var result = RetireListeners(Outcome<Exception>.Failure(error));
             Volatile.Write(ref _registration, null);
-            throw;
+            result.ThrowFailure();
         }
     }
 
     void IAddon.OnUninitialize(World world)
     {
-        if (world != _registration) throw new InvalidOperationException("The reactor belongs to another world.");
-        world.EnsureOwnerThread();
+        EnsureRegistration(world);
+        if (_attachment == Attachment.Detaching) throw new InvalidOperationException("The reactor is detaching.");
+        _attachment = Attachment.Detaching;
         try {
             OnUninitialize(world);
+        }
+        catch (Exception error) {
+            RetireListeners(Outcome<Exception>.Failure(error)).ThrowFailure();
         }
         finally {
             Volatile.Write(ref _registration, null);
         }
+    }
+
+    internal void EnsureRegistration(World world)
+    {
+        if (world != _registration) throw new InvalidOperationException("The reactor is not registered with this world.");
+        world.EnsureOwnerThread();
     }
 
     protected void Listen(IEventListener<Entity> listener)
@@ -72,19 +93,33 @@ public abstract class ReactorBase : IAddon
 
     public virtual void OnInitialize(World world)
     {
+        if (world == _registration && _attachment == Attachment.Initializing) {
+            _attachment = Attachment.Registered;
+        }
+        else {
+            Claim(world);
+            _attachment = Attachment.Manual;
+        }
         World = world;
     }
 
     public virtual void OnUninitialize(World world)
     {
+        EnsureRegistration(world);
+        var result = RetireListeners(Outcome<Exception>.Success);
+        if (_attachment == Attachment.Manual) Volatile.Write(ref _registration, null);
+        result.ThrowIfFailed();
+    }
+
+    private Outcome<Exception> RetireListeners(Outcome<Exception> outcome)
+    {
         var cleanup = ListenerCleanup;
         ListenerCleanup = null;
 
-        var outcome = Outcome<Exception>.Success;
         foreach (var unlisten in Delegate.EnumerateInvocationList(cleanup)) {
             outcome = outcome.Attempt(unlisten);
         }
-        outcome.ThrowIfFailed();
+        return outcome;
     }
 }
 
@@ -114,6 +149,7 @@ public abstract class ReactorBase<TTypeUnion> : ReactorBase
 
     public override void OnUninitialize(World world)
     {
+        EnsureRegistration(world);
         var subscription = _subscription;
         _subscription = null;
         Query = null;

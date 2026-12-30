@@ -128,9 +128,28 @@ public sealed class Scheduler : IAddon, IDisposable
         if (IsDisposed || Interlocked.CompareExchange(ref _world, world, null!) is not null) {
             throw new InvalidOperationException("The scheduler has already been attached or disposed.");
         }
+        try {
+            foreach (var slot in _registrationOrder) {
+                foreach (var registration in slot.Entries) {
+                    if (registration.Entry is SystemStage stage && stage.World != world) {
+                        throw new InvalidOperationException("A registered stage belongs to another world.");
+                    }
+                }
+            }
+        }
+        catch {
+            Volatile.Write(ref _world, null!);
+            throw;
+        }
     }
 
-    void IAddon.OnUninitialize(World world) => Dispose();
+    void IAddon.OnUninitialize(World world)
+    {
+        if (world != _world) {
+            throw new InvalidOperationException("The scheduler belongs to another world.");
+        }
+        Dispose();
+    }
 
     private void EnsureCanChange()
     {
@@ -306,6 +325,7 @@ public sealed class Scheduler : IAddon, IDisposable
                 registration.Source?.OnBeginTick();
             }
             if (!_planValid) {
+                _phase = SchedulerPhase.BeforeSchedule;
                 Build();
             }
 

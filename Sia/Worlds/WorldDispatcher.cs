@@ -37,7 +37,10 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override void Send<UEvent>(Entity target, in UEvent e)
-        => Dispatch(target, e);
+    {
+        ObjectDisposedException.ThrowIf(World.IsDisposed, World);
+        Dispatch(target, e);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Dispatch<UEvent>(Entity target, in UEvent e) where UEvent : IEvent

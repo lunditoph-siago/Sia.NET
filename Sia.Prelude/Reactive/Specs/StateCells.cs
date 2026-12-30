@@ -140,17 +140,24 @@ public sealed class StateCells
             "hooks must be called in the same order on every expansion.");
 }
 
-public readonly struct State<T>(
-    StateCell<T> cell,
-    Reconciler reconciler,
-    Entity owner,
-    NodeIdentity identity) : IEquatable<State<T>>
+public readonly struct State<T> : IEquatable<State<T>>
     where T : struct
 {
-    private readonly StateCell<T> _cell = cell;
-    private readonly Reconciler _reconciler = reconciler;
-    private readonly EntityReference _owner = reconciler.GetStateReference(owner, identity);
-    private readonly NodeIdentity _identity = identity;
+    private readonly StateCell<T> _cell;
+    private readonly Reconciler _reconciler;
+    private readonly EntityReference _owner;
+    private readonly NodeIdentity _identity;
+    private readonly bool _bound;
+
+    public State(StateCell<T> cell, Reconciler reconciler, Entity owner, NodeIdentity identity)
+    {
+        _cell = cell;
+        _reconciler = reconciler;
+        _identity = identity;
+        // A non-graph owner participates in handle equality but can never confer write access.
+        _bound = owner.Contains<Cell>();
+        _owner = _bound ? reconciler.GetStateReference(owner, identity) : new(owner);
+    }
 
     public bool Equals(State<T> other)
         => ReferenceEquals(_cell, other._cell)
@@ -180,6 +187,7 @@ public readonly struct State<T>(
         if (EqualityComparer<T>.Default.Equals(_cell.Value, value)) {
             return;
         }
+        if (!owner.IsValid) throw new ObjectDisposedException(nameof(State<T>));
         _cell.Value = value;
         _reconciler.EnqueueDirty(owner);
     }
@@ -197,6 +205,7 @@ public readonly struct State<T>(
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Entity GetOwner()
     {
+        if (!_bound) throw new ObjectDisposedException(nameof(State<T>));
         _reconciler.World.EnsureOwnerThread();
         return _reconciler.IsCell(_owner, _identity)
             ? _owner.GetUnchecked()
