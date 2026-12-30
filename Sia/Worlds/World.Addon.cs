@@ -5,6 +5,8 @@ using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Sia;
 
+public sealed class AddonOwner;
+
 public partial class World
 {
     public event Action<IAddon>? OnAddonCreated;
@@ -25,7 +27,6 @@ public partial class World
     private record struct AddonLink(AddonOwner? Owner, long Version, int Previous, int Next);
 
     private IAddon?[] _addons = [];
-    // Only pages containing owned addon slots need storage for the registration rings.
     private AddonLink[]?[] _addonPages = [];
     private Dictionary<AddonOwner, (int Head, int Count)>? _addonGroups;
     private long _addonVersion;
@@ -50,10 +51,6 @@ public partial class World
         where TAddon : class, IAddon
         => AddAddon(create, owner: null);
 
-    /// <summary>
-    /// Registers an addon and associates it with <paramref name="owner"/> until removal.
-    /// Passing null registers the addon without an owner.
-    /// </summary>
     public TAddon AddAddon<TAddon>(Func<TAddon> create, AddonOwner? owner)
         where TAddon : class, IAddon
     {
@@ -155,11 +152,6 @@ public partial class World
         where TAddon : class, IAddon
         => RemoveAddon(WorldAddonIndexer<TAddon>.Index);
 
-    /// <summary>
-    /// Removes the owner's addons in this world in registration order, oldest first.
-    /// Re-registering an addon puts it last. Only registrations present at the start are removed.
-    /// Registrations made by callbacks survive. Cleanup failures are reported after all attempts.
-    /// </summary>
     public void RemoveAddons(AddonOwner owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
@@ -170,7 +162,6 @@ public partial class World
             return;
         }
 
-        // Snapshot the ring before callbacks can remove or reuse slots.
         using var buffer = SpanOwner<(int Index, long Version)>.Allocate(group.Count);
         var pending = buffer.Span;
         var slot = group.Head;
