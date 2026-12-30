@@ -7,6 +7,62 @@ namespace Sia.Tests.Reactive;
 public class ReactiveComponentRegressionTests
 {
     [Fact]
+    public void ThrowingHookEvent_DoesNotCorruptLaterUpdates()
+    {
+        using var world = new World();
+        var mount = world.Mount(
+            static (in Unit _, ref Hooks hooks) => {
+                var value = hooks.UseState(1);
+                return Entity(
+                    HList.From(new ChildValue(value.Value)),
+                    On(
+                        value,
+                        static (in ThrowingMsg message, in State<int> state) => {
+                            if (message.ShouldThrow) {
+                                throw new InvalidOperationException("boom");
+                            }
+                            state.Set(state.Value + message.Amount);
+                        }));
+            },
+            default(Unit));
+        var entity = world.FindSingle<ChildValue>();
+
+        Assert.Throws<InvalidOperationException>(
+            () => world.Send(entity, new ThrowingMsg(true, 0)));
+        world.Send(entity, new ThrowingMsg(false, 5));
+        world.FlushReactive();
+
+        Assert.Equal(6, entity.Get<ChildValue>().Value);
+        mount.Unmount();
+    }
+
+    [Fact]
+    public void FlushReactive_RejectsHookTypeChangesAtTheSameIndex()
+    {
+        using var world = new World();
+        var useBool = false;
+        var mount = world.Mount(
+            (in Unit _, ref Hooks hooks) => {
+                if (useBool) {
+                    hooks.UseState(false);
+                }
+                else {
+                    hooks.UseState(0);
+                }
+                return None;
+            },
+            default(Unit));
+
+        useBool = true;
+        mount.Invalidate();
+
+        var error = Assert.Throws<InvalidOperationException>(world.FlushReactive);
+        Assert.Contains("previously a different type", error.Message);
+
+        mount.Unmount();
+    }
+
+    [Fact]
     public void DeferredEffect_SetupSurvivesALaterReconciliationFailure()
     {
         using var world = new World();
@@ -129,3 +185,5 @@ public readonly record struct RegressionUnmountEffect(Action Callback)
 
     public static void Unmount(in RegressionUnmountEffect self) {}
 }
+
+public readonly record struct ThrowingMsg(bool ShouldThrow, int Amount) : IEvent;

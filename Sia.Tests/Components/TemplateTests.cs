@@ -23,11 +23,24 @@ public record TestTemplate<T> : Test
 public class TemplateTests
 {
     [Fact]
-    public void Template_Test()
+    public void GeneratedView_EditsCollectionsAndResetsFromTheOriginalTemplate()
     {
-        const string value = "test";
-        var obj = new TestObject<string>(new TestTemplate<string> { Value = value });
+        using var world = new World();
+        var template = new TestTemplate<string> { Id = Guid.Empty, Value = "initial" };
+        var component = new TestObject<string>(template);
+        Assert.Equal("initial", component.Value);
+        Assert.Equal(template.Id, component.Id);
 
-        Assert.Equal(value, obj.Value);
+        var entity = world.Create(HList.From(component));
+        var view = new TestObject<string>.View(entity);
+        view.Value = "changed";
+        view.AddTestItem(Vector2.UnitX, "x");
+        view.AddTestItem2(Vector2.UnitY);
+        Assert.Equal("changed", view.Value);
+        Assert.Equal("x", view.Test[Vector2.UnitX]);
+        Assert.Equal(Vector2.UnitY, Assert.Single(view.Test2));
+
+        world.Execute(entity, new TestObject<string>.Reset(template));
+        Assert.Equal(component, view.GetRef());
     }
 }

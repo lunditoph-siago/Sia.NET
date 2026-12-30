@@ -6,7 +6,7 @@ public class BufferEntityHostTests
     public void Release_RemovesEntityBeforeInvalidatingItsHandle()
     {
         var buffer = new ReleaseOrderBuffer<HList<int, EmptyHList>>();
-        var host = BufferEntityHost<HList<int, EmptyHList>>.Create(buffer);
+        using var host = BufferEntityHost<HList<int, EmptyHList>>.Create(buffer);
         var entity = host.Create(HList.From(1));
         buffer.Tracked = entity;
 
@@ -20,7 +20,7 @@ public class BufferEntityHostTests
     [Fact]
     public void Release_ReusesStateWithoutRevivingTheStaleHandle()
     {
-        var host = BufferEntityHost<HList<int, EmptyHList>>.Create(
+        using var host = BufferEntityHost<HList<int, EmptyHList>>.Create(
             new ArrayBuffer<HList<int, EmptyHList>>());
         var stale = host.Create(HList.From(1));
         var staleId = stale.Id;

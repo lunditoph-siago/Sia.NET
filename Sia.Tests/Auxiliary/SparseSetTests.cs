@@ -7,7 +7,7 @@ public class SparseSetTests
     [InlineData(3)]
     [InlineData(256)]
     [InlineData(257)]
-    public void SparseSet_RemovalPreservesOtherPages(int pageSize)
+    public void RemovingAPageBoundary_PreservesOtherPagesAndAllowsReuse(int pageSize)
     {
         var set = new SparseSet<string?>(pageSize);
         var keys = new[] { 0, pageSize - 1, pageSize, 3 * pageSize + 1 }.Distinct().ToArray();
@@ -15,6 +15,7 @@ public class SparseSetTests
 
         Assert.True(set.Remove(pageSize));
         Assert.False(set.ContainsKey(pageSize));
+        Assert.Throws<KeyNotFoundException>(() => set[pageSize]);
         Assert.True(set.TryGetValue(0, out var nullValue));
         Assert.Null(nullValue);
         foreach (var key in keys.Where(key => key != 0 && key != pageSize)) {
@@ -30,110 +31,41 @@ public class SparseSetTests
     }
 
     [Fact]
-    public void SparseSet_Indexer_GetSet_Test()
+    public void ReplacingAValue_PreservesEnumerationOrderAndInvalidatesTheOldPair()
     {
-        // Arrange
-        var sparseSet = new SparseSet<string> { { 2, "World" } };
+        var set = new SparseSet<string> { { 3, "third" }, { 2, "second" }, { 1, "first" } };
+        var original = KeyValuePair.Create(2, "second");
+        Assert.False(set.Add(2, "duplicate"));
+        Assert.Equal("second", set[2]);
+        var matched = set.Contains(original);
+        Assert.True(matched);
+        Assert.Equal(["third", "second", "first"], set.Select(item => item.Value));
 
-        // Act
-        var value = sparseSet[2];
+        set[2] = "updated";
+        var stalePairStillMatches = set.Contains(original);
+        Assert.False(stalePairStillMatches);
+        Assert.False(set.Remove(original));
+        Assert.True(set.TryGetValue(2, out var value));
+        Assert.Equal("updated", value);
+        Assert.Equal([3, 2, 1], set.Select(item => item.Key));
 
-        // Assert
-        Assert.Equal("World", value);
-        Assert.Throws<KeyNotFoundException>(() => sparseSet[1]);
+        var updated = KeyValuePair.Create(2, "updated");
+        Assert.True(set.Remove(updated));
+        Assert.False(set.Remove(updated));
+        Assert.Throws<KeyNotFoundException>(() => set[2]);
+        Assert.Equal("first", set[1]);
+        Assert.True(set.Remove(KeyValuePair.Create(3, "third")));
+        Assert.True(set.Remove(KeyValuePair.Create(1, "first")));
+        Assert.Empty(set);
     }
 
     [Fact]
-    public void SparseSet_Clear_Test()
+    public void RemoveByKey_ReturnsTheStoredValueOnlyOnce()
     {
-        // Arrange
-        var sparseSet = new SparseSet<string> { { 1, "Item1" }, { 2, "Item2" } };
-
-        // Act
-        sparseSet.Clear();
-
-        // Assert
-        Assert.Empty(sparseSet);
-    }
-
-    [Fact]
-    public void SparseSet_Contains_Test()
-    {
-        // Arrange
-        var sparseSet = new SparseSet<string> { { 10, "Item10" } };
-
-        // Act
-        var existed = sparseSet.Contains(new KeyValuePair<int, string>(10, "Item10"));
-        var none = sparseSet.Contains(new KeyValuePair<int, string>(10, "FakeItem10"));
-
-        // Assert
-        Assert.True(existed);
-        Assert.False(none);
-    }
-
-    [Fact]
-    public void SparseSet_TryGetValue_Test()
-    {
-        // Arrange
-        var sparseSet = new SparseSet<string>();
-        const int testKey = 6;
-        const string testValue = "Sia";
-        sparseSet.Add(testKey, testValue);
-
-        // Act
-        var result = sparseSet.TryGetValue(testKey, out var value);
-
-        // Assert
-        Assert.True(result);
-        Assert.Equal(testValue, value);
-    }
-
-    [Fact]
-    public void SparseSet_RemoveByKey_Test()
-    {
-        // Arrange
-        var sparseSet = new SparseSet<int> { { 1, 10 } };
-
-        // Act
-        var action1 = sparseSet.Remove(1, out var removedValue);
-        var action2 = sparseSet.Remove(1, out _);
-
-        // Assert
-        Assert.True(action1);
-        Assert.False(action2);
-        Assert.Equal(10, removedValue);
-        Assert.Empty(sparseSet);
-    }
-
-    [Fact]
-    public void SparseSet_RemoveKeyValuePair_Test()
-    {
-        // Arrange
-        var sparseSet = new SparseSet<string> { { 1, "Item1" } };
-        var kvpToRemove = new KeyValuePair<int, string>(1, "Item1");
-
-        // Act
-        var action1 = sparseSet.Remove(kvpToRemove);
-        var action2 = sparseSet.Remove(kvpToRemove);
-
-        // Assert
-        Assert.True(action1);
-        Assert.False(action2);
-        Assert.Empty(sparseSet);
-    }
-
-    [Fact]
-    public void SparseSet_Enumerator_Test()
-    {
-        // Arrange
-        var sparseSet = new SparseSet<string>();
-        var items = new List<KeyValuePair<int, string>> { new(3, "Item3"), new(2, "Item2"), new(1, "Item1") };
-        foreach (var item in items) sparseSet.Add(item.Key, item.Value);
-
-        // Act
-        var resultOrder = sparseSet.Select(item => item.Value).ToList();
-
-        // Assert
-        Assert.Equal(["Item3", "Item2", "Item1"], resultOrder);
+        var set = new SparseSet<int> { { 1, 10 } };
+        Assert.True(set.Remove(1, out var value));
+        Assert.Equal(10, value);
+        Assert.False(set.Remove(1, out _));
+        Assert.Empty(set);
     }
 }

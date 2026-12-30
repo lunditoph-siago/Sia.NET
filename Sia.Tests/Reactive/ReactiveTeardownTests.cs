@@ -122,6 +122,27 @@ public class ReactiveTeardownTests
         Assert.Equal(0, world.Count);
     }
 
+    [Fact]
+    public void ReentrantUnmount_CompletesTheOuterCleanup()
+    {
+        using var world = new World();
+        var reconciler = world.AcquireAddon<Reconciler>();
+        var calls = new List<string>();
+
+        var mountB = world.Mount(static (in Unit _, ref Hooks _) => None, default(Unit));
+        var specA = new ReentrantTeardownSpec(calls, mountB);
+        var mountA = reconciler.Mount(specA);
+
+        Assert.Equal(["mount sibling", "mount reentrant"], calls);
+        calls.Clear();
+
+        mountA.Unmount();
+
+        Assert.Equal(["unmount reentrant", "unmount sibling"], calls);
+        Assert.False(mountB.IsMounted);
+        Assert.Equal(0, world.Count);
+    }
+
     private static TeardownListSpec List(int start, int count, Action<int> cleanup)
     {
         var items = new Keyed<int, TeardownItemSpec>[count];
@@ -193,4 +214,30 @@ internal readonly record struct TeardownEffect(int Key, Action<int> Cleanup)
     public static void Mount(in TeardownEffect self) {}
     public static void Reconcile(in TeardownEffect previous, in TeardownEffect next) {}
     public static void Unmount(in TeardownEffect self) => self.Cleanup(self.Key);
+}
+
+public readonly record struct ReentrantUnmountEffect(List<string> Calls, ReactiveMount<Unit> Target)
+    : IEffect<ReentrantUnmountEffect>
+{
+    public static void Mount(in ReentrantUnmountEffect self) => self.Calls.Add("mount reentrant");
+    public static void Reconcile(in ReentrantUnmountEffect previous, in ReentrantUnmountEffect next) {}
+
+    public static void Unmount(in ReentrantUnmountEffect self)
+    {
+        self.Calls.Add("unmount reentrant");
+        self.Target.Unmount();
+    }
+}
+
+public readonly record struct ReentrantTeardownSpec(List<string> Calls, ReactiveMount<Unit> Target)
+    : ISpec<ReentrantTeardownSpec, Unit,
+        Group<EffectTerm<RecordingEffect>, EffectTerm<ReentrantUnmountEffect>>>
+{
+    public static Group<EffectTerm<RecordingEffect>, EffectTerm<ReentrantUnmountEffect>> Expand(
+        in ReentrantTeardownSpec props,
+        in Unit state,
+        in ExpandContext context)
+        => Term.Group(
+            Term.Effect(new RecordingEffect(props.Calls, "sibling")),
+            Term.Effect(new ReentrantUnmountEffect(props.Calls, props.Target)));
 }

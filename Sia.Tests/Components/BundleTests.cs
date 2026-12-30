@@ -5,45 +5,24 @@ namespace Sia.Tests.Components;
 
 public class BundleTests
 {
-    public static List<object[]> BundleTestData =>
-    [
-        [
-            new Transform { Position = Vector3.Zero, Rotation = Quaternion.Identity, Scale = 1.0f },
-            new GameObject(new Sid<ObjectId>(0), "test")
-        ]
-    ];
-
-    [Theory]
-    [MemberData(nameof(BundleTestData))]
-    public void Bundle_AddBundle_Test(Transform transform, GameObject gameObject)
+    [Fact]
+    public void DirectAndDynamicBundles_PreserveExistingAndGeneratedComponents()
     {
-        using var fixture = new WorldFixture();
+        using var world = new World();
+        var transform = new Transform(new Vector3(-1, 0, 3), Quaternion.Identity, 0.5f);
+        var gameObject = new GameObject(new Sid<ObjectId>(-7), "test");
 
-        var entityRef = fixture.World.Create(HList.From(0))
-            .AddBundle(transform)
-            .AddBundle(gameObject);
+        var direct = world.Create(HList.From(42)).AddBundle(transform).AddBundle(gameObject);
+        var bundle = new DynBundle().AddBundle(transform).AddBundle(gameObject);
+        var dynamicEntity = world.Create(HList.From(42)).AddBundle(bundle);
 
-        Assert.Equal(transform.Position, entityRef.Get<Position>());
-        Assert.Equal(transform.Rotation, entityRef.Get<Rotation>());
-        Assert.Equal(transform.Scale, entityRef.Get<Scale>());
-        Assert.Equal(gameObject.Name, entityRef.Get<Name>());
-    }
-
-    [Theory]
-    [MemberData(nameof(BundleTestData))]
-    public void Bundle_AddDynBundle_Test(Transform transform, GameObject gameObject)
-    {
-        using var fixture = new WorldFixture();
-
-        var entityRef = fixture.World.Create(HList.From(0))
-            .AddBundle(
-                new DynBundle()
-                    .AddBundle(transform)
-                    .AddBundle(gameObject));
-
-        Assert.Equal(transform.Position, entityRef.Get<Position>());
-        Assert.Equal(transform.Rotation, entityRef.Get<Rotation>());
-        Assert.Equal(transform.Scale, entityRef.Get<Scale>());
-        Assert.Equal(gameObject.Name, entityRef.Get<Name>());
+        Assert.All(new[] { direct, dynamicEntity }, entity => {
+            Assert.Equal(42, entity.Get<int>());
+            Assert.Equal(transform.Position, entity.Get<Position>());
+            Assert.Equal(transform.Rotation, entity.Get<Rotation>());
+            Assert.Equal(transform.Scale, entity.Get<Scale>());
+            Assert.Equal(gameObject.Id, entity.Get<Sid<ObjectId>>());
+            Assert.Equal(gameObject.Name, entity.Get<Name>());
+        });
     }
 }

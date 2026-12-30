@@ -7,7 +7,7 @@ public sealed class OwnedOutputTests
     public readonly record struct Value(long Number, object? Reference);
 
     [Fact]
-    public void Create_ObserverFailure_ExposesAcquiredIdentityForRollback()
+    public void Create_ExposesAcquiredIdentityForRollbackWhenObserverFails()
     {
         using var world = new World();
         var host = world.GetArrayHost<HList<Value, EmptyHList>>();
@@ -34,25 +34,36 @@ public sealed class OwnedOutputTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ReleaseCallback_CannotReleaseTheSameEntityTwice(bool throughHost)
+    public void Release_RejectsReentryAndProtectsReusedStorage(bool throughHost)
     {
         using var world = new World();
+        using var other = new World();
         var host = world.GetArrayHost<HList<Value, EmptyHList>>();
         var entity = host.Create(HList.From(new Value(1, null)));
         var calls = 0;
-        host.OnEntityReleased += e => { calls++; e.Destroy(); };
-        if (throughHost)
-            host.Release(entity);
-        else
-            entity.Destroy();
+        host.OnEntityReleased += e => {
+            calls++;
+            e.Destroy();
+        };
+
+        if (throughHost) host.Release(entity);
+        else entity.Destroy();
         Assert.Equal(1, calls);
         Assert.Equal(0, world.Count);
         Assert.Equal(0, host.Count);
         Assert.False(entity.IsValid);
+
         var reused = host.Create(HList.From(new Value(2, null)));
+        var foreign = other.Create(HList.From(new Value(3, null)));
+        Assert.Throws<ObjectDisposedException>(() => Write(host, entity, new Value(9, null)));
+        Assert.Throws<InvalidOperationException>(() => Write(host, foreign, new Value(9, null)));
+        Assert.Equal(2, reused.Get<Value>().Number);
+        Assert.Equal(3, foreign.Get<Value>().Number);
+
         reused.Destroy();
         Assert.Equal(2, calls);
         Assert.Equal(0, world.Count);
+        Assert.Equal(0, host.Count);
     }
 
     [Theory]
@@ -71,6 +82,7 @@ public sealed class OwnedOutputTests
         world.Dispatcher.Listen<WorldEvents.Remove>((Entity _, in WorldEvents.Remove e) => throw entityError);
         host.OnEntityReleased += _ => throw hostError;
         host.OnEntityReleased += _ => laterObserverCalled = true;
+
         var failure = Assert.Throws<AggregateException>(() => {
             if (throughHost) host.Release(entity);
             else entity.Destroy();
@@ -84,22 +96,6 @@ public sealed class OwnedOutputTests
     }
 
     [Fact]
-    public void OwnedStorage_RejectsStaleAndWrongHostEntities()
-    {
-        using var world = new World();
-        using var other = new World();
-        var host = world.GetArrayHost<HList<Value, EmptyHList>>();
-        var old = host.Create(HList.From(new Value(1, null)));
-        old.Destroy();
-        var current = host.Create(HList.From(new Value(2, null)));
-        var foreign = other.Create(HList.From(new Value(3, null)));
-        Assert.Throws<ObjectDisposedException>(() => Write(host, old, new Value(9, null)));
-        Assert.Throws<InvalidOperationException>(() => Write(host, foreign, new Value(9, null)));
-        Assert.Equal(2, current.Get<Value>().Number);
-        Assert.Equal(3, foreign.Get<Value>().Number);
-    }
-
-    [Fact]
     public void OwnedWrite_ReacquiresStorageAfterGrowthAndSwapRemoval()
     {
         using var world = new World();
@@ -108,63 +104,57 @@ public sealed class OwnedOutputTests
         var target = host.Create(HList.From(new Value(0, null)));
         var calls = 0;
         world.Dispatcher.Listen<WorldEvents.Set<Value>>((Entity e, in WorldEvents.Set<Value> _) => {
-            if (e != target) {
-                return false;
-            }
-            if (++calls == 1) {
-
-
-                world.Dispatcher.RunAfterSend(() => {
-                    first.Destroy();
-                    for (var i = 0; i < 256; i++)
-                        host.Create(HList.From(new Value(i, null)));
-                });
-            }
+            if (e != target || ++calls != 1) return false;
+            world.Dispatcher.RunAfterSend(() => {
+                first.Destroy();
+                for (var i = 0; i < 256; i++) {
+                    host.Create(HList.From(new Value(i, null)));
+                }
+            });
             return false;
         });
+
         Write(host, target, new Value(42, null));
+        Assert.Equal(new Value(42, null), target.Get<Value>());
+        Assert.Equal(0, target.Slot);
+
         Write(host, target, new Value(43, null));
-        Assert.Equal(43, target.Get<Value>().Number);
         Assert.Equal(new Value(43, null), target.Get<Value>());
         Assert.Equal(2, calls);
         Assert.Equal(257, host.Count);
     }
 
     [Fact]
-    public void OwnedWrite_PreservesOtherComponents()
+    public void OwnedWrite_KeepsManagedReferencesAliveAtBothComponentOffsets()
     {
         using var world = new World();
-        var host = world.GetArrayHost<HList<long, HList<Value, EmptyHList>>>();
-        var entity = host.Create(HList.From(123L, new Value(1, null)));
-        var reference = new object();
-        host.GetOwnedRef(entity).Tail.Head = new Value(42, reference);
-        host.NotifyOwnedSet<Value>(entity);
-        Assert.Equal(123L, entity.Get<long>());
-        Assert.Equal(42, entity.Get<Value>().Number);
-        Assert.Same(reference, entity.Get<Value>().Reference);
-        Assert.Equal(new Value(42, reference), entity.Get<Value>());
-    }
+        var single = world.GetArrayHost<HList<Value, EmptyHList>>();
+        var mixed = world.GetArrayHost<HList<long, HList<Value, EmptyHList>>>();
+        var first = single.Create();
+        var second = mixed.Create(HList.From(123L, new Value(1, null)));
 
-    [Fact]
-    public void OwnedWrite_PreservesManagedReferencesAcrossCollection()
-    {
-        using var world = new World();
-        var host = world.GetArrayHost<HList<Value, EmptyHList>>();
-        var entity = host.Create();
         GC.Collect(2, GCCollectionMode.Forced, true, true);
-        var weak = StoreYoungReference(host, entity);
+        var (head, tail) = StoreYoungReferences();
         GC.Collect(0, GCCollectionMode.Forced, true, true);
         GC.Collect(2, GCCollectionMode.Forced, true, true);
-        Assert.True(weak.IsAlive);
-        Assert.Same(weak.Target, entity.Get<Value>().Reference);
-    }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference StoreYoungReference(WorldEntityHost<HList<Value, EmptyHList>, ArrayEntityHost<HList<Value, EmptyHList>>> host, Entity entity)
-    {
-        var reference = new object();
-        Write(host, entity, new Value(42, reference));
-        return new(reference);
+        Assert.True(head.IsAlive);
+        Assert.Same(head.Target, first.Get<Value>().Reference);
+        Assert.True(tail.IsAlive);
+        Assert.Equal(123L, second.Get<long>());
+        Assert.Equal(new Value(42, tail.Target), second.Get<Value>());
+        Assert.Same(tail.Target, second.Get<Value>().Reference);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        (WeakReference Head, WeakReference Tail) StoreYoungReferences()
+        {
+            var headReference = new object();
+            var tailReference = new object();
+            Write(single, first, new Value(42, headReference));
+            mixed.GetOwnedRef(second).Tail.Head = new Value(42, tailReference);
+            mixed.NotifyOwnedSet<Value>(second);
+            return (new(headReference), new(tailReference));
+        }
     }
 
     private static void Write(WorldEntityHost<HList<Value, EmptyHList>, ArrayEntityHost<HList<Value, EmptyHList>>> host, Entity entity, in Value value)

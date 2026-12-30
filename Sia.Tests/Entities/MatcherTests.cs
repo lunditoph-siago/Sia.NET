@@ -2,18 +2,15 @@ namespace Sia.Tests.Entities;
 
 public class MatcherTests
 {
-    public static List<object[]> MatcherTestData =>
-    [
-        [Matchers.Of<int>(), new TypeUnion<int>().ToMatcher(), true],
-        [Matchers.Of<int>(), new TypeUnion<long>().ToMatcher(), false],
-        [Matchers.Of<int, float>().With(new TypeUnion<long>()), new TypeUnion<int, float, long>().ToMatcher(), true]
-    ];
-
-    [Theory]
-    [MemberData(nameof(MatcherTestData))]
-    public void Matcher_Equality_Test(IEntityMatcher left, IEntityMatcher right, bool result)
+    [Fact]
+    public void Matcher_EqualityDependsOnRequiredTypesAcrossRepresentations()
     {
-        Assert.Equal(result, left.Equals(right));
+        var single = Matchers.Of<int>();
+        Assert.Equal(single, new TypeUnion<int>().ToMatcher());
+        Assert.NotEqual(single, new TypeUnion<long>().ToMatcher());
+
+        var combined = Matchers.Of<int, float>().With(new TypeUnion<long>());
+        Assert.Equal(combined, new TypeUnion<int, float, long>().ToMatcher());
     }
 
     [Theory]

@@ -52,160 +52,24 @@ public class EntityAddRemoveTests
         using var world = new World();
         var entity = world.Create(HList.From(new Position(1, 2)));
         var events = new List<string>();
-        world.Dispatcher.Listen<WorldEvents.Add<Velocity>>((Entity _, in WorldEvents.Add<Velocity> _) => {
+        world.Dispatcher.Listen<WorldEvents.Add<Velocity>>((Entity target, in WorldEvents.Add<Velocity> _) => {
+            Assert.Equal(entity, target);
+            Assert.Equal(new Velocity(3, 4), target.Get<Velocity>());
             events.Add("add");
-            world.Dispatcher.RunAfterSend(() => world.Dispatcher.Listen<WorldEvents.Set<Velocity>>(
-                (Entity _, in WorldEvents.Set<Velocity> _) => { events.Add("set"); return false; }));
+            world.Dispatcher.RunAfterSend(() => world.Dispatcher.Listen<WorldEvents.Set<Velocity>>(OnSet));
             return false;
         });
 
         entity.Add(new Velocity(3, 4));
 
         Assert.Equal(["add", "set"], events);
-    }
 
-    [Fact]
-    public void Remove_NonHeadComponent_Test()
-    {
-        using var world = new World();
-        var entity = world.Create(HList.From(new Tag(), new Velocity(3, 4), new Position(1, 2)));
-
-        entity.Remove<Velocity>();
-
-        Assert.False(entity.Contains<Velocity>());
-        Assert.True(entity.Contains<Tag>());
-        Assert.Equal(new Position(1, 2), entity.Get<Position>());
-    }
-
-    [Fact]
-    public void Remove_HeadComponent_Test()
-    {
-        using var world = new World();
-        var entity = world.Create(HList.From(new Tag(), new Position(1, 2)));
-
-        entity.Remove<Tag>();
-
-        Assert.False(entity.Contains<Tag>());
-        Assert.Equal(new Position(1, 2), entity.Get<Position>());
-    }
-
-    [Fact]
-    public void Remove_SwapRemovedSlot_Test()
-    {
-        using var world = new World();
-        var e0 = world.Create(HList.From(new Tag(), new Position(1, 2)));
-        var e1 = world.Create(HList.From(new Tag(), new Position(3, 4)));
-        var e2 = world.Create(HList.From(new Tag(), new Position(5, 6)));
-
-        e0.Remove<Tag>();
-
-        Assert.False(e0.Contains<Tag>());
-        Assert.Equal(new Position(1, 2), e0.Get<Position>());
-        Assert.True(e1.Contains<Tag>());
-        Assert.Equal(new Position(3, 4), e1.Get<Position>());
-        Assert.True(e2.Contains<Tag>());
-        Assert.Equal(new Position(5, 6), e2.Get<Position>());
-    }
-
-    [Fact]
-    public void Remove_NonZeroLastSlot_Test()
-    {
-        using var world = new World();
-        var e0 = world.Create(HList.From(new Tag(), new Position(1, 2)));
-        var e1 = world.Create(HList.From(new Tag(), new Position(3, 4)));
-
-        e1.Remove<Tag>();
-
-        Assert.True(e0.Contains<Tag>());
-        Assert.Equal(new Position(1, 2), e0.Get<Position>());
-        Assert.False(e1.Contains<Tag>());
-        Assert.Equal(new Position(3, 4), e1.Get<Position>());
-    }
-
-    [Fact]
-    public void Add_SlotNumberMismatch_Test()
-    {
-        using var world = new World();
-        var e0 = world.Create(HList.From(new Position(1, 2)));
-        var e1 = world.Create(HList.From(new Position(3, 4)));
-
-        e1.Add(new Velocity(9, 9));
-
-        Assert.Equal(new Position(1, 2), e0.Get<Position>());
-        Assert.False(e0.Contains<Velocity>());
-        Assert.Equal(new Position(3, 4), e1.Get<Position>());
-        Assert.Equal(new Velocity(9, 9), e1.Get<Velocity>());
-    }
-
-    [Fact]
-    public void Add_NonEmptyTargetHost_Test()
-    {
-        using var world = new World();
-        var occupant = world.Create(HList.From(new Velocity(9, 9), new Position(3, 4)));
-        var entity = world.Create(HList.From(new Position(1, 2)));
-
-        entity.Add(new Velocity(7, 7));
-
-        Assert.Equal(new Position(1, 2), entity.Get<Position>());
-        Assert.Equal(new Velocity(7, 7), entity.Get<Velocity>());
-        Assert.Equal(new Position(3, 4), occupant.Get<Position>());
-        Assert.Equal(new Velocity(9, 9), occupant.Get<Velocity>());
-    }
-
-    [Theory]
-    [InlineData(false, true, false)]
-    [InlineData(true, true, false)]
-    [InlineData(false, true, true)]
-    [InlineData(true, true, true)]
-    [InlineData(false, false, true)]
-    [InlineData(true, false, true)]
-    public void Add_ReboundDestinationPreservesSource(bool native, bool existingTarget, bool duringMove)
-    {
-        using var other = new World();
-        using var world = new World();
-        var entity = native ? world.CreateUnmanaged(HList.From(7)) : world.Create(HList.From(7));
-        var source = Assert.IsAssignableFrom<IReactiveEntityHost>(entity.Host);
-        IEntityHost DestinationStorage()
-            => native ? world.GetUnmanagedArrayHost<HList<long, HList<int, EmptyHList>>>().InnerHost
-                : world.GetArrayHost<HList<long, HList<int, EmptyHList>>>().InnerHost;
-
-        if (existingTarget) _ = DestinationStorage();
-        EntityMigrationHandler rebind = (_, _) => DestinationStorage().OnInitialize(other);
-        if (duringMove) source.OnEntityMovedOut += rebind;
-        else DestinationStorage().OnInitialize(other);
-
-        Assert.Throws<InvalidOperationException>(() => entity.Add(42L));
-        Assert.Same(source, entity.Host);
-        Assert.Equal(0, entity.Slot);
-        Assert.Equal(entity, Assert.Single(source));
-        Assert.Empty(DestinationStorage());
-        Assert.Equal(1, world.Count);
-        Assert.Equal(7, entity.Get<int>());
-
-        source.OnEntityMovedOut -= rebind;
-        DestinationStorage().OnInitialize(world);
-        entity.Add(42L);
-        Assert.Equal(42L, entity.Get<long>());
-        entity.Destroy();
-        Assert.Equal(0, world.Count);
-    }
-
-    [Fact]
-    public void HandleIdentity_RemainsStableAcrossArchetypeMigration()
-    {
-        using var world = new World();
-        var entity = world.Create(HList.From(new Position(1, 2)));
-        var copy = entity;
-        var entities = new HashSet<Entity> { entity };
-        var hashCode = entity.GetHashCode();
-
-        entity.Add(new Velocity(3, 4));
-        entity.Remove<Velocity>();
-
-        Assert.Equal(copy, entity);
-        Assert.Equal(hashCode, entity.GetHashCode());
-        Assert.Contains(copy, entities);
-        Assert.Equal(new Position(1, 2), entity.Get<Position>());
+        bool OnSet(Entity target, in WorldEvents.Set<Velocity> _)
+        {
+            Assert.Equal(entity, target);
+            events.Add("set");
+            return false;
+        }
     }
 
     private sealed class Creator(World world) : IGenericStructHandler<IHList>
@@ -216,22 +80,116 @@ public class EntityAddRemoveTests
     }
 
     [Fact]
-    public void Remove_DynBundleCreatedEntity_Test()
+    public void Remove_PreservesNeighborsDuringMiddleAndHeadRemoval()
     {
         using var world = new World();
-        var bundle = new DynBundle()
-            .Add(new Position(1, 2))
-            .Add(new Tag());
+        var first = world.Create(HList.From(new Tag(), new Velocity(3, 4), new Position(1, 2)));
+
+        first.Remove<Velocity>();
+        Assert.False(first.Contains<Velocity>());
+        Assert.True(first.Contains<Tag>());
+        Assert.Equal(new Position(1, 2), first.Get<Position>());
 
         var creator = new Creator(world);
-        bundle.ToHList(creator);
-        var entity = creator.Result
+        new DynBundle().Add(new Position(3, 4)).Add(new Tag()).ToHList(creator);
+        var middle = creator.Result
             ?? throw new InvalidOperationException("Dynamic bundle did not create an entity.");
-        Assert.Equal(new Position(1, 2), entity.Get<Position>());
+        var last = world.Create(HList.From(new Tag(), new Position(5, 6)));
+        first.Remove<Tag>();
+        Assert.False(first.Contains<Tag>());
+        Assert.Equal(new Position(1, 2), first.Get<Position>());
+        Assert.True(middle.Contains<Tag>());
+        Assert.Equal(new Position(3, 4), middle.Get<Position>());
+        Assert.True(last.Contains<Tag>());
+        Assert.Equal(new Position(5, 6), last.Get<Position>());
 
-        entity.Remove<Tag>();
+        Assert.Equal(0, last.Slot);
+        Assert.Equal(1, middle.Slot);
+        middle.Remove<Tag>();
+        Assert.False(middle.Contains<Tag>());
+        Assert.Equal(new Position(3, 4), middle.Get<Position>());
+        Assert.True(last.Contains<Tag>());
+        Assert.Equal(new Position(5, 6), last.Get<Position>());
+    }
 
-        Assert.False(entity.Contains<Tag>());
+    [Fact]
+    public void AddRemove_PreservesIdentityAndDataAcrossDifferentHostSlots()
+    {
+        using var world = new World();
+        var entity = world.Create(HList.From(new Position(1, 2)));
+        var occupant = world.Create(HList.From(new Position(3, 4)));
+        var copy = entity;
+        var entities = new HashSet<Entity> { entity };
+        var hashCode = entity.GetHashCode();
+
+        occupant.Add(new Velocity(9, 9));
         Assert.Equal(new Position(1, 2), entity.Get<Position>());
+        Assert.False(entity.Contains<Velocity>());
+        Assert.Equal(new Position(3, 4), occupant.Get<Position>());
+        Assert.Equal(new Velocity(9, 9), occupant.Get<Velocity>());
+
+        entity.Add(new Velocity(7, 7));
+        Assert.Contains(copy, entities);
+        Assert.Equal(new Position(1, 2), copy.Get<Position>());
+        Assert.Equal(new Velocity(7, 7), copy.Get<Velocity>());
+        Assert.Equal(new Position(3, 4), occupant.Get<Position>());
+        Assert.Equal(new Velocity(9, 9), occupant.Get<Velocity>());
+
+        entity.Remove<Velocity>();
+        Assert.False(entity.Contains<Velocity>());
+        Assert.Equal(copy, entity);
+        Assert.Equal(hashCode, entity.GetHashCode());
+        Assert.Contains(copy, entities);
+        Assert.Equal(new Position(1, 2), entity.Get<Position>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Add_PreservesTheSourceAndAllowsRetryWhenTheDestinationChangesWorld(bool native)
+    {
+        using var other = new World();
+        using var world = new World();
+        var entity = native ? world.CreateUnmanaged(HList.From(7)) : world.Create(HList.From(7));
+        var source = Assert.IsAssignableFrom<IReactiveEntityHost>(entity.Host);
+        EntityMigrationHandler rebind = (_, _) => DestinationStorage().OnInitialize(other);
+
+        // The first move creates the destination. Later moves reuse its storage.
+        AssertRejectedAndRetry(duringMove: true);
+        entity.Remove<long>();
+        AssertRejectedAndRetry(duringMove: false);
+        entity.Remove<long>();
+        AssertRejectedAndRetry(duringMove: true);
+        entity.Destroy();
+        Assert.Equal(0, world.Count);
+
+        IEntityHost DestinationStorage()
+            => native ? world.GetUnmanagedArrayHost<HList<long, HList<int, EmptyHList>>>().InnerHost
+                : world.GetArrayHost<HList<long, HList<int, EmptyHList>>>().InnerHost;
+
+        void AssertRejectedAndRetry(bool duringMove)
+        {
+            if (duringMove) source.OnEntityMovedOut += rebind;
+            else DestinationStorage().OnInitialize(other);
+
+            try {
+                Assert.Throws<InvalidOperationException>(() => entity.Add(42L));
+                Assert.Same(source, entity.Host);
+                Assert.Equal(0, entity.Slot);
+                Assert.Equal(entity, Assert.Single(source));
+                Assert.Equal(1, world.Count);
+                Assert.Equal(7, entity.Get<int>());
+                Assert.Same(other, DestinationStorage().World);
+                Assert.Empty(DestinationStorage());
+            }
+            finally {
+                if (duringMove) source.OnEntityMovedOut -= rebind;
+                DestinationStorage().OnInitialize(world);
+            }
+
+            entity.Add(42L);
+            Assert.Equal(42L, entity.Get<long>());
+            Assert.Equal(7, entity.Get<int>());
+        }
     }
 }

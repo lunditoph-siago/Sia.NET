@@ -61,7 +61,7 @@ public class WorldAddonTests
     }
 
     [Fact]
-    public void ClearAddonsPreservesOrderAndReportsErrorsAfterEveryCleanup()
+    public void ClearAddons_PreservesOrderAndReportsErrorsAfterAllCleanup()
     {
         var calls = new List<string>();
         var firstError = new InvalidOperationException("first");
@@ -86,7 +86,7 @@ public class WorldAddonTests
     }
 
     [Fact]
-    public void DisposeStillCleansAddonsWhenHostCleanupFails()
+    public void Dispose_CleansUpAddonsWhenHostCleanupFails()
     {
         var hostError = new InvalidOperationException("host");
         var world = new World();

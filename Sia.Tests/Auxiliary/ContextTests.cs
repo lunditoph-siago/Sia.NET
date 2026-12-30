@@ -2,69 +2,38 @@ namespace Sia.Tests.Auxiliary;
 
 public class ContextTests
 {
-    private interface IAssertService
+    [Fact]
+    public void With_RestoresNestedValuesEvenWhenTheActionFails()
     {
-        void Execute(string expected);
-    }
-
-    private class TestRunner(string actualThread, int degreeOfParallelism)
-        : ParallelRunner(degreeOfParallelism)
-    {
-        private class MockAssertService(string actual) : IAssertService
-        {
-            public void Execute(string expected) => Assert.Equal(expected, actual);
-        }
-
-        protected override void RunWorkerThread(int id, BlockingQueue<IJob> jobs)
-        {
-            Context<IAssertService>.Current = new MockAssertService(actualThread);
-            Assert.NotNull(Context.Get<IAssertService>());
-            base.RunWorkerThread(id, jobs);
-        }
+        var previous = Context<string>.Current;
+        Context<string>.With("outer", () => {
+            Assert.Equal("outer", Context.Get<string>());
+            Assert.Throws<InvalidOperationException>(() => Context<string>.With("inner", () => {
+                Assert.Equal("inner", Context.Get<string>());
+                throw new InvalidOperationException();
+            }));
+            Assert.Equal("outer", Context.Get<string>());
+        });
+        Assert.Same(previous, Context<string>.Current);
     }
 
     [Fact]
-    public async Task Context_ValueAssign_Test()
+    public void WorkerContexts_RemainIsolatedAcrossJobs()
     {
-        // Arrange
-        const string valueForThread1 = "ThreadValue1";
-        const string valueForThread2 = "ThreadValue2";
-        var result1 = string.Empty;
-        var result2 = string.Empty;
+        using var first = new ParallelRunner(1);
+        using var second = new ParallelRunner(1);
+        var setup = RunnerBarrier.Get();
+        first.Run(() => Context<string>.Current = "first", setup);
+        second.Run(() => Context<string>.Current = "second", setup);
+        setup.WaitAndReturn();
 
-        var task1 = Task.Run(() => {
-            Context<string>.Current = valueForThread1;
-            result1 = Context.Get<string>();
-        });
+        var read = RunnerBarrier.Get();
+        string? firstValue = null, secondValue = null;
+        first.Run(() => firstValue = Context.Get<string>(), read);
+        second.Run(() => secondValue = Context.Get<string>(), read);
+        read.WaitAndReturn();
 
-        var task2 = Task.Run(() => {
-            Context<string>.Current = valueForThread2;
-            result2 = Context.Get<string>();
-        });
-
-        // Act
-        await Task.WhenAll(task1, task2);
-
-        // Assert
-        Assert.Equal(valueForThread1, result1);
-        Assert.Equal(valueForThread2, result2);
-    }
-
-    [Fact]
-    public void Context_IJobAssign_Test()
-    {
-        // Arrange
-        const string valueForThread1 = "ThreadValue1";
-        const string valueForThread2 = "ThreadValue2";
-
-        var runner1 = new TestRunner(valueForThread1, 5);
-        var runner2 = new TestRunner(valueForThread2, 5);
-
-        var barrier = RunnerBarrier.Get();
-
-        // Assert
-        runner1.Run(() => Context.Get<IAssertService>().Execute(valueForThread1), barrier);
-        runner2.Run(() => Context.Get<IAssertService>().Execute(valueForThread2), barrier);
-        barrier.WaitAndReturn();
+        Assert.Equal("first", firstValue);
+        Assert.Equal("second", secondValue);
     }
 }

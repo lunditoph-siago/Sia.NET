@@ -1,15 +1,15 @@
 namespace Sia.Tests.Reactive;
 
-public sealed class QueryTestHelpers
+internal static class QueryTestHelpers
 {
-    public Entity[] FindAll<T>(World world)
+    public static Entity[] FindAll<T>(this World world)
         => [..world.Query(Matchers.Of<T>()).Hosts.SelectMany(static host => host)];
 
-    public Entity FindSingle<T>(World world)
+    public static Entity FindSingle<T>(this World world)
         => Assert.Single(world.Query(Matchers.Of<T>()).Hosts.SelectMany(static host => host));
 
-    public Dictionary<TKey, Entity> FindAllByKey<TComponent, TKey>(
-        World world, Func<TComponent, TKey> keySelector)
+    public static Dictionary<TKey, Entity> FindAllByKey<TComponent, TKey>(
+        this World world, Func<TComponent, TKey> keySelector)
         where TKey : notnull
-        => FindAll<TComponent>(world).ToDictionary(entity => keySelector(entity.Get<TComponent>()));
+        => world.FindAll<TComponent>().ToDictionary(entity => keySelector(entity.Get<TComponent>()));
 }

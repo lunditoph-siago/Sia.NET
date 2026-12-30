@@ -11,32 +11,29 @@ public class EntityExtensionsTests
     }
 
     [Fact]
-    public void EntityHostHandle_Test()
+    public void Host_VisitsAndRecordsExactlyTheOccupiedSlots()
     {
-        // Arrange
-        var host = new ArrayEntityHost<HList<Sid<ObjectId>, EmptyHList>>();
-        host.Create(HList.From(new Sid<ObjectId>(0)));
-
-        // Act & Assert
+        using var host = new ArrayEntityHost<HList<Sid<ObjectId>, EmptyHList>>();
+        var entity = host.Create(HList.From(new Sid<ObjectId>(0)));
+        var ranges = 0;
         host.Handle((refHost, from, to) => {
-            Assert.Equal(host, refHost);
+            ranges++;
+            Assert.Same(host, refHost);
             Assert.Equal(0, from);
             Assert.Equal(1, to);
         });
-    }
+        Assert.Equal(1, ranges);
 
-    [Fact]
-    public void EntityHostForEach_Test()
-    {
-        // Arrange
-        var host = new ArrayEntityHost<HList<Sid<ObjectId>, EmptyHList>>();
-        host.Create(HList.From(new Sid<ObjectId>(0)));
+        var visited = new List<Entity>();
+        host.ForEach((EntityHandler)visited.Add);
+        Assert.Equal(entity, Assert.Single(visited));
+        Assert.Equal(0, visited[0].Get<Sid<ObjectId>>().Value.Value);
 
-        // Act & Assert
-        host.ForEach((EntityHandler)(entity => {
-            ref var id = ref entity.Get<Sid<ObjectId>>();
-            Assert.Equal(0, id.Value.Value);
-        }));
+        var recorded = new Entity[2];
+        host.Record(recorded.AsSpan(1));
+        Assert.Equal(default, recorded[0]);
+        Assert.Equal(entity, recorded[1]);
+        Assert.Throws<ArgumentException>(() => host.Record(Span<Entity>.Empty));
     }
 
     private struct SliceSumHandler : ISliceHandler<Sid<ObjectId>>
@@ -47,7 +44,7 @@ public class EntityExtensionsTests
     }
 
     [Fact]
-    public void QueryForSlice_StructHandler_Test()
+    public void QueryForSlice_AccumulatesInTheOriginalStructHandler()
     {
         using var world = new World();
         for (var i = 0; i < 32; i++) {
@@ -154,18 +151,5 @@ public class EntityExtensionsTests
 
         Assert.Equal(17, visited);
         Assert.Equal(Enumerable.Range(0, 65).Select(i => i + (i < 16 ? 1 : 0)), entities.Select(entity => entity.Get<Position>().Value));
-    }
-
-    [Fact]
-    public void EntityHostRecord_Test()
-    {
-        // Arrange
-        var host = new ArrayEntityHost<HList<Sid<ObjectId>, EmptyHList>>();
-        host.Create(HList.From(new Sid<ObjectId>(0)));
-
-        // Act & Assert
-        var buffer = new Entity[1];
-        host.Record(buffer);
-        Assert.Single(buffer);
     }
 }

@@ -15,36 +15,32 @@ public class StateEqualityTests
     }
 
     [Fact]
-    public void Copies_KeepIdentityWhenTheValueChanges()
+    public void Copies_KeepTheirIdentityThroughUpdatesAndUnmount()
     {
         using var world = new World();
         var mount = world.Mount(Render, 1);
+        var other = world.Mount(Render, 1);
         var state = mount.GetState<int>();
         var copy = state;
         var hash = state.GetHashCode();
+
+        var comparer = EqualityComparer<State<int>>.Default;
+        Assert.False(comparer.Equals(state, other.GetState<int>()));
+        other.Unmount();
 
         state.Set(2);
         world.FlushReactive();
 
         Assert.Equal(2, copy.Value);
-        Assert.True(EqualityComparer<State<int>>.Default.Equals(state, copy));
+        Assert.True(comparer.Equals(state, copy));
         Assert.Equal(hash, state.GetHashCode());
         Assert.Equal(hash, copy.GetHashCode());
+
         mount.Unmount();
-    }
 
-    [Fact]
-    public void DifferentStateCells_WithTheSameValueAreNotEqual()
-    {
-        using var world = new World();
-        var first = world.Mount(Render, 1);
-        var second = world.Mount(Render, 1);
-
-        Assert.False(EqualityComparer<State<int>>.Default.Equals(
-            first.GetState<int>(), second.GetState<int>()));
-
-        first.Unmount();
-        second.Unmount();
+        Assert.True(comparer.Equals(state, copy));
+        Assert.Equal(hash, state.GetHashCode());
+        Assert.Throws<ObjectDisposedException>(() => state.Set(3));
     }
 
     [Fact]
@@ -66,22 +62,6 @@ public class StateEqualityTests
         Assert.False(comparer.Equals(state, new(cell, otherReconciler, owner, identity)));
         Assert.False(comparer.Equals(state, new(cell, reconciler, otherOwner, identity)));
         Assert.False(comparer.Equals(state, new(cell, reconciler, owner, new(43))));
-    }
-
-    [Fact]
-    public void UnmountedHandles_KeepEqualityAndHashWithoutBecomingUsable()
-    {
-        using var world = new World();
-        var mount = world.Mount(Render, 1);
-        var state = mount.GetState<int>();
-        var copy = state;
-        var hash = state.GetHashCode();
-
-        mount.Unmount();
-
-        Assert.True(EqualityComparer<State<int>>.Default.Equals(state, copy));
-        Assert.Equal(hash, state.GetHashCode());
-        Assert.Throws<ObjectDisposedException>(() => state.Set(3));
     }
 
     [Fact]

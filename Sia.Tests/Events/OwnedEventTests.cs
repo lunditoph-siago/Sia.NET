@@ -4,15 +4,18 @@ public sealed class OwnedEventTests
 {
     private readonly record struct Ping : IEvent;
     private readonly record struct Pong : IEvent;
-    private sealed class PairSink(List<string> trace) : IEventSink<Entity, Ping>, IEventSink<Entity, Pong>
+
+    private sealed class PairSink(Action ping, Action pong) : IEventSink<Entity, Ping>, IEventSink<Entity, Pong>
     {
-        public void OnEvent(Entity target, in Ping e) => trace.Add("ping");
-        public void OnEvent(Entity target, in Pong e) => trace.Add("pong");
+        public void OnEvent(Entity target, in Ping e) => ping();
+        public void OnEvent(Entity target, in Pong e) => pong();
     }
+
     private sealed class Sink(Action<Entity> action) : IEventSink<Entity, Ping>
     {
         public void OnEvent(Entity target, in Ping e) => action(target);
     }
+
     private sealed class Observer(Action<Entity> action) : IEventListener<Entity>
     {
         public bool OnEvent<TEvent>(Entity target, in TEvent e) where TEvent : IEvent
@@ -46,58 +49,71 @@ public sealed class OwnedEventTests
     }
 
     [Fact]
-    public void OwnedEvents_DispatchDeclaredTypesAndPreserveObservers()
+    public void Dispatch_RoutesDeclaredTypesToTheOwnerInObserverOrder()
     {
         using var world = new World();
         var entity = world.Create(HList.From(1));
         var trace = new List<string>();
-        world.Dispatcher.AttachEventSink(entity, new PairSink(trace));
-        var sets = 0;
-        world.Dispatcher.Listen<WorldEvents.Set<int>>((Entity _, in WorldEvents.Set<int> e) => { sets++; return false; });
-        world.Send(entity, new Pong());
-        world.Send(entity, WorldEvents.Set<int>.Instance);
-        world.Send(entity, new Ping());
-        Assert.Equal(new[] { "pong", "ping" }, trace);
-        Assert.Equal(1, sets);
-    }
-
-    [Fact]
-    public void InterfaceDispatch_PreservesObserverAndOwnerOrder()
-    {
-        using var world = new World();
-        var entity = world.Create(HList.From(1));
-        var trace = new List<string>();
-        world.Dispatcher.Listen(new Observer(_ => trace.Add("global")));
-        world.Dispatcher.Listen<Ping>((Entity _, in Ping e) => { trace.Add("type"); return false; });
-        world.Dispatcher.Listen(entity, new Observer(_ => trace.Add("target")));
-        world.Dispatcher.AttachEventSink(entity, new Sink(_ => {
-            trace.Add("owner");
+        world.Dispatcher.Listen<WorldEvents.Set<int>>((Entity _, in WorldEvents.Set<int> _) => {
+            trace.Add("set");
+            return false;
+        });
+        world.Dispatcher.AttachEventSink(entity, new PairSink(() => {
+            trace.Add("ping");
             Assert.True(world.Dispatcher.IsSending);
             Assert.Throws<InvalidOperationException>(() => world.Dispatcher.UnlistenAll(entity));
             world.Dispatcher.RunAfterSend(() => trace.Add("after"));
-        }));
+        }, () => trace.Add("pong")));
+
+        world.Send(entity, new Pong());
+        world.Send(entity, WorldEvents.Set<int>.Instance);
+        world.Send(entity, new Ping());
+        Assert.Equal(["pong", "set", "ping", "after"], trace);
+
+        trace.Clear();
+        world.Dispatcher.Listen(new Observer(_ => trace.Add("global")));
+        world.Dispatcher.Listen<Ping>((Entity _, in Ping _) => {
+            trace.Add("type");
+            return false;
+        });
+        world.Dispatcher.Listen(entity, new Observer(_ => trace.Add("target")));
         IEventSender<Entity, IEvent> sender = world.Dispatcher;
         sender.Send(entity, new Ping());
-        Assert.Equal(new[] { "global", "type", "owner", "target", "after" }, trace);
+        Assert.Equal(["global", "type", "ping", "target", "after"], trace);
     }
 
     [Fact]
-    public void EventSink_SurvivesCompactionWithoutLeakingToRecycledIdentity()
+    public void EventSink_FollowsOnlyTheLiveEntityInItsOwnWorld()
     {
         using var world = new World();
+        using var other = new World();
         var first = world.Create(HList.From(0));
         var entity = world.Create(HList.From(1));
         var calls = 0;
-        world.Dispatcher.AttachEventSink(entity, new Sink(_ => calls++));
+        var sink = new Sink(_ => calls++);
+        Assert.Throws<ArgumentException>(() => other.Dispatcher.AttachEventSink(entity, sink));
+        Assert.Throws<ArgumentException>("target", () => other.Send(entity, new Ping()));
+        world.Dispatcher.AttachEventSink(entity, sink);
+        Assert.Throws<ArgumentException>("target", () => other.Dispatcher.Send(entity, new Ping()));
+        Assert.Equal(0, calls);
+
         first.Destroy();
         world.Send(entity, new Ping());
         Assert.Equal(1, calls);
+
         entity.Destroy();
         var recycled = world.Create(HList.From(2));
         world.Send(recycled, new Ping());
         world.Dispatcher.Send(entity, new Ping());
         Assert.Equal(1, calls);
-        Assert.Throws<ObjectDisposedException>(() => world.Dispatcher.AttachEventSink(entity, new Sink(_ => calls++)));
+        Assert.Throws<ObjectDisposedException>(() => world.Dispatcher.AttachEventSink(entity, sink));
+
+        var targets = new List<Entity>();
+        world.Dispatcher.AttachEventSink(recycled, new Sink(targets.Add));
+        world.Dispatcher.UnlistenAll(entity);
+        world.Send(recycled, new Ping());
+        Assert.Equal(recycled, Assert.Single(targets));
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -106,21 +122,24 @@ public sealed class OwnedEventTests
         using var world = new World();
         var a = world.Create(HList.From(1));
         var b = world.Create(HList.From(2));
-        var calls = 0;
-        var sink = new Sink(_ => calls++);
+        var targets = new List<Entity>();
+        var sink = new Sink(targets.Add);
         world.Dispatcher.AttachEventSink(a, sink);
         world.Dispatcher.AttachEventSink(b, sink);
         Assert.Throws<InvalidOperationException>(() => world.Dispatcher.AttachEventSink(a, sink));
+
         world.Dispatcher.UnlistenAll(a);
         world.Send(a, new Ping());
         world.Send(b, new Ping());
-        Assert.Equal(1, calls);
+        Assert.Equal(b, Assert.Single(targets));
+
         world.Dispatcher.Clear();
         world.Send(b, new Ping());
-        Assert.Equal(1, calls);
+        Assert.Equal(b, Assert.Single(targets));
+
         world.Dispatcher.AttachEventSink(b, sink);
         world.Send(b, new Ping());
-        Assert.Equal(2, calls);
+        Assert.Equal([b, b], targets);
     }
 
     [Fact]
@@ -137,15 +156,6 @@ public sealed class OwnedEventTests
         Assert.True(deferred);
         Assert.False(world.Dispatcher.IsSending);
         world.Dispatcher.UnlistenAll(entity);
-    }
-
-    [Fact]
-    public void AttachEventSink_RejectsForeignWorld()
-    {
-        using var a = new World();
-        using var b = new World();
-        var entity = a.Create(HList.From(1));
-        Assert.Throws<ArgumentException>(() => b.Dispatcher.AttachEventSink(entity, new Sink(_ => {})));
     }
 
     [Theory]
@@ -176,7 +186,7 @@ public sealed class OwnedEventTests
         Assert.Equal(17, entity.Get<int>());
         Assert.Equal(1, world.Count);
         world.Send(entity, new Ping());
-        Assert.Equal(new[] { "owner", "target" }, trace);
+        Assert.Equal(["owner", "target"], trace);
         Assert.Equal(migrationRead - 1, source.InnerHost.SlotReads);
     }
 }

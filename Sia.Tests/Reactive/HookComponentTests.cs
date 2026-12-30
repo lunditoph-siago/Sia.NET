@@ -4,7 +4,7 @@ using static Sia.Reactive.Reactive;
 
 namespace Sia.Tests.Reactive;
 
-public class HookComponentTests(QueryTestHelpers helpers) : IClassFixture<QueryTestHelpers>
+public class HookComponentTests
 {
     [Fact]
     public void StatelessComponent_DoesNotAllocateHookStorage()
@@ -51,31 +51,32 @@ public class HookComponentTests(QueryTestHelpers helpers) : IClassFixture<QueryT
                             state.Set(state.Value + 1)));
             };
 
-        var mount = world.Mount(component, new HookCounterProps(2, probe));
-        var entity = helpers.FindSingle<HookCounterValue>(world);
+        var mount = world.Mount(component, new HookCounterProps(0, probe));
+        var entity = world.FindSingle<HookCounterValue>();
 
-        Assert.Equal(2, entity.Get<HookCounterValue>().Value);
-        Assert.Equal(["setup:2"], probe.Events);
+        Assert.Equal(0, entity.Get<HookCounterValue>().Value);
+        Assert.Equal(["setup:0"], probe.Events);
 
-        world.Send(entity, new HookClick());
-        world.FlushReactive();
-
-        Assert.Equal(3, entity.Get<HookCounterValue>().Value);
-        Assert.Equal(
-            ["setup:2", "cleanup:2", "setup:3"],
-            probe.Events);
+        for (var value = 1; value <= 3; value++) {
+            world.Send(entity, new HookClick());
+            world.FlushReactive();
+            Assert.Equal(value, entity.Get<HookCounterValue>().Value);
+            Assert.Equal($"cleanup:{value - 1}", probe.Events[^2]);
+            Assert.Equal($"setup:{value}", probe.Events[^1]);
+        }
 
         mount.Update(new HookCounterProps(100, probe));
         world.FlushReactive();
 
         Assert.Equal(3, entity.Get<HookCounterValue>().Value);
-        Assert.Equal(3, probe.Events.Count);
+        Assert.Equal(7, probe.Events.Count);
 
         mount.Unmount();
 
-        Assert.Equal(
-            ["setup:2", "cleanup:2", "setup:3", "cleanup:3"],
-            probe.Events);
+        Assert.Equal([
+            "setup:0", "cleanup:0", "setup:1", "cleanup:1",
+            "setup:2", "cleanup:2", "setup:3", "cleanup:3",
+        ], probe.Events);
         Assert.Equal(0, world.Count);
     }
 
@@ -102,15 +103,28 @@ public class HookComponentTests(QueryTestHelpers helpers) : IClassFixture<QueryT
     }
 
     [Fact]
+    public void UseRef_PreservesOneValueAcrossComponentUpdates()
+    {
+        using var world = new World();
+        var probe = new RefProbe();
+        var mount = world.Mount(RefComponent.Definition, new(probe, 1));
+        world.FlushReactive();
+
+        mount.Update(new(probe, 2));
+        world.FlushReactive();
+
+        Assert.Equal(2, probe.Values.Count);
+        Assert.Same(probe.Values[0], probe.Values[1]);
+    }
+
+    [Fact]
     public void GeneratedHookComponent_CanBeMounted()
     {
         using var world = new World();
         var mount = world.Mount(
             GeneratedHookCounter.Definition,
             new GeneratedHookCounterProps(7));
-        var entity = Assert.Single<GeneratedHookCounterValue>(
-            helpers.FindAll<GeneratedHookCounterValue>(world)
-                .Select(static item => item.Get<GeneratedHookCounterValue>()));
+        var entity = world.FindSingle<GeneratedHookCounterValue>().Get<GeneratedHookCounterValue>();
 
         Assert.Equal(7, entity.Value);
 
@@ -144,3 +158,20 @@ public readonly record struct HookEffectDependencies(HookProbe Probe, int Value)
 public readonly record struct HookEffectResource(HookProbe Probe, int Value);
 public readonly record struct GeneratedHookCounterProps(int Initial);
 public readonly record struct GeneratedHookCounterValue(int Value);
+
+public sealed class RefProbe
+{
+    public List<object> Values { get; } = [];
+}
+
+public readonly record struct RefProps(RefProbe Probe, int Version);
+
+[ReactiveComponent]
+public static partial class RefComponent
+{
+    public static ReactiveNode Render(in RefProps props, ref Hooks hooks)
+    {
+        props.Probe.Values.Add(hooks.UseRef(static () => new object()).Value);
+        return global::Sia.Reactive.Reactive.None;
+    }
+}

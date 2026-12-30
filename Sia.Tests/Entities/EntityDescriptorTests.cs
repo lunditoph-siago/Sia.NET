@@ -10,16 +10,12 @@ public class EntityDescriptorTests
     private readonly record struct LaterComponent(int Value);
 
     [Fact]
-    public unsafe void EntityDescriptor_Test()
+    public unsafe void Offsets_AddressBakedTransformComponentsInOrder()
     {
-        // Arrange
         var entity = Transform.BakedEntity;
-
-        // Act
         var ptr = (IntPtr)Unsafe.AsPointer(ref entity);
         var desc = EntityDescriptor.Get<HList<Position, HList<Rotation, HList<Scale, EmptyHList>>>>();
 
-        // Assert
         Assert.Equal(0, desc.GetOffset<Position>());
         Assert.Equal(Vector3.Zero, Unsafe.AsRef<Position>((void*)(ptr + desc.GetOffset<Position>())));
 
