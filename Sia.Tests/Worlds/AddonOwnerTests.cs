@@ -67,12 +67,14 @@ public class AddonOwnerTests
         var second = world.AddAddon(static () => new Second(), owner);
         var unrelated = world.AddAddon(static () => new Third());
         var external = other.AddAddon(static () => new Second(), owner);
-        IAddon? replacement = null;
+        var removed = new List<IAddon>();
         world.OnAddonRemoved += ReplaceRemaining;
 
         world.RemoveAddons(owner);
+        world.OnAddonRemoved -= ReplaceRemaining;
 
-        Assert.Same(replacement, Assert.Single(world.Addons, addon => addon != unrelated));
+        Assert.Equal([first, second], removed);
+        Assert.Same(second, Assert.Single(world.Addons, addon => addon != unrelated));
         Assert.Same(unrelated, world.GetAddon<Third>());
         Assert.Same(external, other.GetAddon<Second>());
         world.RemoveAddons(owner);
@@ -80,18 +82,20 @@ public class AddonOwnerTests
         other.RemoveAddons(owner);
         Assert.Empty(other.Addons);
 
-        void ReplaceRemaining(IAddon removed)
+        void ReplaceRemaining(IAddon addon)
         {
-            world.OnAddonRemoved -= ReplaceRemaining;
-            if (removed == first) {
+            removed.Add(addon);
+            if (addon == first) {
                 Assert.True(world.RemoveAddon<Second>());
-                replacement = world.AddAddon(() => second, owner);
+                world.AddAddon(() => second, owner);
+                return;
             }
-            else {
-                Assert.Same(second, removed);
-                Assert.True(world.RemoveAddon<First>());
-                replacement = world.AddAddon(() => first, owner);
-            }
+
+            Assert.Same(second, addon);
+            Assert.Throws<InvalidOperationException>(() => world.AddAddon(() => first, owner));
+            Assert.Throws<InvalidOperationException>(() => world.AddAddon(() => second, owner));
+            Assert.Throws<InvalidOperationException>(world.ClearAddons);
+            Assert.Throws<InvalidOperationException>(world.Dispose);
         }
     }
 
