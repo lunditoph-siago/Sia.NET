@@ -117,7 +117,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
             if (disposing) {
                 if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-                    || _clearingAddons || _addonOperations.Count != 0) {
+                    || _clearingAddons || _activeAddon >= 0) {
                     throw new InvalidOperationException("Cannot dispose the world during host or addon lifecycle operations.");
                 }
                 for (int i = 0, addonAcc = 0; addonAcc < _addonCount; ++i) {

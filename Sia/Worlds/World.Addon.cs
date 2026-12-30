@@ -1,7 +1,11 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Sia;
+
+public sealed class AddonOwner;
 
 public partial class World
 {
@@ -19,8 +23,15 @@ public partial class World
         }
     }
 
+    private const int AddonPageSize = 8;
+    private record struct AddonLink(AddonOwner? Owner, long Version, int Previous, int Next);
+
     private IAddon?[] _addons = [];
-    private readonly HashSet<int> _addonOperations = [];
+    private AddonLink[]?[] _addonPages = [];
+    private Dictionary<AddonOwner, (int Head, int Count)>? _addonGroups;
+    private long _addonVersion;
+    private int _activeAddon = -1;
+    private HashSet<int>? _nestedAddonOperations;
     private bool _clearingAddons;
     private int _addonCount;
 
@@ -38,6 +49,10 @@ public partial class World
 
     public TAddon AddAddon<TAddon>(Func<TAddon> create)
         where TAddon : class, IAddon
+        => AddAddon(create, owner: null);
+
+    public TAddon AddAddon<TAddon>(Func<TAddon> create, AddonOwner? owner)
+        where TAddon : class, IAddon
     {
         EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
@@ -46,7 +61,7 @@ public partial class World
         if ((uint)index < (uint)addons.Length && addons[index] != null) {
             throw new Exception("Addon already exists: " + typeof(TAddon));
         }
-        if (_clearingAddons || !_addonOperations.Add(index)) {
+        if (_clearingAddons || !BeginAddonOperation(index)) {
             throw new InvalidOperationException("Cannot register an addon during its lifecycle operation or while clearing addons.");
         }
         TAddon addon;
@@ -62,28 +77,120 @@ public partial class World
             }
             addon = create();
             addon.OnInitialize(this);
+            if (owner is not null) LinkAddon(index, owner);
             _addons[index] = addon;
             _addonCount++;
         }
         finally {
-            _addonOperations.Remove(index);
+            EndAddonOperation(index);
         }
         OnAddonCreated?.Invoke(addon);
         return addon;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref AddonLink GetAddonLink(int index)
+        => ref _addonPages[index / AddonPageSize]![index % AddonPageSize];
+
+    private bool BeginAddonOperation(int index)
+    {
+        if (_activeAddon >= 0) {
+            return _activeAddon != index && (_nestedAddonOperations ??= []).Add(index);
+        }
+        _activeAddon = index;
+        return true;
+    }
+
+    private void EndAddonOperation(int index)
+    {
+        if (_activeAddon == index) _activeAddon = -1;
+        else _nestedAddonOperations!.Remove(index);
+    }
+
+    private void LinkAddon(int index, AddonOwner owner)
+    {
+        var pageIndex = index / AddonPageSize;
+        if (pageIndex >= _addonPages.Length) {
+            Array.Resize(ref _addonPages, Math.Max(pageIndex + 1, _addonPages.Length * 2));
+        }
+        var page = _addonPages[pageIndex] ??= new AddonLink[AddonPageSize];
+        ref var entry = ref page[index % AddonPageSize];
+        ref var group = ref CollectionsMarshal.GetValueRefOrAddDefault(_addonGroups ??= [], owner, out var exists);
+        if (!exists) {
+            entry = new(owner, ++_addonVersion, index, index);
+            group = (index, 1);
+            return;
+        }
+        ref var head = ref GetAddonLink(group.Head);
+        entry = new(owner, ++_addonVersion, head.Previous, group.Head);
+        GetAddonLink(head.Previous).Next = index;
+        head.Previous = index;
+        group.Count++;
+    }
+
+    private void UnlinkAddon(int index)
+    {
+        var pageIndex = index / AddonPageSize;
+        if (pageIndex >= _addonPages.Length || _addonPages[pageIndex] is not { } page) return;
+        ref var link = ref page[index % AddonPageSize];
+        var entry = link;
+        if (entry.Owner is null) return;
+        link = default;
+        if (entry.Next == index) {
+            _addonGroups!.Remove(entry.Owner);
+            return;
+        }
+        GetAddonLink(entry.Previous).Next = entry.Next;
+        GetAddonLink(entry.Next).Previous = entry.Previous;
+        ref var group = ref CollectionsMarshal.GetValueRefOrNullRef(_addonGroups!, entry.Owner);
+        if (group.Head == index) group.Head = entry.Next;
+        group.Count--;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool RemoveAddon<TAddon>()
         where TAddon : class, IAddon
+        => RemoveAddon(WorldAddonIndexer<TAddon>.Index);
+
+    public void RemoveAddons(AddonOwner owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        EnsureOwnerThread();
+        if (_addonGroups is null || !_addonGroups.TryGetValue(owner, out var group)) return;
+        if (group.Count == 1) {
+            RemoveAddon(group.Head);
+            return;
+        }
+
+        using var buffer = SpanOwner<(int Index, long Version)>.Allocate(group.Count);
+        var pending = buffer.Span;
+        var slot = group.Head;
+        foreach (ref var item in pending) {
+            var entry = GetAddonLink(slot);
+            item = (slot, entry.Version);
+            slot = entry.Next;
+        }
+
+        var result = Outcome<Exception>.Success;
+        foreach (var (index, version) in pending) {
+            var current = GetAddonLink(index);
+            if (current.Owner != owner || current.Version != version) continue;
+            result = result.Attempt((world: this, index),
+                static (in item) => item.world.RemoveAddon(item.index));
+        }
+        result.ThrowIfFailed();
+    }
+
+    private bool RemoveAddon(int index)
     {
         EnsureOwnerThread();
-        var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
         if ((uint)index >= (uint)addons.Length || addons[index] is not { } addon) return false;
         if (addon is Scheduler { DisposalErrorMessage: { } message }) {
             throw new InvalidOperationException(message);
         }
-        _addonOperations.Add(index);
+        BeginAddonOperation(index);
+        UnlinkAddon(index);
         addons[index] = null;
         _addonCount--;
         try {
@@ -93,7 +200,7 @@ public partial class World
             return true;
         }
         finally {
-            _addonOperations.Remove(index);
+            EndAddonOperation(index);
         }
     }
 
@@ -152,12 +259,10 @@ public partial class World
         if (!IsDisposed) {
             EnsureOwnerThread();
         }
-        if (_clearingAddons || _addonOperations.Count != 0) {
+        if (_clearingAddons || _activeAddon >= 0) {
             throw new InvalidOperationException("Cannot clear addons during addon initialization or removal.");
         }
         var count = _addonCount;
-        if (count == 0) return;
-
         var addons = _addons;
         for (int i = 0, inspected = 0; inspected < count; ++i) {
             if (addons[i] is { } addon) {
@@ -167,7 +272,10 @@ public partial class World
                 }
             }
         }
+        _addonPages = [];
+        if (count == 0) return;
         _addons = [];
+        _addonGroups?.Clear();
         _addonCount = 0;
 
         _clearingAddons = true;
