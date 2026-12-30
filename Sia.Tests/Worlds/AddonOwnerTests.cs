@@ -5,6 +5,32 @@ public class AddonOwnerTests
     private sealed class First : IAddon;
     private sealed class Second : IAddon;
     private sealed class Third : IAddon;
+    private sealed class Unrelated : IAddon;
+
+    [Fact]
+    public void RemoveAddons_UsesRegistrationOrderAfterRemovalAndReregistration()
+    {
+        using var world = new World();
+        var owner = new AddonOwner();
+        var other = new AddonOwner();
+        world.AddAddon(static () => new Unrelated(), other);
+        var first = world.AddAddon(static () => new First(), owner);
+        var second = world.AddAddon(static () => new Second(), owner);
+        var third = world.AddAddon(static () => new Third(), owner);
+
+        Assert.True(world.RemoveAddon<Second>());
+        world.AddAddon(() => second, owner);
+        Assert.True(world.RemoveAddon<First>());
+        world.AddAddon(() => first, owner);
+        world.RemoveAddons(other);
+
+        var removed = new List<IAddon>();
+        world.OnAddonRemoved += removed.Add;
+        world.RemoveAddons(owner);
+
+        Assert.Equal([third, second, first], removed);
+        Assert.Empty(world.Addons);
+    }
 
     [Fact]
     public void RemoveAddons_RetriesARejectedRemovalWithoutRepeatingCleanup()

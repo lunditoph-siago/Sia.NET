@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Sia;
@@ -21,7 +22,9 @@ public partial class World
     }
 
     private IAddon?[] _addons = [];
-    private SparseSet<(AddonOwner Owner, long Version)>? _addonOwners;
+    // Each owner's ring uses stable addon slots, independent of the sparse set's dense order.
+    private SparseSet<(AddonOwner Owner, long Version, int Previous, int Next)>? _addonOwners;
+    private Dictionary<AddonOwner, (int Head, int Count)>? _addonGroups;
     private long _addonVersion;
     private readonly HashSet<int> _addonOperations = [];
     private bool _clearingAddons;
@@ -73,10 +76,7 @@ public partial class World
             }
             addon = create();
             addon.OnInitialize(this);
-            if (owner is not null) {
-                var owners = _addonOwners ??= new();
-                owners[index] = (owner, ++_addonVersion);
-            }
+            if (owner is not null) LinkAddon(index, owner);
             _addons[index] = addon;
             _addonCount++;
         }
@@ -87,33 +87,70 @@ public partial class World
         return addon;
     }
 
+    private void LinkAddon(int index, AddonOwner owner)
+    {
+        var owners = _addonOwners ??= new();
+        ref var entry = ref owners.GetOrAddValueRef(index, out _);
+        ref var group = ref CollectionsMarshal.GetValueRefOrAddDefault(_addonGroups ??= [], owner, out var exists);
+        if (!exists) {
+            entry = (owner, ++_addonVersion, index, index);
+            group = (index, 1);
+            return;
+        }
+        ref var head = ref owners.GetValueRefOrNullRef(group.Head);
+        entry = (owner, ++_addonVersion, head.Previous, group.Head);
+        owners.GetValueRefOrNullRef(head.Previous).Next = index;
+        head.Previous = index;
+        group.Count++;
+    }
+
+    private void UnlinkAddon(int index)
+    {
+        if (_addonOwners is not { } owners || !owners.Remove(index, out var entry)) return;
+        if (entry.Next == index) {
+            _addonGroups!.Remove(entry.Owner);
+            return;
+        }
+        owners.GetValueRefOrNullRef(entry.Previous).Next = entry.Next;
+        owners.GetValueRefOrNullRef(entry.Next).Previous = entry.Previous;
+        ref var group = ref CollectionsMarshal.GetValueRefOrNullRef(_addonGroups!, entry.Owner);
+        if (group.Head == index) group.Head = entry.Next;
+        group.Count--;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool RemoveAddon<TAddon>()
         where TAddon : class, IAddon
         => RemoveAddon(WorldAddonIndexer<TAddon>.Index);
 
     /// <summary>
-    /// Removes the owner's registrations present in this world at the start of the call.
+    /// Removes the owner's addons in this world in registration order, oldest first.
+    /// Re-registering an addon puts it last. Only registrations present at the start are removed.
     /// Registrations made by callbacks survive. Cleanup failures are reported after all attempts.
     /// </summary>
     public void RemoveAddons(AddonOwner owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
         EnsureOwnerThread();
-        if (_addonOwners is not { Count: > 0 } owners) return;
+        if (_addonGroups is null || !_addonGroups.TryGetValue(owner, out var group)) return;
+        if (group.Count == 1) {
+            RemoveAddon(group.Head);
+            return;
+        }
 
-        // Snapshot only this owner's registrations before callbacks can move or reuse slots.
-        using var buffer = SpanOwner<(int Index, long Version)>.Allocate(owners.Count);
+        // Snapshot the ring before callbacks can remove or reuse slots.
+        var owners = _addonOwners!;
+        using var buffer = SpanOwner<(int Index, long Version)>.Allocate(group.Count);
         var pending = buffer.Span;
-        var count = 0;
-        var keys = owners.KeySpan;
-        var entries = owners.ValueSpan;
-        for (var i = 0; i < entries.Length; i++) {
-            if (entries[i].Owner == owner) pending[count++] = (keys[i], entries[i].Version);
+        var slot = group.Head;
+        foreach (ref var item in pending) {
+            var entry = owners[slot];
+            item = (slot, entry.Version);
+            slot = entry.Next;
         }
 
         var result = Outcome<Exception>.Success;
-        foreach (var (index, version) in pending[..count]) {
+        foreach (var (index, version) in pending) {
             if (!owners.TryGetValue(index, out var current) || current.Version != version) continue;
             result = result.Attempt((world: this, index),
                 static (in item) => item.world.RemoveAddon(item.index));
@@ -130,7 +167,7 @@ public partial class World
             throw new InvalidOperationException(message);
         }
         _addonOperations.Add(index);
-        _addonOwners?.Remove(index);
+        UnlinkAddon(index);
         addons[index] = null;
         _addonCount--;
         try {
@@ -216,6 +253,7 @@ public partial class World
         }
         _addons = [];
         _addonOwners?.Clear();
+        _addonGroups?.Clear();
         _addonCount = 0;
 
         _clearingAddons = true;
