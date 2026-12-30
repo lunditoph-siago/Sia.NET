@@ -169,6 +169,10 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         return root.Cell;
     }
 
+    // The root table is unique to this reconciler and is never replaced, even on teardown.
+    // Use its reference as an opaque identity for state handles without graph access.
+    internal object StateIdentity => _roots;
+
     internal EntityReference GetStateReference(Entity cell, NodeIdentity identity)
     {
         var reference = new EntityReference(cell);

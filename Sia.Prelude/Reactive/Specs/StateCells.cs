@@ -144,37 +144,50 @@ public readonly struct State<T> : IEquatable<State<T>>
     where T : struct
 {
     private readonly StateCell<T> _cell;
-    private readonly Reconciler _reconciler;
+    private readonly object _binding;
     private readonly EntityReference _owner;
     private readonly NodeIdentity _identity;
-    private readonly bool _bound;
 
     public State(StateCell<T> cell, Reconciler reconciler, Entity owner, NodeIdentity identity)
     {
         _cell = cell;
-        _reconciler = reconciler;
         _identity = identity;
-        // A non-graph owner participates in handle equality but can never confer write access.
-        _bound = owner.Contains<Cell>();
-        _owner = _bound ? reconciler.GetStateReference(owner, identity) : new(owner);
+        // Capture authority once. A plain entity may acquire a Cell after construction.
+        if (owner.Contains<Cell>()) {
+            _owner = reconciler.GetStateReference(owner, identity);
+            _binding = reconciler;
+        }
+        else {
+            _owner = new(owner);
+            _binding = reconciler.StateIdentity;
+        }
     }
 
+    // A round trip through a non-graph host can change access, but not handle identity.
+    private static object BindingIdentity(object binding)
+        => binding is Reconciler owner ? owner.StateIdentity : binding;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Equals(State<T> other)
         => ReferenceEquals(_cell, other._cell)
-            && ReferenceEquals(_reconciler, other._reconciler)
+            && (ReferenceEquals(_binding, other._binding) || SameReconciler(_binding, other._binding))
             && _owner.Equals(other._owner)
             && _identity == other._identity;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool SameReconciler(object first, object second)
+        => ReferenceEquals(BindingIdentity(first), BindingIdentity(second));
 
     public override bool Equals(object? obj)
         => obj is State<T> other && Equals(other);
 
     public override int GetHashCode()
-        => HashCode.Combine(_cell, _reconciler, _owner, _identity);
+        => HashCode.Combine(_cell, RuntimeHelpers.GetHashCode(BindingIdentity(_binding)), _owner, _identity);
 
     public T Value {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get {
-            _ = GetOwner();
+            _ = GetOwner(out _);
             return _cell.Value;
         }
     }
@@ -182,32 +195,32 @@ public readonly struct State<T> : IEquatable<State<T>>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set(in T value)
     {
-        var owner = GetOwner();
-        _reconciler.GuardStateMutation(owner);
+        var owner = GetOwner(out var reconciler);
+        reconciler.GuardStateMutation(owner);
         if (EqualityComparer<T>.Default.Equals(_cell.Value, value)) {
             return;
         }
         if (!owner.IsValid) throw new ObjectDisposedException(nameof(State<T>));
         _cell.Value = value;
-        _reconciler.EnqueueDirty(owner);
+        reconciler.EnqueueDirty(owner);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Notify()
     {
-        var owner = GetOwner();
-        _reconciler.GuardStateMutation(owner);
-        _reconciler.EnqueueDirty(owner);
+        var owner = GetOwner(out var reconciler);
+        reconciler.GuardStateMutation(owner);
+        reconciler.EnqueueDirty(owner);
     }
 
     public void Update(Func<T, T> transform) => Set(transform(Value));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity GetOwner()
+    private Entity GetOwner(out Reconciler reconciler)
     {
-        if (!_bound) throw new ObjectDisposedException(nameof(State<T>));
-        _reconciler.World.EnsureOwnerThread();
-        return _reconciler.IsCell(_owner, _identity)
+        reconciler = _binding as Reconciler ?? throw new ObjectDisposedException(nameof(State<T>));
+        reconciler.World.EnsureOwnerThread();
+        return reconciler.IsCell(_owner, _identity)
             ? _owner.GetUnchecked()
             : throw new ObjectDisposedException(nameof(State<T>));
     }
