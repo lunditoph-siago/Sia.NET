@@ -110,8 +110,7 @@ internal static class WorldMigration<TEntity, TBuffer>
                 host.MoveOut(entity, sibling);
                 sibling.MoveIn(entity, data, host);
             }
-            catch (Exception error) when (state.Move == EntityState.MoveStatus.MovedOut
-                && entity.References(state) && ReferenceEquals(state.Owner, owner)) {
+            catch (Exception error) when (state.Move == EntityState.MoveStatus.MovedOut && entity.Owner == owner) {
                 using var pending = world?.TakeIndexes(entity) ?? default;
                 try {
                     rows.RestoreRow(entity, owner, slot, original);

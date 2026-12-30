@@ -25,7 +25,7 @@ public readonly struct StateRef<TState>
         reconciler.GuardStateMutation(owner);
         if (EqualityComparer<TState>.Default.Equals(owner.GetUnchecked<TState>(), value)) return;
         if (!typeof(TState).IsPrimitive && !typeof(TState).IsEnum) owner = GetOwner(out _);
-        owner.Get<TState>() = value;
+        owner.GetUnchecked<TState>() = value;
         reconciler.EnqueueDirty(owner);
     }
 

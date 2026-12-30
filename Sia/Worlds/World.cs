@@ -64,9 +64,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             if (Interlocked.CompareExchange(ref world._tickThread, thread, 0) != 0) {
                 throw new InvalidOperationException("The world is ticking on another thread.");
             }
-            if (world.IsDisposed || world.Actor is { IsOwnerThread: false }) {
+            var disposed = world.IsDisposed;
+            if (disposed || world.Actor is { IsOwnerThread: false }) {
                 Volatile.Write(ref world._tickThread, 0);
-                ObjectDisposedException.ThrowIf(world.IsDisposed, world);
+                ObjectDisposedException.ThrowIf(disposed, world);
                 throw new InvalidOperationException(NotOwnerMessage);
             }
             Owner = world;

@@ -56,12 +56,11 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     public override void OnInitialize(World world)
     {
-        world.EnsureOwnerThread();
-        if (_retirement != Retirement.None || _scheduler != null) {
+        if (_retirement != Retirement.None) {
             throw new InvalidOperationException("The reconciler has already been attached or disposed.");
         }
-        using var lifecycle = new World.LifecycleScope(world);
         base.OnInitialize(world);
+        using var lifecycle = new World.LifecycleScope(world);
         try {
             var scheduler = world.AcquireAddon<Scheduler>();
             _sourceRegistration = scheduler.RegisterSource(this);
@@ -184,12 +183,15 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     internal EntityReference GetStateReference(Entity cell, NodeIdentity identity)
     {
         var reference = new EntityReference(cell);
-        if (cell == _expandingCell && IsCell(reference, identity)) return reference;
-        EnsureActive();
-        if (IsCell(reference, identity) && _graphHosts.UnsafeRawValues.Contains(cell.Host)
-            && FindRoot(cell) is { IsValid: true } root
-            && _roots.TryGetValue(root.GetUnchecked<Cell>().Identity.Value, out var entry)
-            && entry.Cell.Matches(root)) return reference;
+        var expanding = cell == _expandingCell;
+        if (!expanding) EnsureActive();
+        if (IsCell(reference, identity)) {
+            if (expanding) return reference;
+            if (_graphHosts.UnsafeRawValues.Contains(cell.Host)
+                && FindRoot(cell) is { IsValid: true } root
+                && _roots.TryGetValue(root.GetUnchecked<Cell>().Identity.Value, out var entry)
+                && entry.Cell.Matches(root)) return reference;
+        }
         throw new ArgumentException("The state does not belong to this reconciler.", nameof(cell));
     }
 
@@ -543,12 +545,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     }
 
     internal void EnqueueDirty(Entity cell)
-    {
-        if (!cell.IsValid || !cell.ContainsUnchecked<Cell>()) {
-            return;
-        }
-        EnqueueDirty(cell, ref cell.GetUnchecked<Cell>());
-    }
+        => EnqueueDirty(cell, ref cell.GetUnchecked<Cell>());
 
     private void EnqueueDirty(Entity cell, scoped ref Cell cellData)
     {

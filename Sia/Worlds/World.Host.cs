@@ -323,7 +323,6 @@ public partial class World
 
     internal bool TryDisposeHost(IReactiveEntityHost host)
     {
-        using var cleanup = new WorldActor.DisposalScope(Actor);
         if (_clearingHosts || ReferenceEquals(_closingHost, host)) return false;
         if (host is IWorldEntityHost wrapper) {
             return wrapper.RegistrationIndex >= 0

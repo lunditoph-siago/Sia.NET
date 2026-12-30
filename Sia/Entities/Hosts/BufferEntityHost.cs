@@ -117,7 +117,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     void IEntityHost.OnInitialize(World world)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        World?.EnsureOwnerThread();
+        if (World != world) World?.EnsureOwnerThread();
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         ThrowIfGrowingRows();
@@ -747,7 +747,10 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             wrapper.Dispose();
             return;
         }
-        if (_hostOwner is World registered && this is IReactiveEntityHost host && registered.TryDisposeHost(host)) return;
+        if (_hostOwner is World registered && this is IReactiveEntityHost host) {
+            using var cleanup = new WorldActor.DisposalScope(registered.Actor);
+            if (registered.TryDisposeHost(host)) return;
+        }
         ThrowIfGrowingRows();
         if (Count != 0 && World is { } world && (world.HostCallbackDepth != 0 || world.Dispatcher.IsSending)) {
             throw new InvalidOperationException("Cannot remove a host during entity callbacks or event dispatch.");

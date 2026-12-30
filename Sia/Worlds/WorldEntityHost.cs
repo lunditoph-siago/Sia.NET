@@ -531,8 +531,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                 if (fromStorage) ((IEntityRows<TEntity>)InnerHost).AdoptRow(entity, value, source);
                 else InnerHost.MoveIn(entity, value, source);
             }
-            catch (Exception error) when (entity.References(state) && state.Slot >= 0
-                && ReferenceEquals(state.Host, InnerHost)) {
+            catch (Exception error) when (state.Slot >= 0 && ReferenceEquals(entity.Host, InnerHost)) {
                 admissionFailure = error;
             }
             move.EnsureAdopted(source, this);

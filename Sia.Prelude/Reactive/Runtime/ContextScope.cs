@@ -19,7 +19,7 @@ public sealed class ContextScope(Type contextType, Entity providerSlot, ContextS
         List<long>? stale = null;
         foreach (var (identity, consumer) in _consumers) {
             if (consumer.Entity is { IsValid: true } cell) {
-                reconciler.EnqueueDirty(cell);
+                if (cell.ContainsUnchecked<Cell>()) reconciler.EnqueueDirty(cell);
             }
             else {
                 (stale ??= []).Add(identity);

@@ -553,8 +553,8 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 if (system is ExtractSystemBase extract) {
                     extract.InitializeForStage(world);
                 }
-                else if (system is AddonSystemBase) {
-                    using var scope = new AddonSystemBase.Scope(system, world, Entries[i].Owner!);
+                else if (Entries[i].Owner is { } owner) {
+                    using var scope = new AddonSystemBase.Scope(system, world, owner);
                     system.Initialize(world);
                 }
                 else system.Initialize(world);
@@ -656,8 +656,8 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             : Outcome<Exception>.Failure(error);
         for (var i = initializedCount - 1; i >= 0; i--) {
             var system = entries[i].System;
-            if (system is AddonSystemBase) {
-                using var scope = new AddonSystemBase.Scope(system, world, entries[i].Owner!);
+            if (entries[i].Owner is { } owner) {
+                using var scope = new AddonSystemBase.Scope(system, world, owner);
                 Uninitialize(system);
             }
             else Uninitialize(system);

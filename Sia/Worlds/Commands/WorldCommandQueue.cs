@@ -63,7 +63,6 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
         if (_owner != null && _owner != world) {
             throw new ArgumentException("The command queue belongs to another world.", nameof(world));
         }
-        world.EnsureOwnerThread();
         using var tick = new World.Tick(world);
         return Drain(world);
     }
