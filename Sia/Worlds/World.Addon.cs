@@ -5,7 +5,10 @@ using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Sia;
 
-public sealed class AddonOwner;
+public sealed class AddonOwner
+{
+    internal HashSet<int>? Retiring;
+}
 
 public partial class World
 {
@@ -61,7 +64,7 @@ public partial class World
         if ((uint)index < (uint)addons.Length && addons[index] != null) {
             throw new Exception("Addon already exists: " + typeof(TAddon));
         }
-        if (_clearingAddons || !BeginAddonOperation(index)) {
+        if (_clearingAddons || owner?.Retiring?.Contains(index) == true || !BeginAddonOperation(index)) {
             throw new InvalidOperationException("Cannot register an addon during its lifecycle operation or while clearing addons.");
         }
         TAddon addon;
@@ -151,6 +154,30 @@ public partial class World
     public bool RemoveAddon<TAddon>()
         where TAddon : class, IAddon
         => RemoveAddon(WorldAddonIndexer<TAddon>.Index);
+
+    internal void EnsureCanDisposeStage(SystemStage stage)
+    {
+        if (_addonGroups is not { Count: > 0 }) return;
+        var index = WorldAddonIndexer<Scheduler>.Index;
+        var page = index / AddonPageSize;
+        if (page < _addonPages.Length && _addonPages[page]?[index % AddonPageSize].Owner is { } owner
+            && _addons[index] is Scheduler { DisposalErrorMessage: { } message } && stage.Owns(owner)) {
+            throw new InvalidOperationException(message);
+        }
+    }
+
+    internal Outcome<Exception> ReleaseStageAddons(AddonOwner owner, Outcome<Exception> result)
+    {
+        if (_addonGroups is null || !_addonGroups.TryGetValue(owner, out var group)) return result;
+        var retiring = owner.Retiring = [];
+        do {
+            if (!retiring.Add(group.Head)) break;
+            result = result.Attempt((world: this, index: group.Head),
+                static (in item) => item.world.RemoveAddon(item.index));
+        } while (_addonGroups.TryGetValue(owner, out group));
+        owner.Retiring = null;
+        return result;
+    }
 
     public void RemoveAddons(AddonOwner owner, long afterVersion = 0)
     {

@@ -483,22 +483,21 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         }
     }
 
-    private sealed class CompositeDisposable(params IDisposable[] disposables)
-        : IDisposable
+    private sealed class CompositeDisposable(IDisposable query, SystemStage children) : IDisposable
     {
-        private IDisposable[]? _disposables = disposables;
-
-        public int Count => Volatile.Read(ref _disposables)?.Length ?? 0;
+        private SystemStage? _children = children;
+        public SystemStage? Children => Volatile.Read(ref _children);
 
         public void Dispose()
         {
-            var owned = Interlocked.Exchange(ref _disposables, null);
-            var result = Outcome<Exception>.Success;
-            for (var i = (owned?.Length ?? 0) - 1; i >= 0; i--) {
-                var disposable = owned![i];
-                result = result.Attempt(disposable, static (in resource) => resource.Dispose());
+            if (Interlocked.Exchange(ref _children, null) is not { } stage) return;
+            var result = Outcome<Exception>.Success
+                .Attempt(stage, static (in child) => child.Dispose(deferWhileExecuting: true));
+            if (!result.IsSuccess && !stage.IsDisposed) {
+                Volatile.Write(ref _children, stage);
+                result.ThrowFailure();
             }
-            result.ThrowIfFailed();
+            result.Attempt(query, static (in resource) => resource.Dispose()).ThrowIfFailed();
         }
     }
 
@@ -585,11 +584,26 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     public void Dispose()
         => Dispose(deferWhileExecuting: false);
 
+    internal bool Owns(AddonOwner owner)
+    {
+        foreach (var entry in Entries) {
+            if (entry.Owner == owner) return true;
+            var child = entry.Disposable switch {
+                SystemStage stage => stage,
+                CompositeDisposable composite => composite.Children,
+                _ => null
+            };
+            if (child != null && child.Owns(owner)) return true;
+        }
+        return false;
+    }
+
     internal void Dispose(bool deferWhileExecuting)
     {
         if (IsDisposed) return;
         using var cleanup = new WorldActor.DisposalScope(World.Actor);
         if (_state == StageState.Idle) {
+            World.EnsureCanDisposeStage(this);
             DisposeInitialized(Entries.Length);
         }
         else if (deferWhileExecuting) {
@@ -654,11 +668,16 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         var result = error is null
             ? Outcome<Exception>.Success
             : Outcome<Exception>.Failure(error);
+        if (initializedCount < entries.Length && entries[initializedCount].Owner is { } failedOwner) {
+            using var scope = new AddonSystemBase.Scope(entries[initializedCount].System, world, failedOwner);
+            result = world.ReleaseStageAddons(failedOwner, result);
+        }
         for (var i = initializedCount - 1; i >= 0; i--) {
             var system = entries[i].System;
             if (entries[i].Owner is { } owner) {
                 using var scope = new AddonSystemBase.Scope(system, world, owner);
                 Uninitialize(system);
+                result = world.ReleaseStageAddons(owner, result);
             }
             else Uninitialize(system);
         }
@@ -675,8 +694,12 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         where TEntries : IReadOnlyList<Entry>
     {
         for (var i = entries.Count - 1; i >= 0; i--) {
-            if (entries[i].Disposable is { } disposable) {
-                result = result.Attempt(disposable, static (in resource) => resource.Dispose());
+            var resource = entries[i].Disposable;
+            if (resource is SystemStage child) {
+                result = result.Attempt(child, static (in stage) => stage.Dispose(deferWhileExecuting: true));
+            }
+            else if (resource != null) {
+                result = result.Attempt(resource, static (in disposable) => disposable.Dispose());
             }
         }
         return result;
