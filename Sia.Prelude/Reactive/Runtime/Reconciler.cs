@@ -32,6 +32,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private int _changeCount;
     private List<PendingCleanup> _effectCleanups = [];
     private List<PendingSetup> _effectSetups = [];
+    private SubscriptionBinding? _bindings;
     private List<PendingCleanup>? _spareEffectCleanups;
     private List<PendingSetup>? _spareEffectSetups;
     private readonly Dictionary<long, (EntityReference Cell, long ReleaseVersion)> _roots = [];
@@ -139,6 +140,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         _nestedMounts?.Clear();
         _pendingWork.Clear();
         _effectSetups.Clear();
+        _bindings = null;
         result = DrainEffectCleanups(result);
 
         foreach (var registries in _schedules.Values) {
@@ -295,11 +297,34 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void QueueEffectSetup(IEffectSetup effect)
     {
         var pending = new PendingSetup(effect, _reconcilingCell);
         if (_reconcilingCell == default) pending.Version = effect.Commit();
         _effectSetups.Add(pending);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void QueueSubscription(SubscriptionBinding binding, bool mounted)
+    {
+        if (mounted) {
+            binding.Next = _bindings;
+            _bindings = binding;
+        }
+        else {
+            binding.Cell = _reconcilingCell;
+            _effectSetups.Add(new(binding, _reconcilingCell));
+        }
+    }
+
+    private void DeferBindings()
+    {
+        while (_bindings is { } binding) {
+            _bindings = binding.Next;
+            binding.Next = null;
+            _effectSetups.Add(new(binding, binding.Cell));
+        }
     }
 
     private static Entity FindRoot(Entity cell)
@@ -326,15 +351,20 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     private IEnumerable<Entity> PendingRoots()
     {
-        foreach (var entry in _pendingWork) {
-            if (IsCell(entry.Cell, entry.Identity)) yield return FindRoot(entry.Cell.GetUnchecked());
-        }
+        foreach (var cell in PendingCells()) yield return FindRoot(cell);
         foreach (var registry in _rebuildQueue) yield return FindRoot(ScheduleOwner(registry));
         foreach (var setup in _effectSetups) yield return FindRoot(setup.Cell);
+    }
+
+    private IEnumerable<Entity> PendingCells()
+    {
+        foreach (var entry in _pendingWork) {
+            if (IsCell(entry.Cell, entry.Identity)) yield return entry.Cell.GetUnchecked();
+        }
         foreach (var (queue, _) in _dirtyDepths.UnorderedItems) {
             foreach (var entry in queue) {
                 if (IsCell(entry.Cell, entry.Identity) && entry.Cell.GetUnchecked<Cell>().InDirty) {
-                    yield return FindRoot(entry.Cell.GetUnchecked());
+                    yield return entry.Cell.GetUnchecked();
                 }
             }
         }
@@ -386,8 +416,12 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     {
         _reconcilingCell = cell;
         var mark = _pendingWork.Count;
+        var setupMark = _effectSetups.Count;
+        var bindingMark = _bindings;
+        var rendered = false;
         try {
             expander.Expand(this, cell);
+            rendered = true;
             if (_changeCount != 0) FinishChanges(Outcome<Exception>.Success).ThrowIfFailed();
             ref var data = ref ResolveCell(cell);
             if (Unsafe.IsNullRef(ref data)) throw new ObjectDisposedException(nameof(Cell));
@@ -397,10 +431,13 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         catch (Exception error) {
             _reconcilingCell = default;
             var result = Outcome<Exception>.Failure(error);
-            AbortEffects(cell);
+            if (!rendered) {
+                if (_changeCount != 0) result = FinishChanges(result);
+                AbortEffects(cell, setupMark, bindingMark);
+            }
             ref var data = ref ResolveCell(cell);
             if (!Unsafe.IsNullRef(ref data)) {
-                data.Invalidated = true;
+                InvalidateEffect(cell);
                 if (data.Rebinding) EnqueueDirty(cell, ref data);
             }
             result = RollbackNestedMount(cell, result);
@@ -744,7 +781,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                             }
                             catch (Exception error) {
                                 _rebuilding = null;
-                                AbortEffects(ScheduleOwner(registry));
                                 var result = RollbackNestedMount(ScheduleOwner(registry),
                                     Outcome<Exception>.Failure(error));
                                 if (registry.ScopeCount > 0) QueueRebuild(registry);
@@ -757,13 +793,10 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     }
                 }
                 catch (Exception error) {
-                    CommitEffects();
-                    var result = DrainEffectCleanups(
-                        Outcome<Exception>.Failure(error));
-                    result.ThrowFailure();
+                    FinishInterruptedExpansion(error);
                 }
 
-                CommitEffects();
+                if (_bindings != null || _effectSetups.Count != 0) CommitEffects();
                 if (_nestedMounts is { Count: > 0 } mounts && (_effectSetups.Count != 0 || _effectCleanups.Count != 0)) {
                     (_effectWrites ??= new()).Nested.UnionWith(mounts);
                 }
@@ -869,27 +902,71 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    private void AbortEffects(Entity cell)
+    private static Entity ForwardingParent(Entity cell)
     {
-        var root = FindRoot(cell);
-        for (var i = _effectSetups.Count - 1; i >= 0; i--) {
-            var setup = _effectSetups[i];
-            if (setup.Version != 0 || FindRoot(setup.Cell) != root) continue;
-            setup.Effect.Abort();
-            InvalidateEffect(setup.Cell);
-            _effectSetups.RemoveAt(i);
+        var parent = cell.GetUnchecked<Cell>().ParentEntity;
+        if (!parent.IsValid) return default;
+        foreach (ref readonly var slot in parent.GetUnchecked<Cell>().Slots.AsSpan()) {
+            var output = slot.Entity;
+            if (output != default && !output.ContainsUnchecked<Cell>()) return default;
+        }
+        return parent;
+    }
+
+    private void AbortEffects(Entity cell, int start, SubscriptionBinding? bindingMark)
+    {
+        while (_bindings is { } binding && binding != bindingMark) {
+            _bindings = binding.Next;
+            binding.Next = null;
+            binding.Abort();
+        }
+        while (cell.IsValid) {
+            for (var i = _effectSetups.Count - 1; i >= start; i--) {
+                var setup = _effectSetups[i];
+                if (setup.Version != 0 || setup.Cell != cell) continue;
+                setup.Effect.Abort();
+                _effectSetups.RemoveAt(i);
+            }
+            if (_bindings != null) DeferBindings();
+            if (_effectSetups.Count == 0) break;
+            start = 0;
+            cell = ForwardingParent(cell);
         }
     }
 
-    private void CommitEffects()
+    private void FinishInterruptedExpansion(Exception error)
     {
-        if (_effectSetups.Count == 0) return;
-        foreach (ref var setup in CollectionsMarshal.AsSpan(_effectSetups)) {
-            if (setup.Version != 0) continue;
-            _reconcilingCell = setup.Cell;
-            setup.Version = setup.Effect.Commit();
+        DeferBindings();
+        HashSet<Entity>? waiting = null;
+        if (_effectSetups.Count != 0 && (_pendingWork.Count != 0 || _dirtyDepths.Count != 0)) {
+            waiting = [];
+            foreach (var pending in PendingCells()) {
+                var cell = pending;
+                while (cell.IsValid && waiting.Add(cell)) cell = ForwardingParent(cell);
+            }
         }
-        _reconcilingCell = default;
+        CommitEffects(waiting);
+        DrainEffectCleanups(Outcome<Exception>.Failure(error)).ThrowFailure();
+    }
+
+    private void CommitEffects(HashSet<Entity>? waiting = null)
+    {
+        while (_bindings is { } binding) {
+            _bindings = binding.Next;
+            binding.Next = null;
+            binding.Commit();
+        }
+        if (_effectSetups.Count == 0) return;
+        try {
+            foreach (ref var setup in CollectionsMarshal.AsSpan(_effectSetups)) {
+                if (setup.Version != 0 || waiting?.Contains(setup.Cell) == true) continue;
+                _reconcilingCell = setup.Cell;
+                setup.Version = setup.Effect.Commit();
+            }
+        }
+        finally {
+            _reconcilingCell = default;
+        }
     }
 
     private Outcome<Exception> DrainEffectCleanups(Outcome<Exception> result)
@@ -930,6 +1007,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             var setups = TakeEffectBatch(ref _effectSetups, ref _spareEffectSetups);
             try {
                 foreach (ref readonly var setup in CollectionsMarshal.AsSpan(setups)) {
+                    if (setup.Version == IEffectSetup.NoSetup) continue;
                     try {
                         if (_effectWrites != null) _effectWrites.Source = FindRoot(setup.Cell);
                         setup.Effect.RunSetup(setup.Version);
@@ -1085,6 +1163,9 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         finally {
             _destroyDepth--;
             ReturnDestroyWorklist(worklist);
+        }
+        if (!_flushing && _effectSetups.Count != 0) {
+            _effectSetups.RemoveAll(static setup => setup.Cell != default && !setup.Cell.IsValid);
         }
         if (_retirement == Retirement.Pending) result = FinishRetirement(result);
         result.ThrowIfFailed();

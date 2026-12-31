@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Sia.Reactors;
 
 namespace Sia.Reactive;
@@ -16,19 +17,83 @@ public delegate void ReactiveGlobalEventAction<TEvent, TCapture>(
 
 public static class HooksExtensions
 {
-    private sealed class QueryActionState<TCapture>
-        where TCapture : struct
+    private abstract class Subscription<TBinding>(Reconciler owner) : SubscriptionBinding
+        where TBinding : struct
     {
-        public TCapture Capture;
-        public ReactiveQueryAction<TCapture> OnAdded = null!;
-        public ReactiveQueryAction<TCapture> OnRemoved = null!;
+        private DeferredLifecycle _lifecycle;
+        private TBinding _pending;
+        private bool _queued;
+        public TBinding Current;
+
+        public abstract void Subscribe(World world);
+        public abstract void Unsubscribe();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ref TBinding BeginUpdate()
+        {
+            if (_queued) {
+                owner.Track((Hook: this, Binding: _pending), static (_, saved, commit) => {
+                    if (!commit) saved.Hook._pending = saved.Binding;
+                });
+            }
+            else {
+                _queued = true;
+                owner.QueueSubscription(this, _lifecycle.Mounted);
+            }
+            return ref _pending;
+        }
+
+        public override long Commit()
+        {
+            Current = _pending;
+            _queued = false;
+            return _lifecycle.Mounted ? IEffectSetup.NoSetup : _lifecycle.NextVersion();
+        }
+
+        public override void Abort()
+        {
+            _pending = default;
+            _queued = false;
+        }
+
+        public override void RunSetup(long version)
+        {
+            if (!_lifecycle.IsCurrent(version)) return;
+            Subscribe(owner.World);
+            if (_lifecycle.IsCurrent(version)) _lifecycle.MarkMounted();
+            else owner.QueueEffectCleanup(Unsubscribe);
+        }
+
+        public override void Unmount()
+        {
+            if (!_lifecycle.TryBeginUnmount()) return;
+            Current = _pending = default;
+            if (_lifecycle.TryBeginCleanup()) owner.QueueEffectCleanup(Unsubscribe, prepend: true);
+        }
     }
 
-    private readonly record struct QueryDependencies<TCapture>(
-        World World,
-        HookRef<QueryActionState<TCapture>> State)
-        where TCapture : struct;
+    private sealed class QueryHook<TTypeUnion, TCapture>(Reconciler owner)
+        : Subscription<(TCapture Capture, ReactiveQueryAction<TCapture> Added, ReactiveQueryAction<TCapture> Removed)>(owner)
+        where TTypeUnion : ITypeUnion, new()
+        where TCapture : struct
+    {
+        private QuerySubscription _subscription = null!;
 
+        public override void Subscribe(World world)
+            => _subscription = new(world.Query<TTypeUnion>(),
+                entity => {
+                    var binding = Current;
+                    binding.Added?.Invoke(entity, binding.Capture);
+                },
+                entity => {
+                    var binding = Current;
+                    binding.Removed?.Invoke(entity, binding.Capture);
+                });
+
+        public override void Unsubscribe() => _subscription.Dispose();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void UseQuery<TTypeUnion, TCapture>(
         this ref Hooks hooks,
         scoped in TCapture capture,
@@ -39,50 +104,35 @@ public static class HooksExtensions
     {
         ArgumentNullException.ThrowIfNull(onAdded);
         ArgumentNullException.ThrowIfNull(onRemoved);
-
-        var state = hooks.UseRef(static () => new QueryActionState<TCapture>());
-        state.Value.Capture = capture;
-        state.Value.OnAdded = onAdded;
-        state.Value.OnRemoved = onRemoved;
-
-        hooks.UseEffect(
-            new QueryDependencies<TCapture>(hooks.World, state),
-            static (in QueryDependencies<TCapture> deps) => {
-                var world = deps.World;
-                var state = deps.State;
-                return new QuerySubscription(
-                    world.Query<TTypeUnion>(),
-                    entity => {
-                        var s = state.Value;
-                        s.OnAdded(entity, s.Capture);
-                    },
-                    entity => {
-                        var s = state.Value;
-                        s.OnRemoved(entity, s.Capture);
-                    });
-            },
-            static (in QuerySubscription subscription) => subscription.Dispose());
+        ref var pending = ref hooks.UseSubscription(static owner => new QueryHook<TTypeUnion, TCapture>(owner)).BeginUpdate();
+        pending.Capture = capture;
+        pending.Added = onAdded;
+        pending.Removed = onRemoved;
     }
 
-    private sealed class GlobalEventActionState<TEvent, TCapture>
+    private sealed class EventHook<TEvent, TCapture>(Reconciler owner)
+        : Subscription<(TCapture Capture, ReactiveGlobalEventAction<TEvent, TCapture> Action)>(owner)
         where TEvent : IEvent
         where TCapture : struct
     {
-        public TCapture Capture;
-        public ReactiveGlobalEventAction<TEvent, TCapture> Action = null!;
+        private WorldDispatcher _dispatcher = null!;
+        private WorldDispatcher.Listener<TEvent> _listener = null!;
+
+        public override void Subscribe(World world)
+        {
+            _dispatcher = world.Dispatcher;
+            _listener = (Entity target, in TEvent e) => {
+                var binding = Current;
+                binding.Action?.Invoke(target, e, binding.Capture);
+                return false;
+            };
+            _dispatcher.Listen(_listener);
+        }
+
+        public override void Unsubscribe() => _dispatcher.RetireListener(_listener);
     }
 
-    private readonly record struct GlobalEventDependencies<TEvent, TCapture>(
-        World World,
-        HookRef<GlobalEventActionState<TEvent, TCapture>> State)
-        where TEvent : IEvent
-        where TCapture : struct;
-
-    private readonly record struct GlobalEventSubscription<TEvent>(
-        World World,
-        WorldDispatcher.Listener<TEvent> Listener)
-        where TEvent : IEvent;
-
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void UseEvent<TEvent, TCapture>(
         this ref Hooks hooks,
         scoped in TCapture capture,
@@ -91,26 +141,8 @@ public static class HooksExtensions
         where TCapture : struct
     {
         ArgumentNullException.ThrowIfNull(action);
-
-        var state = hooks.UseRef(static () => new GlobalEventActionState<TEvent, TCapture>());
-        state.Value.Capture = capture;
-        state.Value.Action = action;
-
-        hooks.UseEffect(
-            new GlobalEventDependencies<TEvent, TCapture>(hooks.World, state),
-            static (in GlobalEventDependencies<TEvent, TCapture> deps) => {
-                var world = deps.World;
-                var state = deps.State;
-                bool Listener(Entity target, in TEvent e)
-                {
-                    var s = state.Value;
-                    s.Action(target, e, s.Capture);
-                    return false;
-                }
-                world.Dispatcher.Listen<TEvent>(Listener);
-                return new GlobalEventSubscription<TEvent>(world, Listener);
-            },
-            static (in GlobalEventSubscription<TEvent> subscription) =>
-                subscription.World.Dispatcher.RetireListener(subscription.Listener));
+        ref var pending = ref hooks.UseSubscription(static owner => new EventHook<TEvent, TCapture>(owner)).BeginUpdate();
+        pending.Capture = capture;
+        pending.Action = action;
     }
 }

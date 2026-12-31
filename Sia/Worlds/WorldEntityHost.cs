@@ -13,6 +13,7 @@ internal interface IWorldEntityHost : IReactiveEntityHost
     bool IsDisposed { get; }
     bool HasForeignStorage { get; }
     bool HasMigrationObservers { get; }
+    void AfterRelease(Entity entity, Action callback);
 }
 
 internal interface IWorldEntityHost<TEntity> : IWorldEntityHost where TEntity : struct, IHList
@@ -448,13 +449,32 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         finally {
             changes.Dispose();
             if (entity.References(state)) state.Release = EntityState.ReleaseStatus.None;
+            _pendingReleases?.Complete(entity, World, failure);
             World.EndHostCallback(failure);
         }
+    }
+
+    void IWorldEntityHost.AfterRelease(Entity entity, Action callback)
+    {
+        var pending = _pendingReleases ??= new(ReleasePending);
+        var completions = pending.Completions ??= [];
+        completions[entity] = completions.GetValueOrDefault(entity) + callback;
     }
 
     private sealed class PendingReleases(Action release) : Queue<(Entity Entity, bool FromStorage)>
     {
         public readonly Action Release = release;
+        public Dictionary<Entity, Action>? Completions;
+
+        public void Complete(Entity entity, World world, Exception? failure)
+        {
+            if (Completions == null || !Completions.Remove(entity, out var callbacks)) return;
+            var result = Outcome<Exception>.Success;
+            foreach (var callback in Delegate.EnumerateInvocationList(callbacks)) result = result.Attempt(callback);
+            if (result.IsSuccess) return;
+            if (failure != null) result = Outcome<Exception>.Failure(failure).Combine(result);
+            result.Attempt(world, static (in owner) => owner.EndHostCallback(null)).ThrowFailure();
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

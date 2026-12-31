@@ -99,6 +99,13 @@ internal sealed class EventActionState<TEvent, TCapture>
     {
         ThrowIfDisposed();
         var queued = _pending.Action != null;
+        if (queued) {
+            _owner.Track((State: this, Target: _pendingTarget, Term: _pending), static (_, saved, commit) => {
+                if (commit) return;
+                saved.State._pendingTarget = saved.Target;
+                saved.State._pending = saved.Term;
+            });
+        }
         _pendingTarget = target;
         _pending = new(capture, action);
         if (!queued) ScheduleMount();

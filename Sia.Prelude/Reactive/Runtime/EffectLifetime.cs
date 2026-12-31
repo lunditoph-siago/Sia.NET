@@ -34,6 +34,12 @@ internal sealed class EffectLifetime<TDependencies, TResource>
             throw new InvalidOperationException(
                 "Cannot reconcile an unmounted reactive effect.");
         }
+        var queued = _pending.Setup != null;
+        if (queued) {
+            _owner.Track((Effect: this, Term: _pending), static (_, saved, commit) => {
+                if (!commit) saved.Effect._pending = saved.Term;
+            });
+        }
         if (_lifecycle.Mounted
                 && EqualityComparer<TDependencies>.Default.Equals(
                     _current.Dependencies, dependencies)) {
@@ -41,14 +47,13 @@ internal sealed class EffectLifetime<TDependencies, TResource>
             return;
         }
 
-        var queued = _pending.Setup != null;
         _pending = new(dependencies, setup, cleanup);
         if (!queued) ScheduleSetup();
     }
 
     long IEffectSetup.Commit()
     {
-        if (_pending.Setup == null) return -1;
+        if (_pending.Setup == null) return IEffectSetup.NoSetup;
         ScheduleCleanup();
         _current = _pending;
         _pending = default;

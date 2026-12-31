@@ -126,18 +126,9 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         aggr.First = default;
         aggr.Aggregator = null;
         if (group is null) return;
-        if (group.Count != 0) {
-            if (group.Retiring) {
-                EntitySet members = [.. group];
-                group.Clear();
-                CreateAggregationEntity(new() { Id = aggr.Id, First = members.First, _group = members });
-                return;
-            }
-            group.Clear();
-        }
+        if (group.Count != 0) group.Clear();
         if (!group.Exposed && group.Generation != uint.MaxValue) {
             group.Generation++;
-            group.Retiring = false;
             _groupPool.Push(group);
         }
     }
@@ -179,7 +170,15 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IndexChange AddMember(Entity entity, in TId id)
     {
+        if (entity.GetStateUnchecked().Releasing) {
+            DeferAddition(entity, entity, id);
+            return default;
+        }
         if (_groups.TryGetValue(id, out var current)) {
+            if (current.GetStateUnchecked().Releasing) {
+                DeferAddition(current, entity, id);
+                return default;
+            }
             ref var aggr = ref current.Get<Aggregation<TId>>();
             var group = aggr._group ??= _groupPool.TryPop(out var pooled) ? pooled : [];
             if (!group.Add(entity)) return default;
@@ -191,6 +190,14 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
         }
 
         return HasObservers<Aggregation<TId>.EntityAdded>(current) ? new(current, _notifyAdded) : default;
+    }
+
+    private void DeferAddition(Entity releasing, Entity entity, TId id)
+    {
+        var subscription = _groupSubscription;
+        ((IWorldEntityHost)releasing.Host).AfterRelease(releasing, () => {
+            if (_groupSubscription == subscription && Matches(entity, id)) AddMember(entity, id).Publish(entity);
+        });
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -233,7 +240,7 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
 
     private static bool Matches(Entity member, in TId id)
     {
-        if (!member.IsValid || member.GetStateUnchecked().Releasing) return false;
+        if (!member.IsValid) return false;
         ref var sid = ref member.GetOrNullRef<Sid<TId>>();
         return !Unsafe.IsNullRef(ref sid) && id.Equals(sid.Value);
     }
@@ -275,21 +282,14 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     {
         if (!entity.IsValid) return;
         ref var aggr = ref entity.GetOrNullRef<Aggregation<TId>>();
-        if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this || aggr._group is not { Count: 0 } group) return;
+        if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this || aggr._group is not { Count: 0 }) return;
         if (World.Dispatcher.IsSending) {
             static void Defer(AggregatorBase<TId> owner, Entity pending)
                 => owner.World.Dispatcher.RunAfterSend(() => owner.RemoveEmptyAggregation(pending));
             Defer(this, entity);
             return;
         }
-        group.Retiring = true;
-        try {
-            entity.Destroy();
-        }
-        catch {
-            group.Retiring = false;
-            throw;
-        }
+        entity.Destroy();
     }
 }
 

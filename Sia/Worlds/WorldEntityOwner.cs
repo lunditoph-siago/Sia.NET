@@ -83,6 +83,7 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
     {
+        var observers = Volatile.Read(ref MovedIn);
         var result = Outcome<Exception>.Success;
         try {
             changes.PublishMove(entity, Indexes, source);
@@ -90,7 +91,6 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
         catch (Exception error) {
             result = Outcome<Exception>.Failure(error);
         }
-        var observers = Volatile.Read(ref MovedIn);
         if (result.IsSuccess && observers is { HasSingleTarget: true }) {
             observers(entity, source);
             return;

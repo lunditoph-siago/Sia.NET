@@ -44,7 +44,16 @@ public ref struct Hooks
         ref var cellData = ref _cell.GetUnchecked<Cell>();
         var states = _states ??= cellData.States ??=
             new StateCells(cellData.Expanded);
-        return states.NextRef(factory);
+        return states.NextRef(factory, static create => new HookRef<T>(create()));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T UseSubscription<T>(Func<Reconciler, T> factory)
+        where T : class, IEffectCleanup
+    {
+        ref var cellData = ref _cell.GetUnchecked<Cell>();
+        var states = _states ??= cellData.States ??= new StateCells(cellData.Expanded);
+        return states.NextRef(_reconciler, factory);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

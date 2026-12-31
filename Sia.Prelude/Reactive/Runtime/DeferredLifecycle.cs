@@ -2,9 +2,22 @@ namespace Sia.Reactive;
 
 internal interface IEffectSetup
 {
+    const long NoSetup = -1;
+
     long Commit();
     void Abort();
     void RunSetup(long version);
+}
+
+internal abstract class SubscriptionBinding : IEffectSetup, IEffectCleanup
+{
+    public Entity Cell;
+    public SubscriptionBinding? Next;
+
+    public abstract long Commit();
+    public abstract void Abort();
+    public abstract void RunSetup(long version);
+    public abstract void Unmount();
 }
 
 internal struct DeferredLifecycle

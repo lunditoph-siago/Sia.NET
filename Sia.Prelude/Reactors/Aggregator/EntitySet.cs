@@ -23,7 +23,6 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
     public int Count { get; private set; }
     public uint Generation { get; set; }
     public bool Exposed { get; set; }
-    public bool Retiring { get; set; }
 
     public Entity First {
         get {
