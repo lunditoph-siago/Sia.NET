@@ -18,11 +18,10 @@ public sealed class SubWorld : IDisposable
 
     public bool IsDisposed => World.IsDisposed;
 
-    internal bool NeedsDisposal => !IsDisposed || World.HasPendingDisposals;
+    internal bool NeedsDisposal => !IsDisposed || World.HasUnfinishedDisposals;
 
     internal void PrepareDisposal()
     {
-        if (World.IsDisposed) return;
         if (World.Actor is { IsCompleted: false } actor) {
             using var lifecycle = new World.LifecycleScope(Parent);
             World.CheckDisposal();
@@ -95,7 +94,7 @@ public sealed class SubWorldAddon : IAddon, IDisposable
             throw new InvalidOperationException("The subworld already has a parent.");
         }
         try {
-            if (SubWorld is { NeedsDisposal: true }) {
+            if (SubWorld is { } previous && !previous.World.CanReuseChildLink) {
                 throw new InvalidOperationException("The previous subworld has not finished shutting down.");
             }
             SubWorld = new SubWorld(world);
@@ -114,11 +113,8 @@ public sealed class SubWorldAddon : IAddon, IDisposable
         try {
             SubWorld.Dispose();
         }
-        catch {
-            if (SubWorld.NeedsDisposal) world.DeferDisposal(SubWorld);
-            throw;
-        }
         finally {
+            if (SubWorld.NeedsDisposal) world.DeferDisposal(SubWorld);
             Volatile.Write(ref _parent, null);
         }
     }

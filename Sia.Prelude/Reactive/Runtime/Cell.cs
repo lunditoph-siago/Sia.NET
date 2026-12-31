@@ -42,11 +42,11 @@ public struct Cell
     public int Depth { get; init; }
     public int SlotInParent { get; init; }
     public CellSlot[] Slots { get; init; }
-    public Expander Expander { get; init; }
+    internal Expander Expander { get; init; }
     public ScheduleRegistry? Schedule { get; init; }
     public ContextScope? Scope { get; init; }
     internal Entity Output { get; set; }
-    public StateCells? States;
+    internal StateCells? States;
     public List<ContextScope>? ContextDependencies;
     public List<ContextScope>? PendingContextDependencies;
     public bool InDirty;

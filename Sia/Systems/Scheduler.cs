@@ -76,7 +76,7 @@ public sealed class Scheduler : IAddon, IDisposable
         public bool TryDeactivate(out IScheduleEntry entry, out ScheduleSlot slot)
         {
             entry = Entry!;
-            if (entry is SystemStage stage) stage.Registrations?.Remove(this);
+            if (entry is SystemStage.Scheduled scheduled) scheduled.Registrations?.Remove(this);
             slot = _slot!;
             _scheduler = null;
             Entry = null;
@@ -161,7 +161,7 @@ public sealed class Scheduler : IAddon, IDisposable
         try {
             foreach (var slot in _registrationOrder) {
                 foreach (var registration in slot.Entries) {
-                    if (registration.Entry is SystemStage stage && stage.World != world) {
+                    if (registration.Entry is SystemStage.Scheduled scheduled && scheduled.Stage.World != world) {
                         throw new InvalidOperationException("A registered stage belongs to another world.");
                     }
                 }
@@ -258,17 +258,24 @@ public sealed class Scheduler : IAddon, IDisposable
             .ConfigureSchedule(CoreSchedules.PostUpdate,
                 static schedule => schedule.Before(CoreSchedules.Last));
 
-    public ScheduleRegistration RegisterEntry(
-        ScheduleLabel label,
-        IScheduleEntry entry)
+    public ScheduleRegistration Borrow(ScheduleLabel label, SystemStage stage)
     {
         EnsureCanChange();
-        if (entry is SystemStage stage) {
-            if (_world is not null && stage.World != _world) {
-                throw new ArgumentException("The stage belongs to another world.", nameof(entry));
-            }
-            ObjectDisposedException.ThrowIf(stage.IsDisposed, stage);
+        if (_world is not null && stage.World != _world) {
+            throw new ArgumentException("The stage belongs to another world.", nameof(stage));
         }
+        ObjectDisposedException.ThrowIf(stage.IsDisposed, stage);
+        return AttachEntry(label, stage.ScheduleEntry);
+    }
+
+    public ScheduleRegistration RegisterEntry(ScheduleLabel label, IScheduleEntry entry)
+    {
+        EnsureCanChange();
+        return AttachEntry(label, entry);
+    }
+
+    private ScheduleRegistration AttachEntry(ScheduleLabel label, IScheduleEntry entry)
+    {
         var slot = GetOrCreateSlot(label);
         foreach (var registration in slot.Entries) {
             if (ReferenceEquals(registration.Entry, entry)) {
@@ -281,7 +288,7 @@ public sealed class Scheduler : IAddon, IDisposable
         var state = new EntryRegistration(this, slot, entry);
         slot.Entries.Add(state);
         try {
-            if (entry is SystemStage borrowed) (borrowed.Registrations ??= []).Add(state);
+            if (entry is SystemStage.Scheduled borrowed) (borrowed.Registrations ??= []).Add(state);
             entry.OnAttached(this, label);
         }
         catch {
@@ -594,7 +601,7 @@ public sealed class Scheduler : IAddon, IDisposable
         if (stage != null && snapshots != null) {
             for (var i = 0; i < count; i++) {
                 if (snapshots[i].Plan is not { Entries.IsEmpty: false } || !slot.Entries[i].IsAttached) continue;
-                AddSystems(null, stage, stage.Plan, 0);
+                AddSystems(null, stage.ScheduleEntry, stage.Plan, 0);
                 stage = null;
                 break;
             }
@@ -625,7 +632,8 @@ public sealed class Scheduler : IAddon, IDisposable
 
         void AddSystems(EntryRegistration? registration, ISystemScheduleEntry entry, ExecutionPlan plan, int version)
         {
-            for (var i = 0; i < plan.Entries.Length; i++) {
+            for (var declaration = 0; declaration < plan.Entries.Length; declaration++) {
+                var i = plan.ExecutionIndex(declaration);
                 nodes.Add(new(registration, entry, i, version));
                 systems.Add(plan.Entries[i]);
             }

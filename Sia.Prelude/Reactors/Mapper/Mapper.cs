@@ -1,107 +1,60 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 
 namespace Sia.Reactors;
 
-public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary<TId, Entity>
-    where TId : notnull, IEquatable<TId>
+public class Mapper<TId> : ReactorBase, IReadOnlyDictionary<TId, Entity>
+    where TId : notnull
 {
-    public IEnumerable<TId> Keys => _maps.Keys;
-    public IEnumerable<Entity> Values => _maps.Values;
+    private KeyIndex<TId>? _index;
 
-    public int Count => _maps.Count;
+    public IEnumerable<TId> Keys => this.Select(static entry => entry.Key);
+    public IEnumerable<Entity> Values => this.Select(static entry => entry.Value);
+    public int Count => _index?.SingleCount ?? 0;
+    public Entity this[TId key] => TryGetValue(key, out var member) ? member : throw new KeyNotFoundException();
 
-    public Entity this[TId key] => _maps[key];
-
-    private readonly Dictionary<TId, Entity> _maps = [];
-    private Removal? _spareRemoval;
-
-    protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
+    public override void OnInitialize(World world)
     {
-        ref var index = ref World.ComponentIndex<Sid<TId>>();
-        index = OnEntityIdChanged + index;
-        return QuerySubscription.Index(query, new Entries(this));
+        base.OnInitialize(world);
+        try {
+            _index = KeyIndex<TId>.Acquire(world);
+        }
+        catch {
+            base.OnUninitialize(world);
+            throw;
+        }
     }
 
     public override void OnUninitialize(World world)
     {
         EnsureRegistration(world);
-        world.ComponentIndex<Sid<TId>>() -= OnEntityIdChanged;
-        _maps.Clear();
-        base.OnUninitialize(world);
-    }
-
-    private readonly struct Entries(Mapper<TId> owner) : IEntityIndex
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
-        {
-            var id = entity.Get<Sid<TId>>().Value;
-            if (entity.GetStateUnchecked().Releasing) owner._maps.TryAdd(id, entity);
-            else owner._maps[id] = entity;
-            return default;
+        var index = _index;
+        _index = null;
+        try {
+            index?.Release(world);
         }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
-        {
-            var id = entity.Get<Sid<TId>>().Value;
-            if (!defer) {
-                owner.RemoveMap(entity, id);
-                return default;
-            }
-
-            var removal = owner._spareRemoval ?? new Removal(owner);
-            owner._spareRemoval = null;
-            removal.Id = id;
-            return new(entity, null, removal.Commit);
+        finally {
+            base.OnUninitialize(world);
         }
     }
 
-    private sealed class Removal
-    {
-        private readonly Mapper<TId> _owner;
-        public readonly Func<Entity, Entity, bool> Commit;
-        public TId Id = default!;
-
-        public Removal(Mapper<TId> owner)
-        {
-            _owner = owner;
-            Commit = Apply;
-        }
-
-        private bool Apply(Entity member, Entity _)
-        {
-            var id = Id;
-            Id = default!;
-            _owner._spareRemoval = this;
-            _owner.RemoveMap(member, id);
-            return false;
-        }
-    }
-
-    private void OnEntityIdChanged(Entity entity, Sid<TId> previous, Sid<TId> current)
-    {
-        RemoveMap(entity, previous.Value);
-        _maps[current.Value] = entity;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void RemoveMap(Entity entity, in TId id)
-    {
-        if (_maps.Remove(id, out var mapped) && mapped != entity) _maps[id] = mapped;
-    }
-
-    public bool ContainsKey(TId key)
-        => _maps.ContainsKey(key);
+    public bool ContainsKey(TId key) => TryGetValue(key, out _);
 
     public bool TryGetValue(TId key, [MaybeNullWhen(false)] out Entity value)
-        => _maps.TryGetValue(key, out value);
+    {
+        if (_index != null) return _index.TryGetSingle(key, out value);
+        value = default;
+        return false;
+    }
 
     public IEnumerator<KeyValuePair<TId, Entity>> GetEnumerator()
-        => _maps.GetEnumerator();
+    {
+        if (_index is not { } index) yield break;
+        foreach (var (id, entry) in index.Groups) {
+            var member = entry.Unique;
+            if (member != default) yield return new(id, member);
+        }
+    }
 
-    IEnumerator IEnumerable.GetEnumerator()
-        => _maps.GetEnumerator();
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 }

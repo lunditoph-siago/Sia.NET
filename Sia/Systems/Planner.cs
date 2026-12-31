@@ -24,7 +24,7 @@ public static class Planner
         for (var i = 0; i < planned.Length; i++) {
             planned[i] = entries[order[i]];
         }
-        return new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planned));
+        return new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planned), order);
     }
 
     private static bool HasConstraints(ImmutableList<SystemChain.Entry> entries)

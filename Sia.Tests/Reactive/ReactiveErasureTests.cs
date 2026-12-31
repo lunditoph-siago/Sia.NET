@@ -25,8 +25,12 @@ public class ReactiveErasureTests
     {
         using var world = new World();
         var events = new List<string>();
-        var mount = world.Mount(Render, new Props(events, 0));
-        var state = mount.GetState<int>();
+        State<int> current = default;
+        var mount = world.Mount((in Props props, ref Hooks hooks) => {
+            current = hooks.UseState(7);
+            return Render(props, ref hooks, current);
+        }, new Props(events, 0));
+        var state = current;
         state.Set(8);
         world.FlushReactive();
 
@@ -56,9 +60,8 @@ public class ReactiveErasureTests
     private readonly record struct Props(List<string> Events, int Mode);
     private readonly record struct Value(int Number);
 
-    private static ReactiveNode Render(in Props props, ref Hooks hooks)
+    private static ReactiveNode Render(in Props props, ref Hooks hooks, State<int> state)
     {
-        var state = hooks.UseState(7);
         hooks.UseEffect(
             props,
             static (in Props value) => {

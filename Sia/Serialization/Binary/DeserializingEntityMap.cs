@@ -15,28 +15,31 @@ internal sealed class DeserializingEntityMap(World world) : Dictionary<EntityId,
     public bool TryDeclare(EntityId id)
         => TryAdd(id, default) || _reserved?.ContainsKey(id) == true;
 
-    public ReadOnlySpan<Entity> Restore(IEntityHost host, scoped ReadOnlySpan<EntityId> ids, List<Entity> published)
+    public ReadOnlySpan<Entity> Restore(IEntityHost host, scoped ReadOnlySpan<EntityId> ids, List<Entity> staged)
     {
-        var start = published.Count;
-        published.EnsureCapacity(checked(start + ids.Length));
+        var start = staged.Count;
+        staged.EnsureCapacity(checked(start + ids.Length));
         if (host is IDeserializingEntityHost target) {
-            var block = new EntityBlock(this, ids, published);
+            var block = new EntityBlock(this, ids, staged);
             target.Restore(ref block);
         }
         else {
+            if (host is IReactiveEntityHost) {
+                throw new InvalidDataException("A reactive import host must use WorldEntityHost to defer creation notifications.");
+            }
             foreach (var id in ids) {
                 if (_reserved?.ContainsKey(id) == true) ThrowUnsupportedReference();
                 var entity = host.Create();
-                published.Add(entity);
+                staged.Add(entity);
                 EnsureHost(entity, host);
                 this[id] = entity;
             }
         }
-        return published.AsSpan()[start..];
+        return staged.AsSpan()[start..];
     }
 
     private readonly ref struct EntityBlock(
-        DeserializingEntityMap map, ReadOnlySpan<EntityId> ids, List<Entity> published)
+        DeserializingEntityMap map, ReadOnlySpan<EntityId> ids, List<Entity> staged)
         : IDeserializingEntityHost.IBlock
     {
         private readonly ReadOnlySpan<EntityId> _ids = ids;
@@ -46,14 +49,13 @@ internal sealed class DeserializingEntityMap(World world) : Dictionary<EntityId,
             where TInnerHost : notnull, IEntityHost<TEntity>, new()
         {
             foreach (var id in _ids) {
-                // A creation callback can throw after the host has published the entity.
-                published.Add(default);
-                ref var entity = ref published.AsSpan()[^1];
+                staged.Add(default);
+                ref var entity = ref staged.AsSpan()[^1];
                 if (map._reserved is { } pending && pending.TryGetValue(id, out var handle)) {
                     Adopt(host, pending, id, handle, ref entity);
                 }
                 else {
-                    host.Create(default, out entity);
+                    host.StageRow(out entity);
                 }
                 EnsureHost(entity, host);
                 map[id] = entity;

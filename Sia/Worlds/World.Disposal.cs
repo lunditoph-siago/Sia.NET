@@ -33,6 +33,7 @@ public partial class World
     private bool _retryingDisposals;
 
     internal bool HasPendingDisposals => _pendingDisposals != null && !_retryingDisposals;
+    internal bool HasUnfinishedDisposals => _pendingDisposals != null || _retryingDisposals;
 
     internal void DeferRelease(Entity entity) => DeferDisposal(new PendingRelease(this, entity));
 
@@ -73,6 +74,7 @@ public partial class World
                 try {
                     if (owner == null) resource.Dispose();
                     else owner.Release(resource);
+                    if (resource is SubWorld { NeedsDisposal: true }) DeferDisposal(resource, owner);
                 }
                 catch (Exception error) {
                     var retry = resource switch {

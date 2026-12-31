@@ -5,10 +5,7 @@ using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Sia;
 
-public sealed class AddonOwner
-{
-    internal HashSet<int>? Retiring;
-}
+public sealed class AddonOwner;
 
 public partial class World
 {
@@ -29,10 +26,40 @@ public partial class World
     private const int AddonPageSize = 8;
     private record struct AddonLink(AddonOwner? Owner, long Version, int Previous, int Next);
 
+    private sealed class Retirement(AddonOwner owner, Retirement? outer)
+    {
+        public AddonOwner Owner { get; } = owner;
+        public Retirement? Outer { get; } = outer;
+        private int _first = -1;
+        private HashSet<int>? _others;
+
+        public bool Contains(int index) => _first == index || _others?.Contains(index) == true;
+
+        public bool Add(int index)
+        {
+            if (_first >= 0) return _first != index && (_others ??= []).Add(index);
+            _first = index;
+            return true;
+        }
+    }
+
+    private sealed class AddonGroups : Dictionary<AddonOwner, (int Head, int Count)>
+    {
+        public Retirement? Active;
+
+        public Retirement? FindRetirement(AddonOwner owner)
+        {
+            for (var scope = Active; scope != null; scope = scope.Outer) {
+                if (scope.Owner == owner) return scope;
+            }
+            return null;
+        }
+    }
+
     private IAddon?[] _addons = [];
     private volatile SubWorld[] _subWorlds = [];
     private AddonLink[]?[] _addonPages = [];
-    private Dictionary<AddonOwner, (int Head, int Count)>? _addonGroups;
+    private AddonGroups? _addonGroups;
     public long AddonVersion { get; private set; }
     private int _activeAddon = -1;
     private HashSet<int>? _nestedAddonOperations;
@@ -70,7 +97,8 @@ public partial class World
             if (IsAvailable(current)) throw new Exception("Addon already exists: " + typeof(TAddon));
             RemoveAddon(index);
         }
-        if (_clearingAddons || owner?.Retiring?.Contains(index) == true || !BeginAddonOperation(index)) {
+        if (_clearingAddons || (owner != null && _addonGroups?.FindRetirement(owner)?.Contains(index) == true)
+            || !BeginAddonOperation(index)) {
             throw new InvalidOperationException("Cannot register an addon during its lifecycle operation or while clearing addons.");
         }
         TAddon addon;
@@ -207,8 +235,8 @@ public partial class World
         long afterVersion = 0, int retryIndex = -1)
     {
         if (_addonGroups is null || !_addonGroups.TryGetValue(owner, out var group)) return result;
-        var previous = owner.Retiring;
-        var retiring = owner.Retiring ??= [];
+        var previous = _addonGroups.Active;
+        var retiring = _addonGroups.FindRetirement(owner) ?? (_addonGroups.Active = new(owner, previous));
         try {
             do {
                 var index = group.Head;
@@ -228,7 +256,7 @@ public partial class World
             } while (_addonGroups.TryGetValue(owner, out group));
         }
         finally {
-            owner.Retiring = previous;
+            _addonGroups.Active = previous;
         }
         return result;
     }

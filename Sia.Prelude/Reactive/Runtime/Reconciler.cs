@@ -78,7 +78,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         try {
             foreach (var registries in _schedules.Values) {
                 foreach (var registry in registries) {
-                    registry.Registration = scheduler.RegisterEntry(registry.Label, registry);
+                    registry.Registration = scheduler.RegisterEntry(registry.Label, registry.Entry);
                 }
             }
         }
@@ -212,25 +212,6 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             throw new ArgumentException("The cell is not a matching root of this reconciler.", nameof(cell));
         }
         return root.Cell;
-    }
-
-    internal object StateIdentity => _roots;
-
-    internal EntityReference GetStateReference(Entity cell, NodeIdentity identity)
-    {
-        var reference = new EntityReference(cell);
-        var expanding = cell == _expandingCell;
-        if (!expanding) EnsureActive();
-        ref var data = ref ResolveCellUnchecked(cell);
-        if (!Unsafe.IsNullRef(ref data) && data.Identity == identity) {
-            if (expanding) return reference;
-            if (_graphHosts.UnsafeRawValues.Contains(cell.Host)
-                && FindRoot(cell) is { IsValid: true } root
-                && _roots.TryGetValue(root.GetUnchecked<Cell>().Identity.Value, out var entry)
-                && entry.Cell.Matches(root)) return reference;
-        }
-        else if (expanding) EnsureActive();
-        throw new ArgumentException("The state does not belong to this reconciler.", nameof(cell));
     }
 
     internal void Unmount(Entity cell, NodeIdentity identity)
@@ -774,7 +755,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             var replacement = World.AcquireAddon<Scheduler>();
             if (_scheduler is { IsDisposed: true }) BindScheduler(replacement);
         }
-        var registry = new ScheduleRegistry(label) { World = World };
+        var registry = new ScheduleRegistry(label);
         if (!_schedules.TryGetValue(labelType, out var registries)) {
             registries = [];
             _schedules.Add(labelType, registries);
@@ -783,7 +764,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         try {
             registry.Registration = (_scheduler
                 ?? throw new InvalidOperationException("The reconciler is not initialized."))
-                .RegisterEntry(label, registry);
+                .RegisterEntry(label, registry.Entry);
         }
         catch {
             registries.Remove(registry);
@@ -1147,7 +1128,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             var slot = slots[index];
             if (slot.Runtime == null) slots[index] = slot with { Runtime = runtimes[i] };
         }
-        registry.CurrentPlan = new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planEntries));
+        registry.CurrentPlan = new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planEntries), order);
         registry.RuntimeOrder = ImmutableCollectionsMarshal.AsImmutableArray(runtimes);
         registry.Version++;
     }
@@ -1167,7 +1148,6 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private void DisposeRegistry(ScheduleRegistry registry)
     {
         registry.ScopeCount = 0;
-        registry.World = null;
         var current = registry.CurrentPlan != null;
         if (current) registry.InvalidatePlan();
         var runtimes = registry.RuntimeOrder;

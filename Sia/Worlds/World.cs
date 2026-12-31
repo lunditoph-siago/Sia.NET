@@ -7,7 +7,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public event Action<World>? OnDisposed;
 
     public int Count { get; internal set; }
-    public bool IsDisposed { get; private set; }
+    private enum ClosePhase : byte { Open, Clearing, Notifying, Closed }
+    private ClosePhase _closePhase;
+    public bool IsDisposed => _closePhase != ClosePhase.Open;
+    internal bool CanReuseChildLink => _closePhase == ClosePhase.Closed && !HasUnfinishedDisposals;
     public int Version { get; internal set; }
 
     public WorldDispatcher Dispatcher { get; }
@@ -139,6 +142,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     private void Dispose(bool disposing)
     {
+        var started = false;
         WorldActor.CleanupScope cleanup = default;
         var result = Outcome<Exception>.Success;
         try {
@@ -157,7 +161,8 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
             using (tick) {
                 if (disposing) EnsureLifecycleIdle(disposing: true);
-                IsDisposed = true;
+                _closePhase = ClosePhase.Clearing;
+                started = true;
             }
 
             result = result.Attempt(this, static (in world) => world.ClearHosts())
@@ -167,6 +172,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
                 foreach (var changes in _pendingIndexes.Values) changes.Dispose();
                 _pendingIndexes = null;
             }
+            _closePhase = ClosePhase.Notifying;
             result = NotifyObservers(OnDisposed, this, result)
                 .Attempt(Dispatcher, static (in dispatcher) => dispatcher.Clear());
             OnDisposed = null;
@@ -180,6 +186,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         }
         finally {
             result = cleanup.Finish(result);
+            if (started) _closePhase = ClosePhase.Closed;
         }
         if (disposing) result.ThrowIfFailed();
     }
@@ -210,7 +217,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     {
         EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        ThrowIfForeignEntity(target);
+        EnsureCommandTarget(target);
         using var operation = new LifecycleScope(this);
         command.Execute(this, target);
         Dispatcher.Publish(target, command);
@@ -223,20 +230,22 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     {
         EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        ThrowIfForeignEntity(target);
+        EnsureCommandTarget(target);
         using var operation = new LifecycleScope(this);
         command.Execute(this, target, ref component);
         Dispatcher.Publish(target, command);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ThrowIfForeignEntity(Entity target)
+    private void EnsureCommandTarget(Entity target)
     {
         var owner = EntityWorldOwner.TryGet(target);
-        if (owner is not null && !ReferenceEquals(owner, this)) {
+        if (owner is null) return;
+        if (owner != this) {
             throw new ArgumentException(
                 "The entity belongs to a different world.", nameof(target));
         }
+        target.GetStateUnchecked().EnsurePublished();
     }
 
     internal void CheckDisposal()
@@ -255,6 +264,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     internal void EnsureCanDisposeChild()
     {
+        if (_closePhase == ClosePhase.Clearing) {
+            throw new InvalidOperationException("The child world is clearing its resources.");
+        }
+        if (IsDisposed) return;
         if (Actor?.TryRunCleanup(this, static (in item) => item.EnsureCanDisposeChild()) == true) return;
         using var tick = new Tick(this);
         EnsureLifecycleIdle(disposing: true);

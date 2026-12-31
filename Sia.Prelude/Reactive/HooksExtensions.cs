@@ -87,4 +87,29 @@ public static class HooksExtensions
         var listener = hooks.NextEffect(static owner => new EventHook<TEvent, TCapture>(owner));
         listener.Update((capture, action));
     }
+
+    private readonly unsafe struct EventCall<TEvent, TCapture>(
+        in TCapture capture, delegate* managed<Entity, in TEvent, in TCapture, void> action)
+        where TEvent : IEvent
+        where TCapture : struct
+    {
+        private readonly TCapture _capture = capture;
+        private readonly delegate* managed<Entity, in TEvent, in TCapture, void> _action = action;
+
+        public static void Invoke(Entity target, scoped in TEvent e, scoped in EventCall<TEvent, TCapture> call)
+            => call._action(target, in e, in call._capture);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe void UseEvent<TEvent, TCapture>(
+        this ref Hooks hooks,
+        scoped in TCapture capture,
+        delegate* managed<Entity, in TEvent, in TCapture, void> action)
+        where TEvent : IEvent
+        where TCapture : struct
+    {
+        if (action == null) throw new ArgumentNullException(nameof(action));
+        var call = new EventCall<TEvent, TCapture>(capture, action);
+        hooks.UseEvent<TEvent, EventCall<TEvent, TCapture>>(call, EventCall<TEvent, TCapture>.Invoke);
+    }
 }

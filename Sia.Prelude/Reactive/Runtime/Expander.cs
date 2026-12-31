@@ -1,11 +1,11 @@
 namespace Sia.Reactive;
 
-public abstract class Expander
+internal abstract class Expander
 {
     public abstract void Expand(Reconciler reconciler, Entity cell);
 }
 
-public sealed class Expander<TSpec, TState, TTree> : Expander
+internal sealed class Expander<TSpec, TState, TTree> : Expander
     where TSpec : struct, ISpec<TSpec, TState, TTree>
     where TState : struct
     where TTree : struct, ITerm<TTree>

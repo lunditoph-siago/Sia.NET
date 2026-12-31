@@ -30,12 +30,7 @@ public ref struct Hooks
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public State<T> UseState<T>(in T initial)
         where T : struct
-    {
-        ref var cellData = ref _cell.GetUnchecked<Cell>();
-        var states = _states ??= cellData.States ??=
-            new StateCells(cellData.Expanded);
-        return new State<T>(states.NextState(initial), _reconciler, _cell, cellData.Identity);
-    }
+        => States.NextState(initial);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public HookRef<T> UseRef<T>(Func<T> factory)
@@ -54,7 +49,7 @@ public ref struct Hooks
         get {
             if (_states != null) return _states;
             ref var cell = ref _cell.GetUnchecked<Cell>();
-            return _states = cell.States ??= new StateCells(cell.Expanded);
+            return _states = cell.States ??= new StateCells(_reconciler, _cell, cell);
         }
     }
 

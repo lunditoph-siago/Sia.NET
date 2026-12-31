@@ -97,10 +97,11 @@ public class ReactorHooksInteropTests
         using var world = new World();
         var logA = new List<string>();
         var logB = new List<string>();
+        State<int> generation = default;
 
-        var mount = world.Mount(
+        world.Mount(
             (in Unit _, ref Hooks hooks) => {
-                var generation = hooks.UseState(0);
+                generation = hooks.UseState(0);
                 if (generation.Value == 0) {
                     return ObserveMarkers(new LogCapture(logA), ref hooks);
                 }
@@ -116,7 +117,7 @@ public class ReactorHooksInteropTests
         var pre = world.Create(HList.From(new Marker()));
         Assert.Equal([$"added:{pre.Id}"], logA);
 
-        mount.GetState<int>(0).Set(1);
+        generation.Set(1);
         world.FlushReactive();
 
         Assert.Equal([$"added:{pre.Id}"], logA);

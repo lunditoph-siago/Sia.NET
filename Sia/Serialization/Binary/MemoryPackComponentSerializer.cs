@@ -8,6 +8,7 @@ namespace Sia.Serialization.Binary;
 
 public struct MemoryPackComponentSerializer() : IComponentSerializer
 {
+    internal Entity Source;
     private MemoryPackWriterOptionalState? _writerState;
     private MemoryPackReaderOptionalState? _readerState;
     private Dictionary<EntityId, Entity>? _entityMap;
@@ -85,6 +86,9 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
         where TBufferWriter : IBufferWriter<byte>
     {
         try {
+            if (component is IBinaryComponent custom) {
+                return custom.Write(ref this, ref writer, Source);
+            }
             if (UsesUnmanagedFormatter<TComponent>()) {
                 var size = Unsafe.SizeOf<TComponent>();
                 var span = writer.GetSpan(size)[..size];
@@ -116,6 +120,11 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
     public bool Deserialize<TComponent>(
         ref ReadOnlySequence<byte> buffer, ref TComponent component, Dictionary<EntityId, Entity> entityMap)
     {
+        if (component is IBinaryComponent custom) {
+            if (!custom.Read(ref this, ref buffer, entityMap)) return false;
+            component = (TComponent)custom;
+            return true;
+        }
         if (UsesUnmanagedFormatter<TComponent>()) {
             return TryReadUnmanaged(ref buffer, ref component);
         }

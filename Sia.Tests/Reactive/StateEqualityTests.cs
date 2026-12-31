@@ -8,24 +8,27 @@ public class StateEqualityTests
 {
     private readonly record struct Capture(State<int> State, int Command);
 
-    private static ReactiveNode Render(in int initial, ref Hooks hooks)
+    private static (ReactiveMount<int> Mount, State<int> State) MountCounter(World world)
     {
-        hooks.UseState(initial);
-        return None;
+        State<int> state = default;
+        var mount = world.Mount((in int initial, ref Hooks hooks) => {
+            state = hooks.UseState(initial);
+            return None;
+        }, 1);
+        return (mount, state);
     }
 
     [Fact]
     public void Copies_KeepTheirIdentityThroughUpdatesAndUnmount()
     {
         using var world = new World();
-        var mount = world.Mount(Render, 1);
-        var other = world.Mount(Render, 1);
-        var state = mount.GetState<int>();
+        var (mount, state) = MountCounter(world);
+        var (other, otherState) = MountCounter(world);
         var copy = state;
         var hash = state.GetHashCode();
 
         var comparer = EqualityComparer<State<int>>.Default;
-        Assert.False(comparer.Equals(state, other.GetState<int>()));
+        Assert.False(comparer.Equals(state, otherState));
         other.Unmount();
 
         state.Set(2);
@@ -44,24 +47,68 @@ public class StateEqualityTests
     }
 
     [Fact]
-    public void EveryConstructorIdentityField_ParticipatesInEquality()
+    public void StateIdentity_BelongsToOneHookSlotForTheLifetimeOfItsRoot()
     {
         using var world = new World();
         using var otherWorld = new World();
-        var owner = world.Create(HList.From(1));
-        var otherOwner = world.Create(HList.From(2));
-        var reconciler = world.AcquireAddon<Reconciler>();
-        var otherReconciler = otherWorld.AcquireAddon<Reconciler>();
-        var cell = new StateCell<int>();
-        var identity = new NodeIdentity(42);
-        var state = new State<int>(cell, reconciler, owner, identity);
-        var comparer = EqualityComparer<State<int>>.Default;
+        var renders = new List<(State<int> First, State<int> Second)>();
+        ReactiveNode Render(in int initial, ref Hooks hooks)
+        {
+            renders.Add((hooks.UseState(initial), hooks.UseState(initial)));
+            return None;
+        }
 
-        Assert.True(comparer.Equals(state, new(cell, reconciler, owner, identity)));
-        Assert.False(comparer.Equals(state, new(new StateCell<int>(), reconciler, owner, identity)));
-        Assert.False(comparer.Equals(state, new(cell, otherReconciler, owner, identity)));
-        Assert.False(comparer.Equals(state, new(cell, reconciler, otherOwner, identity)));
-        Assert.False(comparer.Equals(state, new(cell, reconciler, owner, new(43))));
+        var root = world.Mount(Render, 1);
+        var (first, second) = Assert.Single(renders);
+        var sibling = world.Mount(Render, 1);
+        var siblingState = renders[^1].First;
+        var foreign = otherWorld.Mount(Render, 1);
+        var foreignState = renders[^1].First;
+        Assert.NotEqual(first, second);
+        Assert.NotEqual(first, siblingState);
+        Assert.NotEqual(first, foreignState);
+        var identities = new HashSet<State<int>>();
+        foreach (var slots in renders) {
+            Assert.True(identities.Add(slots.First));
+            Assert.True(identities.Add(slots.Second));
+        }
+
+        var copy = first;
+        var hash = first.GetHashCode();
+        renders.Clear();
+        copy.Set(2);
+        world.FlushReactive();
+        otherWorld.FlushReactive();
+        var updated = Assert.Single(renders);
+        Assert.Equal(first, updated.First);
+        Assert.Equal(second, updated.Second);
+        Assert.Equal(hash, updated.First.GetHashCode());
+        Assert.Equal(2, first.Value);
+        Assert.Equal(1, second.Value);
+        Assert.Equal(1, siblingState.Value);
+        Assert.Equal(1, foreignState.Value);
+
+        root.Unmount();
+        renders.Clear();
+        var replacement = world.Mount(Render, 1);
+        var current = Assert.Single(renders);
+        Assert.NotEqual(first, current.First);
+        Assert.NotEqual(second, current.Second);
+        Assert.True(identities.Add(current.First));
+        Assert.True(identities.Add(current.Second));
+        Assert.Equal(first, copy);
+        Assert.Equal(hash, copy.GetHashCode());
+        Assert.Throws<ObjectDisposedException>(() => copy.Value);
+        Assert.Throws<ObjectDisposedException>(() => first.Set(3));
+        Assert.Throws<ObjectDisposedException>(() => second.Notify());
+        Assert.Equal(1, current.First.Value);
+        Assert.Equal(1, current.Second.Value);
+        Assert.Equal(1, siblingState.Value);
+        Assert.Equal(1, foreignState.Value);
+
+        replacement.Unmount();
+        sibling.Unmount();
+        foreign.Unmount();
     }
 
     [Fact]
@@ -80,8 +127,8 @@ public class StateEqualityTests
     public void EqualRecordCaptures_DoNotAllocateAfterWarmup()
     {
         using var world = new World();
-        var mount = world.Mount(Render, 1);
-        var first = new Capture(mount.GetState<int>(), 7);
+        var (mount, state) = MountCounter(world);
+        var first = new Capture(state, 7);
         var second = first;
         for (var index = 0; index < 1024; index++) {
             _ = first == second;

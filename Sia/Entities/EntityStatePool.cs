@@ -5,7 +5,7 @@ namespace Sia;
 
 internal sealed class EntityState
 {
-    public enum MoveStatus : byte { None, Pending, MovedOut }
+    public enum MoveStatus : byte { None, Pending, MovedOut, Staged }
     public enum ReleaseStatus : byte { None, Authorizing, Pending, Notifying, Removing }
 
     public EntityOwner? Owner { get; private set; }
@@ -19,7 +19,7 @@ internal sealed class EntityState
     public ulong Token;
 
     public bool Releasing => Release != ReleaseStatus.None;
-    public bool IsTransitioning => Releasing || NotifyingMigration;
+    public bool IsTransitioning => Releasing || NotifyingMigration || Move == MoveStatus.Staged;
     public bool IsLeaving => Releasing || Move == MoveStatus.Pending;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -49,10 +49,15 @@ internal sealed class EntityState
         if (IsTransitioning) ThrowCannotMigrate();
     }
 
+    public void EnsurePublished()
+    {
+        if (Move == MoveStatus.Staged) throw new InvalidOperationException("The imported entity has not been published.");
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     [DoesNotReturn]
     public static void ThrowCannotMigrate()
-        => throw new InvalidOperationException("Cannot migrate an entity during release or a migration callback.");
+        => throw new InvalidOperationException("Cannot migrate an entity during import, release or a migration callback.");
 
     public void ValidateMoveIn()
     {

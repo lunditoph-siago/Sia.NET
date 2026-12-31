@@ -206,10 +206,9 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
                 foreach (ref readonly var entity in snapshots[i].Entities) {
                     if (_disposed) return;
                     cursor.EntityIndex++;
-                    if (_pendingEntities?.Remove(entity) == false
-                        || entity.Host is not { } host || entity.GetStateUnchecked().Release >= cutoff) {
-                        continue;
-                    }
+                    if (_pendingEntities?.Remove(entity) == false || entity.Host is not { } host) continue;
+                    var state = entity.GetStateUnchecked();
+                    if (state.Release >= cutoff || state.Move == EntityState.MoveStatus.Staged) continue;
                     if ((uint)hostIndex >= (uint)_memberHosts.Count
                         || !ReferenceEquals(host, _memberHosts[hostIndex])) {
                         if (host is not IReactiveEntityHost reactive) continue;
