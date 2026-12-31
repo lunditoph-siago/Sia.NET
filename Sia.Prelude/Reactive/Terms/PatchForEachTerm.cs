@@ -31,7 +31,7 @@ public readonly record struct PatchForEachTerm<TKey, TSpec>(
         var slotIndex = context.NextSlotIndex;
         var index = (EachIndex<TKey>)eachNode.GetUnchecked<EachNode>().Cleanup;
         index.Patch(next.Upserts.Span, next.Removals.Span, slotIndex, ref context,
-            context.IsNested<PatchForEachTerm<TKey, TSpec>>());
+            context.ChangesFor<PatchForEachTerm<TKey, TSpec>>());
         context.Advance();
     }
 }

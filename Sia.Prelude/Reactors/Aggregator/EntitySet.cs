@@ -21,8 +21,16 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
     private int _version;
 
     public int Count { get; private set; }
-    public uint Generation { get; set; }
+    public uint Generation { get; private set; }
     public bool Exposed { get; set; }
+
+    public bool TryRecycle()
+    {
+        if (Count != 0) Clear();
+        if (Exposed || Generation == uint.MaxValue) return false;
+        Generation++;
+        return true;
+    }
 
     public Entity First {
         get {

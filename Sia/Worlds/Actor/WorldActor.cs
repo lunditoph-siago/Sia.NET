@@ -17,27 +17,26 @@ public sealed class WorldActor : IDisposable
     internal bool TryRunCleanup<TState>(in TState state, InAction<TState> callback)
         where TState : notnull
     {
-        if (IsOwnerThread) return false;
-        EnterCleanup();
-        FinishCleanup(Outcome<Exception>.Success.Attempt(state, callback)).ThrowIfFailed();
+        var cleanup = new CleanupScope(this);
+        if (!cleanup.Acquired) return false;
+        var result = Outcome<Exception>.Success.Attempt(state, callback);
+        cleanup.Finish(result).ThrowIfFailed();
         return true;
     }
 
-    private void EnterCleanup()
-    {
-        if (!IsCompleted || Interlocked.CompareExchange(ref _ownerThreadId, Environment.CurrentManagedThreadId, 0) != 0) {
-            throw new InvalidOperationException("The actor is still running or another thread is cleaning up.");
-        }
-    }
-
-    internal readonly ref struct DisposalScope
+    internal readonly ref struct CleanupScope
     {
         private readonly WorldActor? _actor;
 
-        public DisposalScope(WorldActor? actor)
+        public bool Acquired => _actor != null;
+
+        public CleanupScope(WorldActor? actor)
         {
             if (actor is null || actor.IsOwnerThread) return;
-            actor.EnterCleanup();
+            if (!actor.IsCompleted ||
+                Interlocked.CompareExchange(ref actor._ownerThreadId, Environment.CurrentManagedThreadId, 0) != 0) {
+                throw new InvalidOperationException("The actor is still running or another thread is cleaning up.");
+            }
             _actor = actor;
         }
 
@@ -229,12 +228,11 @@ public sealed class WorldActor : IDisposable
             lock (_gate) {
                 if (!_mailbox.TryDequeue(out message)) {
                     Volatile.Write(ref _ownerThreadId, 0);
-                    break;
+                    return result;
                 }
             }
             result = result.Attempt((message, World), static (in item) => item.message.Execute(new WorldContext(item.World)));
         }
-        return result;
     }
 
     public void Post(in CommandRequest request)

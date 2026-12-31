@@ -29,9 +29,10 @@ public ref struct GraphContext(
         get => _cursor;
     }
 
-    internal Type? RootTerm;
+    internal Type? ReconciliationRoot;
 
-    internal readonly bool IsNested<T>() => RootTerm != null && RootTerm != typeof(T);
+    internal readonly ExpansionChanges? ChangesFor<TStandalone>()
+        => ReconciliationRoot == null || ReconciliationRoot == typeof(TStandalone) ? null : Reconciler.Changes;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetSlot(Entity entity)
@@ -42,9 +43,24 @@ public ref struct GraphContext(
         _cursor++;
     }
 
+    internal void MountEffect<T>(DeferredEffect<T> effect, in T binding)
+        where T : struct
+    {
+        var node = Reconciler.CreateNode(new EffectNode(effect));
+        try {
+            effect.Update(binding);
+            SetSlot(node);
+        }
+        catch (Exception error) {
+            Outcome<Exception>.Failure(error)
+                .Attempt((owner: Reconciler, node), static (in item) => item.owner.DestroySlot(item.node))
+                .ThrowFailure();
+        }
+    }
+
     internal readonly void Rollback(Exception error)
     {
-        var result = Reconciler.FinishChanges(Outcome<Exception>.Failure(error));
+        var result = Reconciler.Changes.Finish(Outcome<Exception>.Failure(error));
         var slots = _slots;
         var owner = Reconciler;
         if (_overflow is { } indices) {

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.ObjectPool;
 
 namespace Sia;
@@ -9,13 +10,8 @@ public sealed class RunnerBarrier
         public RunnerBarrier Create() => new(isOwned);
         public bool Return(RunnerBarrier barrier)
         {
-            var parCount = barrier.ParticipantCount;
-            if (parCount != 0) {
-                barrier.RemoveParticipants(parCount);
-            }
-#if BROWSER
-            barrier._remaining = 0;
-#endif
+            var remaining = barrier.ParticipantCount;
+            if (remaining != 0) barrier.RemoveParticipants(remaining);
             barrier._exception = null;
             barrier._secondaryFailures = null;
             return true;
@@ -49,24 +45,27 @@ public sealed class RunnerBarrier
             }
         }
 
-        public Outcome<Exception> Invoke(RunnerBarrier barrier)
+        private int BeginInvocation()
         {
             var thread = Environment.CurrentManagedThreadId;
-            int count;
             while (true) {
                 Task completion;
                 lock (this) {
+                    if (_count == 0 || _invokingThread == thread) return 0;
                     if (_invokingThread == 0) {
-                        count = _count;
-                        if (count == 0) return default;
                         _invokingThread = thread;
-                        break;
+                        return _count;
                     }
-                    if (_invokingThread == thread) return default;
                     completion = (_completion ??= new()).Task;
                 }
                 completion.GetAwaiter().GetResult();
             }
+        }
+
+        public Outcome<Exception> Invoke(RunnerBarrier barrier)
+        {
+            var count = BeginInvocation();
+            if (count == 0) return default;
 
             var result = Outcome<Exception>.Success;
             try {
@@ -148,7 +147,6 @@ public sealed class RunnerBarrier
             result = Outcome<Exception>.Failure(error);
         }
 
-        // Join after submission so a handler can itself wait for a group of jobs.
         barrier.Wait(result, returnToPool: true);
     }
 
@@ -186,7 +184,7 @@ public sealed class RunnerBarrier
     {
         ArgumentNullException.ThrowIfNull(e);
         RecordFailure(e);
-        RemoveParticipants(1);
+        Signal();
     }
 
     private void RecordFailure(Exception e)
@@ -208,19 +206,12 @@ public sealed class RunnerBarrier
         Interlocked.Increment(ref _waiters);
         try {
             if (ParticipantCount != 0) WaitForParticipants(ref pending);
-            var callbacks = _callbacks?.Invoke(this) ?? default;
-            if (Exception is { } error) {
-                pending = pending.Combine(Outcome<Exception>.Failure(error));
-                if (_secondaryFailures is { } failures) {
-                    List<Exception> errors = [pending.PrimaryError!, .. pending.SecondaryErrors, .. failures];
-                    if (callbacks.PrimaryError is { } cleanupError) {
-                        errors.Add(cleanupError);
-                        errors.AddRange(callbacks.SecondaryErrors.AsSpan());
-                    }
-                    throw new AggregateException(errors);
-                }
+            var cleanup = _callbacks?.Invoke(this) ?? default;
+            if (_exception is { } first) {
+                var workers = Outcome<Exception>.Failure(first, CollectionsMarshal.AsSpan(_secondaryFailures));
+                pending = pending.Combine(workers);
             }
-            pending.Combine(callbacks).ThrowIfFailed();
+            pending.Combine(cleanup).ThrowIfFailed();
         }
         finally {
             if (returnToPool) Interlocked.Or(ref _waiters, ReturnRequested);

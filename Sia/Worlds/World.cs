@@ -139,34 +139,27 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     private void Dispose(bool disposing)
     {
-        WorldActor.DisposalScope ownership;
-        Tick tick;
-        lock (_actorLifecycleLock) {
-            if (IsDisposed) { return; }
-
-            if (_actor is { IsCompleted: false }) {
-                if (!disposing) return;
-                throw new InvalidOperationException(
-                    "The world is bound to a WorldActor that has not completed. " +
-                    "Call WorldActor.CompleteAndDispose(...) instead of World.Dispose() directly.");
-            }
-
-            ownership = new(_actor);
-            try {
-                tick = disposing ? new Tick(this) : default;
-            }
-            catch (Exception error) {
-                ownership.Finish(Outcome<Exception>.Failure(error)).ThrowIfFailed();
-                throw;
-            }
-        }
-
+        WorldActor.CleanupScope cleanup = default;
         var result = Outcome<Exception>.Success;
         try {
+            Tick tick;
+            lock (_actorLifecycleLock) {
+                if (IsDisposed) return;
+                if (_actor is { IsCompleted: false }) {
+                    if (!disposing) return;
+                    throw new InvalidOperationException(
+                        "The world is bound to a WorldActor that has not completed. " +
+                        "Call WorldActor.CompleteAndDispose(...) instead of World.Dispose() directly.");
+                }
+                cleanup = new(_actor);
+                tick = disposing ? new Tick(this) : default;
+            }
+
             using (tick) {
                 if (disposing) EnsureLifecycleIdle(disposing: true);
                 IsDisposed = true;
             }
+
             result = result.Attempt(this, static (in world) => world.ClearHosts())
                 .Attempt(EntityStates, static (in states) => states.Retire())
                 .Attempt(this, static (in world) => world.ClearAddons());
@@ -186,7 +179,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             result = result.Combine(Outcome<Exception>.Failure(error));
         }
         finally {
-            result = ownership.Finish(result);
+            result = cleanup.Finish(result);
         }
         if (disposing) result.ThrowIfFailed();
     }

@@ -265,36 +265,48 @@ public partial class World
 
     private bool RemoveAddon(int index)
     {
-        var cleanup = new WorldActor.DisposalScope(Actor);
+        var cleanup = new WorldActor.CleanupScope(Actor);
         var result = Outcome<Exception>.Success;
         var removing = false;
         try {
-            if ((uint)index >= (uint)_addons.Length || _addons[index] is not { } addon) return false;
-            removing = BeginAddonOperation(index);
-            if (!removing) throw new InvalidOperationException("The addon is already being removed.");
-            if (addon is Scheduler scheduler) {
-                if (scheduler.DisposalErrorMessage is { } message) throw new InvalidOperationException(message);
-                EnsureCanDisposeScheduler(scheduler);
+            if ((uint)index < (uint)_addons.Length && _addons[index] is { } addon) {
+                removing = BeginAddonOperation(index);
+                if (!removing) throw new InvalidOperationException("The addon is already being removed.");
+                DetachAddon(index, addon);
+                result = UninitializeAddon(addon, result);
             }
-            if (addon is SubWorldAddon child) {
-                child.SubWorld.PrepareDisposal();
-                _subWorlds = _subWorlds.Length == 1 ? [] : _subWorlds.Where(item => item != child.SubWorld).ToArray();
-            }
-            UnlinkAddon(index);
-            _addons[index] = null;
-            _addonCount--;
-            result = result.Attempt((addon, world: this),
-                static (in item) => item.addon.OnUninitialize(item.world));
-            result = NotifyObservers(OnAddonRemoved, addon, result);
         }
         catch (Exception error) {
-            result = result.Combine(Outcome<Exception>.Failure(error));
+            result = Outcome<Exception>.Failure(error);
         }
         finally {
             if (removing) EndAddonOperation(index);
-            cleanup.Finish(result).ThrowIfFailed();
+            result = cleanup.Finish(result);
         }
-        return true;
+        result.ThrowIfFailed();
+        return removing;
+    }
+
+    private void DetachAddon(int index, IAddon addon)
+    {
+        if (addon is Scheduler scheduler) {
+            if (scheduler.DisposalErrorMessage is { } message) throw new InvalidOperationException(message);
+            EnsureCanDisposeScheduler(scheduler);
+        }
+        else if (addon is SubWorldAddon child) {
+            child.SubWorld.PrepareDisposal();
+            _subWorlds = _subWorlds.Length == 1 ? [] : _subWorlds.Where(item => item != child.SubWorld).ToArray();
+        }
+        UnlinkAddon(index);
+        _addons[index] = null;
+        _addonCount--;
+    }
+
+    private Outcome<Exception> UninitializeAddon(IAddon addon, Outcome<Exception> result)
+    {
+        result = result.Attempt((addon, world: this),
+            static (in item) => item.addon.OnUninitialize(item.world));
+        return NotifyObservers(OnAddonRemoved, addon, result);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -393,9 +405,7 @@ public partial class World
             for (int i = 0, removed = 0; removed < count; ++i) {
                 if (addons[i] is { } addon) {
                     removed++;
-                    result = result.Attempt((addon, world: this),
-                        static (in item) => item.addon.OnUninitialize(item.world));
-                    result = NotifyObservers(OnAddonRemoved, addon, result);
+                    result = UninitializeAddon(addon, result);
                 }
             }
             result.ThrowIfFailed();

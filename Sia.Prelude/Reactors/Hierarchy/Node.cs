@@ -8,20 +8,17 @@ public partial record struct Node<TTag>
     public readonly record struct ChildAdded(Entity Entity) : IEvent;
     public readonly record struct ChildRemoved(Entity Entity) : IEvent;
 
-    public readonly bool IsEnabled => _enabled;
+    public readonly bool IsEnabled => Enabled;
 
     [Sia]
     public bool IsSelfEnabled { get; set; } = true;
 
     [Sia]
-    public Entity? Parent {
-        readonly get => _parent;
-        set => _parent = value;
-    }
+    public Entity? Parent { get; set; }
 
     public readonly IReadOnlySet<Entity> Children {
         get {
-            if (_children is not { } children || children.Generation != _generation) return ImmutableHashSet<Entity>.Empty;
+            if (ActiveChildren is not { } children) return ImmutableHashSet<Entity>.Empty;
             children.Exposed = true;
             return children;
         }
@@ -29,21 +26,33 @@ public partial record struct Node<TTag>
 
     internal sealed class ChildSet : HashSet<Entity>
     {
-        public int Generation;
+        public int Generation { get; private set; }
         public bool Exposed;
         public bool Retiring;
+
+        public bool TryRecycle()
+        {
+            if (Exposed || Generation == int.MaxValue) return false;
+            Generation++;
+            return true;
+        }
     }
 
-    internal bool _enabled = true;
-    internal int _generation;
-    private Entity? _parent;
-    internal Entity? _attachedParent;
-    internal ChildSet? _children;
+    private int _generation;
+    internal bool Enabled = true;
+    internal Entity? AttachedParent;
+    internal ChildSet? ChildIndex {
+        readonly get;
+        set {
+            field = value;
+            _generation = value?.Generation ?? 0;
+        }
+    }
+
+    internal readonly ChildSet? ActiveChildren
+        => ChildIndex is { } children && children.Generation == _generation ? children : null;
 
     public Node() {}
 
-    public Node(Entity? parent)
-    {
-        _parent = parent;
-    }
+    public Node(Entity? parent) => Parent = parent;
 }

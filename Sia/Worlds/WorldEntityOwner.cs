@@ -11,27 +11,27 @@ internal interface IEntityRemovalObserver
 internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descriptor = null, ArrayPoolState? pool = null)
     : EntityOwner(host, descriptor, pool)
 {
-    private sealed class Creation
+    private sealed class CreationFrame
     {
         public Entity Entity;
         public Delegate.InvocationListEnumerator<EntityHandler> Remaining;
-        public Creation? Nested;
+        public CreationFrame? Nested;
     }
 
-    [ThreadStatic] private static Creation? s_creation;
+    [ThreadStatic] private static CreationFrame? s_creation;
 
     private volatile IEntityIndex[]? _indexes;
 
     public bool HasIndexes => _indexes is not null;
     public ReadOnlySpan<IEntityIndex> Indexes => _indexes;
 
-    internal EntityMigrationHandler? MovedOut;
-    internal EntityMigrationHandler? MovedIn;
+    public EntityMigrationHandler? MovedOut;
+    public EntityMigrationHandler? MovedIn;
 
-    internal bool HasMoveOutObservers => HasIndexes || Volatile.Read(ref MovedOut) is not null;
-    internal bool HasMoveInObservers => HasIndexes || Volatile.Read(ref MovedIn) is not null;
+    public bool HasMoveOutObservers => HasIndexes || Volatile.Read(ref MovedOut) is not null;
+    public bool HasMoveInObservers => HasIndexes || Volatile.Read(ref MovedIn) is not null;
 
-    internal static void NotifyCreated(Entity entity, EntityHandler observers)
+    public static void NotifyCreated(Entity entity, EntityHandler observers)
     {
         var creation = s_creation ??= new();
         while (creation.Entity != default) creation = creation.Nested ??= new();
@@ -55,7 +55,7 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
         result.ThrowIfFailed();
     }
 
-    internal static bool IsCreationPending(Entity entity, IEntityRemovalObserver subscription)
+    public static bool IsCreationPending(Entity entity, IEntityRemovalObserver subscription)
     {
         for (var creation = s_creation; creation != null && creation.Entity != default; creation = creation.Nested) {
             if (creation.Entity != entity) continue;
@@ -68,11 +68,11 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
         return false;
     }
 
-    internal void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
+    public void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
     {
-        if (Volatile.Read(ref MovedOut) is { } observer) {
+        if (Volatile.Read(ref MovedOut) is { } observers) {
             using var move = state.BeginMove(entity);
-            changes.NotifyMoveOut(entity, destination, observer, this);
+            changes.NotifyMoveOut(entity, destination, observers, ref MovedOut);
             if (!entity.References(state) || !ReferenceEquals(state.Host, Host)) {
                 throw new InvalidOperationException("Entity changed its host during its migration callback.");
             }
@@ -81,7 +81,7 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
+    public void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
     {
         var observers = Volatile.Read(ref MovedIn);
         var result = Outcome<Exception>.Success;

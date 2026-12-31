@@ -6,16 +6,9 @@ using Sia.Reactors;
 
 namespace Sia.Reactive;
 
-public sealed class Reconciler : ReactorBase, IScheduleSource
+public sealed partial class Reconciler : ReactorBase, IScheduleSource
 {
     private readonly record struct CellEntry(EntityReference Cell, NodeIdentity Identity);
-    private readonly record struct PendingCleanup(Action Callback, Entity Cell);
-    private struct PendingSetup(IEffectSetup effect, Entity cell)
-    {
-        public readonly IEffectSetup Effect = effect;
-        public long Version;
-        public readonly Entity Cell = cell;
-    }
 
     public int MaxFlushPasses {
         get;
@@ -25,19 +18,14 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     } = 100;
 
+    internal ExpansionChanges Changes => _changes ??= new(this);
+
+    private ExpansionChanges? _changes;
     private readonly Dictionary<int, Queue<CellEntry>> _dirtyByDepth = [];
     private readonly PriorityQueue<Queue<CellEntry>, int> _dirtyDepths = new();
     private readonly List<CellEntry> _pendingWork = [];
-    private List<IChange>? _changes;
-    private int _changeCount;
-    private List<PendingCleanup> _effectCleanups = [];
-    private List<PendingSetup> _effectSetups = [];
-    private SubscriptionBinding? _bindings;
-    private List<PendingCleanup>? _spareEffectCleanups;
-    private List<PendingSetup>? _spareEffectSetups;
     private readonly Dictionary<long, (EntityReference Cell, long ReleaseVersion)> _roots = [];
     private HashSet<Entity>? _nestedMounts;
-    private EffectWrites? _effectWrites;
     private readonly SparseSet<IEntityHost> _graphHosts = [];
     private Entity _expandingCell;
     private Entity _reconcilingCell;
@@ -139,8 +127,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         _roots.Clear();
         _nestedMounts?.Clear();
         _pendingWork.Clear();
-        _effectSetups.Clear();
-        _bindings = null;
+        _effects.Clear();
         result = DrainEffectCleanups(result);
 
         foreach (var registries in _schedules.Values) {
@@ -286,47 +273,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    internal void QueueEffectCleanup(Action cleanup, bool prepend = false)
-    {
-        var pending = new PendingCleanup(cleanup, _reconcilingCell);
-        if (prepend) {
-            _effectCleanups.Insert(0, pending);
-        }
-        else {
-            _effectCleanups.Add(pending);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void QueueEffectSetup(IEffectSetup effect)
-    {
-        var pending = new PendingSetup(effect, _reconcilingCell);
-        if (_reconcilingCell == default) pending.Version = effect.Commit();
-        _effectSetups.Add(pending);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void QueueSubscription(SubscriptionBinding binding, bool mounted)
-    {
-        if (mounted) {
-            binding.Next = _bindings;
-            _bindings = binding;
-        }
-        else {
-            binding.Cell = _reconcilingCell;
-            _effectSetups.Add(new(binding, _reconcilingCell));
-        }
-    }
-
-    private void DeferBindings()
-    {
-        while (_bindings is { } binding) {
-            _bindings = binding.Next;
-            binding.Next = null;
-            _effectSetups.Add(new(binding, binding.Cell));
-        }
-    }
-
     private static Entity FindRoot(Entity cell)
     {
         while (cell.IsValid) {
@@ -353,7 +299,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     {
         foreach (var cell in PendingCells()) yield return FindRoot(cell);
         foreach (var registry in _rebuildQueue) yield return FindRoot(ScheduleOwner(registry));
-        foreach (var setup in _effectSetups) yield return FindRoot(setup.Cell);
+        foreach (var entry in _effects) yield return FindRoot(entry.Cell);
     }
 
     private IEnumerable<Entity> PendingCells()
@@ -370,59 +316,16 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    private interface IChange
-    {
-        void Finish(Reconciler owner, bool commit);
-    }
-
-    private sealed class Change<T> : IChange
-    {
-        public T State = default!;
-        public Action<Reconciler, T, bool> Apply = null!;
-
-        public void Finish(Reconciler owner, bool commit)
-        {
-            var state = State;
-            State = default!;
-            Apply(owner, state, commit);
-        }
-    }
-
-    internal void Track<T>(in T state, Action<Reconciler, T, bool> apply)
-    {
-        _changes ??= [];
-        if (_changeCount == _changes.Count) _changes.Add(new Change<T>());
-        if (_changes[_changeCount] is not Change<T> change) {
-            _changes[_changeCount] = change = new Change<T>();
-        }
-        change.State = state;
-        change.Apply = apply;
-        _changeCount++;
-    }
-
-    internal Outcome<Exception> FinishChanges(Outcome<Exception> result)
-    {
-        var commit = result.IsSuccess;
-        for (var i = 0; i < _changeCount; i++) {
-            var change = _changes![commit ? i : _changeCount - 1 - i];
-            result = result.Attempt((Owner: this, change, commit),
-                static (in item) => item.change.Finish(item.Owner, item.commit));
-        }
-        _changeCount = 0;
-        return result;
-    }
-
     private void ExpandCell(Entity cell, Expander expander)
     {
         _reconcilingCell = cell;
-        var mark = _pendingWork.Count;
-        var setupMark = _effectSetups.Count;
-        var bindingMark = _bindings;
+        var workStart = _pendingWork.Count;
+        var effectStart = _effects.Count;
         var rendered = false;
         try {
             expander.Expand(this, cell);
             rendered = true;
-            if (_changeCount != 0) FinishChanges(Outcome<Exception>.Success).ThrowIfFailed();
+            if (_changes is { Count: > 0 }) _changes.Finish(Outcome<Exception>.Success).ThrowIfFailed();
             ref var data = ref ResolveCell(cell);
             if (Unsafe.IsNullRef(ref data)) throw new ObjectDisposedException(nameof(Cell));
             data.Expanded = true;
@@ -432,8 +335,8 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             _reconcilingCell = default;
             var result = Outcome<Exception>.Failure(error);
             if (!rendered) {
-                if (_changeCount != 0) result = FinishChanges(result);
-                AbortEffects(cell, setupMark, bindingMark);
+                if (_changes is { Count: > 0 }) result = _changes.Finish(result);
+                RollbackEffects(cell, effectStart);
             }
             ref var data = ref ResolveCell(cell);
             if (!Unsafe.IsNullRef(ref data)) {
@@ -445,8 +348,8 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
         finally {
             _reconcilingCell = default;
-            if (_pendingWork.Count > mark) {
-                _pendingWork.Reverse(mark, _pendingWork.Count - mark);
+            if (_pendingWork.Count > workStart) {
+                _pendingWork.Reverse(workStart, _pendingWork.Count - workStart);
             }
         }
         if (_retirement == Retirement.Pending) {
@@ -734,7 +637,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private bool HasPendingWork => _pendingWork.Count != 0
         || _dirtyDepths.Count != 0
         || _rebuildQueue.Count != 0
-        || _effectSetups.Count != 0
+        || _effects.Count != 0
         || _effectCleanups.Count != 0;
 
     private void FlushCore()
@@ -796,8 +699,8 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     FinishInterruptedExpansion(error);
                 }
 
-                if (_bindings != null || _effectSetups.Count != 0) CommitEffects();
-                if (_nestedMounts is { Count: > 0 } mounts && (_effectSetups.Count != 0 || _effectCleanups.Count != 0)) {
+                if (_effects.Count != 0) CommitEffects();
+                if (_nestedMounts is { Count: > 0 } mounts && (_effects.Count != 0 || _effectCleanups.Count != 0)) {
                     (_effectWrites ??= new()).Nested.UnionWith(mounts);
                 }
                 if (_effectWrites != null) _effectWrites.Pass = pass;
@@ -838,7 +741,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             _flushing = false;
             if (_nestedMounts is { Count: > 0 } nested) {
                 if (_pendingWork.Count == 0 && _rebuildQueue.Count == 0
-                    && _effectSetups.Count == 0 && _dirtyDepths.Count == 0) {
+                    && _effects.Count == 0 && _dirtyDepths.Count == 0) {
                     nested.Clear();
                 }
                 else {
@@ -846,208 +749,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                 }
             }
         }
-    }
-
-    private sealed class EffectWrites
-    {
-        private readonly Dictionary<Entity, (int Pass, HashSet<Entity> Sources)> _writers = [];
-        public readonly HashSet<Entity> Nested = [];
-        public Entity Source;
-        public int Pass;
-
-        public void Record(Entity cell)
-        {
-            if (Source == default) return;
-            var target = FindRoot(cell);
-            if (!_writers.TryGetValue(target, out var entry)) {
-                _writers.Add(target, (Pass, [Source]));
-                return;
-            }
-            if (entry.Pass != Pass) {
-                entry.Sources.Clear();
-                _writers[target] = (Pass, entry.Sources);
-            }
-            entry.Sources.Add(Source);
-        }
-
-        public IEnumerable<Entity> CyclicMounts()
-        {
-            var visited = new HashSet<(Entity, bool)>();
-            var pending = new Stack<(Entity Cell, bool Current)>();
-            foreach (var target in Nested) {
-                if (!_writers.ContainsKey(target)) continue;
-                pending.Clear();
-                visited.Clear();
-                pending.Push((target, false));
-                while (pending.TryPop(out var step)) {
-                    if (!visited.Add(step) || !_writers.TryGetValue(step.Cell, out var prior)) continue;
-                    var current = step.Current || prior.Pass == Pass;
-                    if (current && prior.Sources.Contains(target)) {
-                        yield return target;
-                        break;
-                    }
-                    foreach (var source in prior.Sources) pending.Push((source, current));
-                }
-            }
-        }
-    }
-
-    private static void InvalidateEffect(Entity cell)
-    {
-        while (cell.IsValid) {
-            ref var data = ref ResolveCellUnchecked(cell);
-            if (Unsafe.IsNullRef(ref data)) return;
-            data.Invalidated = true;
-            cell = data.ParentEntity;
-        }
-    }
-
-    private static Entity ForwardingParent(Entity cell)
-    {
-        var parent = cell.GetUnchecked<Cell>().ParentEntity;
-        if (!parent.IsValid) return default;
-        foreach (ref readonly var slot in parent.GetUnchecked<Cell>().Slots.AsSpan()) {
-            var output = slot.Entity;
-            if (output != default && !output.ContainsUnchecked<Cell>()) return default;
-        }
-        return parent;
-    }
-
-    private void AbortEffects(Entity cell, int start, SubscriptionBinding? bindingMark)
-    {
-        while (_bindings is { } binding && binding != bindingMark) {
-            _bindings = binding.Next;
-            binding.Next = null;
-            binding.Abort();
-        }
-        while (cell.IsValid) {
-            for (var i = _effectSetups.Count - 1; i >= start; i--) {
-                var setup = _effectSetups[i];
-                if (setup.Version != 0 || setup.Cell != cell) continue;
-                setup.Effect.Abort();
-                _effectSetups.RemoveAt(i);
-            }
-            if (_bindings != null) DeferBindings();
-            if (_effectSetups.Count == 0) break;
-            start = 0;
-            cell = ForwardingParent(cell);
-        }
-    }
-
-    private void FinishInterruptedExpansion(Exception error)
-    {
-        DeferBindings();
-        HashSet<Entity>? waiting = null;
-        if (_effectSetups.Count != 0 && (_pendingWork.Count != 0 || _dirtyDepths.Count != 0)) {
-            waiting = [];
-            foreach (var pending in PendingCells()) {
-                var cell = pending;
-                while (cell.IsValid && waiting.Add(cell)) cell = ForwardingParent(cell);
-            }
-        }
-        CommitEffects(waiting);
-        DrainEffectCleanups(Outcome<Exception>.Failure(error)).ThrowFailure();
-    }
-
-    private void CommitEffects(HashSet<Entity>? waiting = null)
-    {
-        while (_bindings is { } binding) {
-            _bindings = binding.Next;
-            binding.Next = null;
-            binding.Commit();
-        }
-        if (_effectSetups.Count == 0) return;
-        try {
-            foreach (ref var setup in CollectionsMarshal.AsSpan(_effectSetups)) {
-                if (setup.Version != 0 || waiting?.Contains(setup.Cell) == true) continue;
-                _reconcilingCell = setup.Cell;
-                setup.Version = setup.Effect.Commit();
-            }
-        }
-        finally {
-            _reconcilingCell = default;
-        }
-    }
-
-    private Outcome<Exception> DrainEffectCleanups(Outcome<Exception> result)
-    {
-        while (_effectCleanups.Count != 0) {
-            var cleanups = TakeEffectBatch(ref _effectCleanups, ref _spareEffectCleanups);
-            var previous = _effectWrites?.Source ?? default;
-            try {
-                var actions = CollectionsMarshal.AsSpan(cleanups);
-                for (var index = actions.Length - 1; index >= 0; index--) {
-                    ref readonly var cleanup = ref actions[index];
-                    if (_effectWrites != null) _effectWrites.Source = FindRoot(cleanup.Cell);
-                    try {
-                        cleanup.Callback();
-                    }
-                    catch (Exception error) {
-                        InvalidateEffect(cleanup.Cell);
-                        result = result.Combine(Outcome<Exception>.Failure(error));
-                        result = RollbackNestedMount(cleanup.Cell, result);
-                    }
-                }
-            }
-            finally {
-                if (_effectWrites != null) _effectWrites.Source = previous;
-                ReturnEffectBatch(cleanups, ref _spareEffectCleanups);
-            }
-        }
-        return result;
-    }
-
-    private void DrainEffects()
-    {
-        if (_effectCleanups.Count == 0 && _effectSetups.Count == 0) return;
-
-        var result = DrainEffectCleanups(Outcome<Exception>.Success);
-        if (_effectSetups.Count != 0) {
-            List<Entity>? failed = null;
-            var setups = TakeEffectBatch(ref _effectSetups, ref _spareEffectSetups);
-            try {
-                foreach (ref readonly var setup in CollectionsMarshal.AsSpan(setups)) {
-                    if (setup.Version == IEffectSetup.NoSetup) continue;
-                    try {
-                        if (_effectWrites != null) _effectWrites.Source = FindRoot(setup.Cell);
-                        setup.Effect.RunSetup(setup.Version);
-                    }
-                    catch (Exception error) {
-                        InvalidateEffect(setup.Cell);
-                        result = result.Combine(Outcome<Exception>.Failure(error));
-                        if (_nestedMounts is { Count: > 0 }) {
-                            (failed ??= []).Add(setup.Cell);
-                        }
-                    }
-                }
-            }
-            finally {
-                if (_effectWrites != null) _effectWrites.Source = default;
-                ReturnEffectBatch(setups, ref _spareEffectSetups);
-            }
-            if (failed != null) {
-                foreach (var cell in failed) {
-                    result = RollbackNestedMount(cell, result);
-                }
-            }
-        }
-        if (!result.IsSuccess || _retirement != Retirement.None) result = DrainEffectCleanups(result);
-        result.ThrowIfFailed();
-    }
-
-    private static List<T> TakeEffectBatch<T>(ref List<T> pending, ref List<T>? spare)
-    {
-        // A callback can enqueue work or drain it recursively. Keep this batch detached.
-        var batch = pending;
-        pending = spare ?? [];
-        spare = null;
-        return batch;
-    }
-
-    private static void ReturnEffectBatch<T>(List<T> batch, ref List<T>? spare)
-    {
-        batch.Clear();
-        spare ??= batch;
     }
 
     public IReadOnlyList<ScheduleRegistry> GetSchedules<TLabel>()
@@ -1164,8 +865,8 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             _destroyDepth--;
             ReturnDestroyWorklist(worklist);
         }
-        if (!_flushing && _effectSetups.Count != 0) {
-            _effectSetups.RemoveAll(static setup => setup.Cell != default && !setup.Cell.IsValid);
+        if (!_flushing) {
+            _effects.RemoveAll(static setup => setup.Cell != default && !setup.Cell.IsValid);
         }
         if (_retirement == Retirement.Pending) result = FinishRetirement(result);
         result.ThrowIfFailed();

@@ -601,16 +601,16 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     internal bool Owns(AddonOwner owner)
     {
         foreach (var entry in Entries) {
-            if (entry.Owner == owner || Owns(entry.Disposable, owner)) return true;
+            if (entry.Owner == owner || FromResource(entry.Disposable)?.Owns(owner) == true) return true;
         }
         return false;
     }
 
-    internal static bool Owns(IDisposable? resource, AddonOwner owner)
+    internal static SystemStage? FromResource(IDisposable? resource)
         => resource switch {
-            SystemStage stage => stage.Owns(owner),
-            CompositeDisposable composite => composite.Children?.Owns(owner) == true,
-            _ => false
+            SystemStage stage => stage,
+            CompositeDisposable composite => composite.Children,
+            _ => null
         };
 
     internal void Dispose(bool deferWhileExecuting)
@@ -709,21 +709,18 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 static (in state) => state.system.Uninitialize(state.world));
     }
 
-    internal static bool NeedsDisposal(IDisposable? resource)
-        => resource is SystemStage { IsDisposed: false } or CompositeDisposable { Children: not null };
-
     private Outcome<Exception> DisposeResources(
         ReadOnlySpan<Entry> entries,
         Outcome<Exception> result)
     {
         for (var i = entries.Length - 1; i >= 0; i--) {
-            var resource = entries[i].Disposable;
+            if (entries[i].Disposable is not { } resource) continue;
             try {
                 if (resource is SystemStage child) child.Dispose(deferWhileExecuting: true);
-                else resource?.Dispose();
+                else resource.Dispose();
             }
             catch (Exception error) {
-                if (NeedsDisposal(resource)) World.DeferDisposal(resource!);
+                if (FromResource(resource) is { IsDisposed: false }) World.DeferDisposal(resource);
                 result = result.Combine(Outcome<Exception>.Failure(error));
             }
         }

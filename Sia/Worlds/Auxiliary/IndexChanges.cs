@@ -41,7 +41,7 @@ internal struct IndexChanges : IDisposable
     public readonly struct Release : IOperation
     {
         public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source)
-            => index.Remove(entity, null, false);
+            => index.Remove(entity, null, defer: false);
     }
 
     private const int InlineCapacity = 2;
@@ -56,48 +56,51 @@ internal struct IndexChanges : IDisposable
     private IndexChange[]? _buffer;
     private int _count;
 
-    private EntityMigrationHandler? _moving;
-    private int _notified;
+    private EntityMigrationHandler? _moveOutObservers;
+    private int _notifiedCount;
 
-    public readonly bool IsEmpty => _count == 0 && _moving is null;
+    public readonly bool IsEmpty => _count == 0 && _moveOutObservers is null;
 
-    public void NotifyMoveOut(Entity entity, IReactiveEntityHost destination, EntityMigrationHandler observers, WorldEntityOwner owner)
+    public void NotifyMoveOut(Entity entity, IReactiveEntityHost destination,
+        EntityMigrationHandler snapshot, scoped ref EntityMigrationHandler? subscriptions)
     {
-        _moving = observers;
-        if (observers.HasSingleTarget) {
-            _notified = 1;
-            observers(entity, destination);
+        _moveOutObservers = snapshot;
+        if (snapshot.HasSingleTarget) {
+            _notifiedCount = 1;
+            snapshot(entity, destination);
         }
         else {
-            foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
-                _notified++;
-                observer(entity, destination);
-            }
-        }
-        while (Volatile.Read(ref owner.MovedOut) is { } current && !ReferenceEquals(current, observers)) {
-            observers = current;
-            foreach (var observer in Delegate.EnumerateInvocationList(current)) {
-                if (observer.Target is not IEntityRemovalObserver || Contains(_moving, observer)) continue;
-                _moving += observer;
-                _notified++;
+            foreach (var observer in Delegate.EnumerateInvocationList(snapshot)) {
+                _notifiedCount++;
                 observer(entity, destination);
             }
         }
 
-        static bool Contains(EntityMigrationHandler observers, EntityMigrationHandler target)
-        {
-            foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
-                if (observer == target) return true;
+        while (Volatile.Read(ref subscriptions) is { } current && !ReferenceEquals(current, snapshot)) {
+            snapshot = current;
+            foreach (var observer in Delegate.EnumerateInvocationList(current)) {
+                if (observer.Target is not IEntityRemovalObserver || WasNotified(observer)) continue;
+                _moveOutObservers += observer;
+                _notifiedCount++;
+                observer(entity, destination);
             }
-            return false;
         }
+    }
+
+    private readonly bool WasNotified(EntityMigrationHandler target)
+    {
+        foreach (var observer in Delegate.EnumerateInvocationList(_moveOutObservers)) {
+            if (observer == target) return true;
+        }
+        return false;
     }
 
     public readonly void RestoreMove(Entity entity, IEntityHost destination, Exception error)
     {
-        if (_moving is null) return;
+        if (_moveOutObservers is null) return;
         var target = (IReactiveEntityHost)WorldHostUtils.ResolveOwner(destination);
-        var result = WorldEntityOwner.RestoreMembership(_moving, entity, target, Outcome<Exception>.Success, _notified);
+        var result = WorldEntityOwner.RestoreMembership(_moveOutObservers, entity, target,
+            Outcome<Exception>.Success, _notifiedCount);
         if (!result.IsSuccess) Outcome<Exception>.Failure(error).Combine(result).ThrowFailure();
     }
 
@@ -105,7 +108,7 @@ internal struct IndexChanges : IDisposable
     public void Prepare(Entity entity, IReactiveEntityHost? destination, scoped ReadOnlySpan<IEntityIndex> indexes)
     {
         foreach (var index in indexes) {
-            var change = index.Remove(entity, destination, true);
+            var change = index.Remove(entity, destination, defer: true);
             if (change.Commit is null && change.Notify is null) continue;
             if (_count < InlineCapacity) {
                 _inline[_count++] = change;

@@ -13,22 +13,8 @@ public readonly record struct DeferredEffectTerm<TDependencies, TResource>(
         in DeferredEffectTerm<TDependencies, TResource> self,
         ref GraphContext context)
     {
-        var reconciler = context.Reconciler;
-        var state = new EffectLifetime<TDependencies, TResource>(
-            reconciler,
-            self.Dependencies,
-            self.Setup,
-            self.Cleanup);
-        var node = reconciler.CreateNode(new EffectNode(state));
-        try {
-            state.ScheduleSetup();
-            context.SetSlot(node);
-        }
-        catch (Exception error) {
-            Outcome<Exception>.Failure(error)
-                .Attempt(() => reconciler.DestroySlot(node))
-                .ThrowFailure();
-        }
+        var state = new EffectLifetime<TDependencies, TResource>(context.Reconciler);
+        context.MountEffect(state, self);
     }
 
     public static void Reconcile(
@@ -44,7 +30,7 @@ public readonly record struct DeferredEffectTerm<TDependencies, TResource>(
 
         var state = (EffectLifetime<TDependencies, TResource>)
             node.GetUnchecked<EffectNode>().Cleanup;
-        state.Reconcile(next.Dependencies, next.Setup, next.Cleanup);
+        state.Reconcile(next);
         context.Advance();
     }
 }

@@ -369,11 +369,11 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
 
     private void Release(Entity entity, EntityState state, bool fromStorage)
     {
-        var result = Outcome<Exception>.Success;
+        Exception? failure = null;
         IndexChanges changes = default;
+        var result = Outcome<Exception>.Success;
         var sender = new ReleaseEventSender(entity, World.Dispatcher, ref result);
         World.BeginHostCallback();
-        Exception? failure = null;
         try {
             var customStorage = ManagedHost is null && NativeHost is null;
             if (customStorage && !fromStorage && InnerHost is IEntityRows<TEntity>) {
@@ -382,6 +382,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                 if (entity.IsValid) throw new InvalidOperationException("The storage did not release its row.");
                 return;
             }
+
             state.Release = EntityState.ReleaseStatus.Pending;
             var hasEvents = !TEntity.IsStandard || HasEntityEvents(state);
             if (hasEvents) {
@@ -393,24 +394,8 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             World.Count--;
             if (!hasEvents || entity.References(state)) state.Release = EntityState.ReleaseStatus.Notifying;
             var observers = OnEntityReleased;
-            if (observers is { HasSingleTarget: true }) {
-                try {
-                    observers(entity);
-                }
-                catch (Exception error) {
-                    sender.Record(error);
-                }
-            }
-            else if (observers is { }) {
-                foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
-                    try {
-                        observer(entity);
-                    }
-                    catch (Exception error) {
-                        sender.Record(error);
-                    }
-                }
-            }
+            if (observers != null) NotifyReleased(entity, observers, sender);
+
             try {
                 if (entity.References(state)) state.Release = EntityState.ReleaseStatus.Removing;
                 if (fromStorage) ((IEntityRows<TEntity>)InnerHost).ReleaseRow(entity);
@@ -449,31 +434,57 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         finally {
             changes.Dispose();
             if (entity.References(state)) state.Release = EntityState.ReleaseStatus.None;
-            _pendingReleases?.Complete(entity, World, failure);
-            World.EndHostCallback(failure);
+            if (_pendingReleases != null && _pendingReleases.Complete(entity) is { IsSuccess: false } completion) {
+                if (failure != null) completion = Outcome<Exception>.Failure(failure).Combine(completion);
+                completion.Attempt(World, static (in world) => world.EndHostCallback(null)).ThrowFailure();
+            }
+            else {
+                World.EndHostCallback(failure);
+            }
+        }
+    }
+
+    private static void NotifyReleased(Entity entity, EntityHandler observers, in ReleaseEventSender sender)
+    {
+        if (observers.HasSingleTarget) {
+            try {
+                observers(entity);
+            }
+            catch (Exception error) {
+                sender.Record(error);
+            }
+            return;
+        }
+        foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
+            try {
+                observer(entity);
+            }
+            catch (Exception error) {
+                sender.Record(error);
+            }
         }
     }
 
     void IWorldEntityHost.AfterRelease(Entity entity, Action callback)
-    {
-        var pending = _pendingReleases ??= new(ReleasePending);
-        var completions = pending.Completions ??= [];
-        completions[entity] = completions.GetValueOrDefault(entity) + callback;
-    }
+        => (_pendingReleases ??= new(ReleasePending)).AfterRelease(entity, callback);
 
     private sealed class PendingReleases(Action release) : Queue<(Entity Entity, bool FromStorage)>
     {
         public readonly Action Release = release;
-        public Dictionary<Entity, Action>? Completions;
+        private Dictionary<Entity, Action>? _completions;
 
-        public void Complete(Entity entity, World world, Exception? failure)
+        public void AfterRelease(Entity entity, Action callback)
         {
-            if (Completions == null || !Completions.Remove(entity, out var callbacks)) return;
+            _completions ??= [];
+            _completions[entity] = _completions.GetValueOrDefault(entity) + callback;
+        }
+
+        public Outcome<Exception> Complete(Entity entity)
+        {
             var result = Outcome<Exception>.Success;
+            if (_completions == null || !_completions.Remove(entity, out var callbacks)) return result;
             foreach (var callback in Delegate.EnumerateInvocationList(callbacks)) result = result.Attempt(callback);
-            if (result.IsSuccess) return;
-            if (failure != null) result = Outcome<Exception>.Failure(failure).Combine(result);
-            result.Attempt(world, static (in owner) => owner.EndHostCallback(null)).ThrowFailure();
+            return result;
         }
     }
 

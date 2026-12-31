@@ -1,6 +1,6 @@
-namespace Sia.Reactive;
-
 using System.Buffers;
+
+namespace Sia.Reactive;
 
 public readonly record struct Keyed<TKey, TSpec>(TKey Key, TSpec Props)
     where TKey : notnull
@@ -56,13 +56,13 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         ReadOnlySpan<Keyed<TKey, TSpec>> items,
         int slotIndex,
         ref GraphContext context,
-        bool track = false)
+        ExpansionChanges? changes = null)
         where TSpec : struct, ISpec, IEquatable<TSpec>
     {
         ValidateKeys(items);
         var stamp = ++Stamp;
         foreach (ref readonly var item in items) {
-            UpsertItem(item, stamp, slotIndex, ref context, track);
+            UpsertItem(item, stamp, slotIndex, ref context, changes);
         }
         return stamp;
     }
@@ -72,14 +72,13 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         ReadOnlySpan<TKey> removals,
         int slotIndex,
         ref GraphContext context,
-        bool track = false)
+        ExpansionChanges? changes = null)
         where TSpec : struct, ISpec, IEquatable<TSpec>
     {
         ValidateKeys(upserts);
         foreach (ref readonly var key in removals) {
-            Remove(context.Reconciler, key, track);
+            Remove(context.Reconciler, key, changes);
         }
-        // Retained keys may be absent from the patch.
         if (_patchOutput != context.Output) {
             foreach (var entry in ByKey.Values) {
                 if (entry.Cell.IsValid) context.TryReuseCell(entry.Cell);
@@ -87,7 +86,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             _patchOutput = context.Output;
         }
         foreach (ref readonly var item in upserts) {
-            UpsertItem(item, Stamp, slotIndex, ref context, track);
+            UpsertItem(item, Stamp, slotIndex, ref context, changes);
         }
     }
 
@@ -132,9 +131,9 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
     }
 
     public void RemoveStale(Reconciler reconciler, int stamp)
-        => RemoveStale(reconciler, stamp, false);
+        => RemoveStale(reconciler, stamp, null);
 
-    internal void RemoveStale(Reconciler reconciler, int stamp, bool track)
+    internal void RemoveStale(Reconciler reconciler, int stamp, ExpansionChanges? changes)
     {
         var staleKeys = _staleKeys;
         foreach (var (key, entry) in ByKey) {
@@ -145,8 +144,8 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         var result = Outcome<Exception>.Success;
         try {
             foreach (var key in staleKeys) {
-                result = result.Attempt((Index: this, reconciler, key, track),
-                    static (in item) => item.Index.Remove(item.reconciler, item.key, item.track));
+                result = result.Attempt((Index: this, reconciler, key, changes),
+                    static (in item) => item.Index.Remove(item.reconciler, item.key, item.changes));
             }
         }
         finally {
@@ -155,17 +154,16 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         result.ThrowIfFailed();
     }
 
-    private void Remove(Reconciler reconciler, TKey key, bool track)
+    private void Remove(Reconciler reconciler, TKey key, ExpansionChanges? changes)
     {
         if (!ByKey.Remove(key, out var entry) || !entry.Cell.IsValid) return;
-        if (!track) {
+        if (changes == null) {
             reconciler.DestroySlot(entry.Cell);
             return;
         }
-        reconciler.Track((ByKey, key, entry), static (owner, item, commit) => {
-            if (commit) owner.DestroySlot(item.entry.Cell);
-            else item.ByKey[item.key] = item.entry;
-        });
+        changes.Record((ByKey, key, entry),
+            static (_, saved) => saved.ByKey[saved.key] = saved.entry,
+            commit: static (owner, saved) => owner.DestroySlot(saved.entry.Cell));
     }
 
     void IRecyclableForEachCleanup.Reset()
@@ -182,7 +180,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         int stamp,
         int slotIndex,
         ref GraphContext context,
-        bool track)
+        ExpansionChanges? changes)
         where TSpec : struct, ISpec, IEquatable<TSpec>
     {
         if (ByKey.TryGetValue(item.Key, out var entry)
@@ -190,10 +188,9 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             if (context.TryReuseCell(cell)) {
                 ref var previous = ref cell.GetUnchecked<TSpec>();
                 if (!previous.Equals(item.Props)) {
-                    if (track) {
-                        context.Reconciler.Track((cell, previous, cell.GetUnchecked<Cell>().InDirty),
-                            static (_, saved, commit) => {
-                                if (commit) return;
+                    if (changes != null) {
+                        changes.Record((cell, previous, cell.GetUnchecked<Cell>().InDirty),
+                            static (_, saved) => {
                                 saved.cell.GetUnchecked<TSpec>() = saved.previous;
                                 saved.cell.GetUnchecked<Cell>().InDirty = saved.InDirty;
                             });
@@ -217,9 +214,8 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             context.Output);
         entry.Cell = created;
         entry.Stamp = stamp;
-        if (track) {
-            context.Reconciler.Track((ByKey, item.Key, created), static (owner, saved, commit) => {
-                if (commit) return;
+        if (changes != null) {
+            changes.Record((ByKey, item.Key, created), static (owner, saved) => {
                 saved.ByKey.Remove(saved.Key);
                 owner.DestroySlot(saved.created);
             });
@@ -255,10 +251,10 @@ public readonly record struct ForEachTerm<TKey, TSpec>(ReadOnlyMemory<Keyed<TKey
 
         var slotIndex = ctx.NextSlotIndex;
         var index = (EachIndex<TKey>)eachNode.GetUnchecked<EachNode>().Cleanup;
-        var track = ctx.IsNested<ForEachTerm<TKey, TSpec>>();
-        var stamp = index.Upsert(next.Items.Span, slotIndex, ref ctx, track);
+        var changes = ctx.ChangesFor<ForEachTerm<TKey, TSpec>>();
+        var stamp = index.Upsert(next.Items.Span, slotIndex, ref ctx, changes);
         if (index.ByKey.Count != next.Items.Length) {
-            index.RemoveStale(ctx.Reconciler, stamp, track);
+            index.RemoveStale(ctx.Reconciler, stamp, changes);
         }
         ctx.Advance();
     }

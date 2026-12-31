@@ -84,7 +84,7 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
         Entity output;
         if (entity is { IsValid: true } target) {
             TList.HandleTypes(new DiffHandler(prev.Components, next.Components, target,
-                ctx.IsNested<EntityTerm<TList, UnitTerm>>() ? ctx.Reconciler : null));
+                ctx.ChangesFor<EntityTerm<TList, UnitTerm>>()));
             ctx.Advance();
             output = target;
         }
@@ -102,7 +102,7 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
         }
     }
 
-    private readonly struct DiffHandler(in TList prev, in TList next, Entity target, Reconciler? journal)
+    private readonly struct DiffHandler(in TList prev, in TList next, Entity target, ExpansionChanges? changes)
         : IGenericTypeHandler
     {
         private readonly TList _prev = prev;
@@ -115,8 +115,8 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
             ref var prevComp = ref offset.Get(ref Unsafe.AsRef(in _prev));
             ref var nextComp = ref offset.Get(ref Unsafe.AsRef(in _next));
             if (!EqualityComparer<T>.Default.Equals(prevComp, nextComp)) {
-                journal?.Track((_target, Previous: _target.Get<T>()!), static (_, saved, commit) => {
-                    if (!commit && saved._target.IsValid) saved._target.Set(saved.Previous);
+                changes?.Record((Target: _target, Previous: _target.Get<T>()!), static (_, saved) => {
+                    if (saved.Target.IsValid) saved.Target.Set(saved.Previous);
                 });
                 _target.Set(nextComp);
             }

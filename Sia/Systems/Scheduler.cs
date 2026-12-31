@@ -13,6 +13,22 @@ public sealed class Scheduler : IAddon, IDisposable
         Executing
     }
 
+    private readonly ref struct LifecycleScope
+    {
+        public LifecycleScope(Scheduler scheduler)
+        {
+            (s_callbacks ??= new()).Push(scheduler);
+            scheduler._lifecycleCallbackDepth++;
+        }
+
+        public void Dispose()
+        {
+            var scheduler = s_callbacks!.Pop();
+            scheduler._lifecycleCallbackDepth--;
+            if (scheduler.IsIdle && !scheduler.IsDisposed) scheduler.CompactRegistrations();
+        }
+    }
+
     private sealed class ScheduleSlot(ScheduleLabel label)
     {
         public ScheduleLabel Label { get; } = label;
@@ -119,10 +135,10 @@ public sealed class Scheduler : IAddon, IDisposable
         return false;
     }
 
+    private bool IsIdle => _phase == SchedulerPhase.Idle && _lifecycleCallbackDepth == 0;
+
     internal string? DisposalErrorMessage
-        => _phase != SchedulerPhase.Idle || _lifecycleCallbackDepth != 0
-            ? "The scheduler cannot be disposed during a tick or lifecycle callback."
-            : null;
+        => IsIdle ? null : "The scheduler cannot be disposed during a tick or lifecycle callback.";
 
     [ThreadStatic] private static Stack<Scheduler>? s_callbacks;
     private readonly Dictionary<ScheduleLabel, ScheduleSlot> _slots = [];
@@ -196,10 +212,10 @@ public sealed class Scheduler : IAddon, IDisposable
         Func<Schedule, Schedule> configure)
     {
         EnsureCanConfigure();
-        var current = _slots.TryGetValue(label, out var existing)
-            ? existing.Schedule
-            : null;
-        var schedule = InvokeLifecycle(current ?? new Schedule(label), configure);
+        Schedule schedule;
+        using (new LifecycleScope(this)) {
+            schedule = configure(TryGet(label) ?? new Schedule(label));
+        }
         if (schedule.Label != label) {
             throw new ArgumentException(
                 "A schedule configuration cannot change its label.",
@@ -261,18 +277,16 @@ public sealed class Scheduler : IAddon, IDisposable
             }
         }
 
+        using var callback = new LifecycleScope(this);
         var state = new EntryRegistration(this, slot, entry);
         slot.Entries.Add(state);
         try {
             if (entry is SystemStage borrowed) (borrowed.Registrations ??= []).Add(state);
-            InvokeLifecycle((this, entry, label),
-                static (in (Scheduler Scheduler, IScheduleEntry Entry, ScheduleLabel Label) state)
-                    => state.Entry.OnAttached(state.Scheduler, state.Label));
+            entry.OnAttached(this, label);
         }
         catch {
             state.TryDeactivate(out _, out _);
             MarkEntriesForCompaction(slot);
-            if (_phase == SchedulerPhase.Idle && _lifecycleCallbackDepth == 0) CompactRegistrations();
             throw;
         }
         slot.Plan = null;
@@ -289,18 +303,16 @@ public sealed class Scheduler : IAddon, IDisposable
             }
         }
 
+        using var callback = new LifecycleScope(this);
         var state = new SourceRegistration(this, source);
         _sourceRegistrations.Add(state);
         _sourceSnapshot = null;
         try {
-            InvokeLifecycle((this, source),
-                static (in (Scheduler Scheduler, IScheduleSource Source) state)
-                    => state.Source.OnAttached(state.Scheduler));
+            source.OnAttached(this);
         }
         catch {
             state.TryDeactivate(out _);
             _sourcesNeedCompaction = true;
-            if (_phase == SchedulerPhase.Idle && _lifecycleCallbackDepth == 0) CompactRegistrations();
             throw;
         }
         return state;
@@ -431,12 +443,18 @@ public sealed class Scheduler : IAddon, IDisposable
         IsDisposed = true;
 
         var detachedEntries = new List<(IScheduleEntry Entry, ScheduleLabel Label)>();
+        var stages = new List<SystemStage>();
         foreach (var slot in _registrationOrder) {
             foreach (var registration in slot.Entries) {
                 if (registration.TryDeactivate(out var entry, out _)) {
                     detachedEntries.Add((entry, slot.Label));
                 }
             }
+            if (slot.Stage is { } stage) {
+                stages.Add(stage);
+                slot.Stage = null;
+            }
+            slot.Plan = null;
         }
 
         var detachedSources = new List<IScheduleSource>(_sourceRegistrations.Count);
@@ -444,15 +462,6 @@ public sealed class Scheduler : IAddon, IDisposable
             if (registration.TryDeactivate(out var source)) {
                 detachedSources.Add(source);
             }
-        }
-
-        var stages = new List<SystemStage>();
-        foreach (var slot in _registrationOrder) {
-            if (slot.Stage is { } stage) {
-                stages.Add(stage);
-                slot.Stage = null;
-            }
-            slot.Plan = null;
         }
 
         _slots.Clear();
@@ -469,14 +478,12 @@ public sealed class Scheduler : IAddon, IDisposable
             result = result.Attempt(_world, static (in world) => world.RetryDisposals());
         }
         foreach (var (entry, label) in detachedEntries) {
-            result = result.Attempt((this, entry, label),
-                static (in (Scheduler Scheduler, IScheduleEntry Entry, ScheduleLabel Label) state)
-                    => state.Scheduler.NotifyEntryDetached(state.Entry, state.Label));
+            result = result.Attempt((Scheduler: this, entry, label),
+                static (in item) => item.Scheduler.NotifyEntryDetached(item.entry, item.label));
         }
         foreach (var source in detachedSources) {
-            result = result.Attempt((this, source),
-                static (in (Scheduler Scheduler, IScheduleSource Source) state)
-                    => state.Scheduler.NotifySourceDetached(state.Source));
+            result = result.Attempt((Scheduler: this, source),
+                static (in item) => item.Scheduler.NotifySourceDetached(item.source));
         }
         foreach (var stage in stages) {
             result = ReleaseStage(stage, result);
@@ -513,7 +520,7 @@ public sealed class Scheduler : IAddon, IDisposable
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         _world.EnsureOwnerThread();
-        if (_phase != SchedulerPhase.Idle || _lifecycleCallbackDepth != 0) {
+        if (!IsIdle) {
             throw new InvalidOperationException(
                 "Scheduler ticks cannot be nested or started from a lifecycle callback.");
         }
@@ -552,8 +559,10 @@ public sealed class Scheduler : IAddon, IDisposable
             plan = AssemblePlan(slot, slot.Stage, previous?.EntryCount ?? slot.Entries.Count);
         }
         else {
-            var stage = InvokeLifecycle((schedule.Chain, World: _world),
-                static state => state.Chain.CreateStage(state.World));
+            SystemStage stage;
+            using (new LifecycleScope(this)) {
+                stage = schedule.Chain.CreateStage(_world);
+            }
             try {
                 plan = AssemblePlan(slot, stage, slot.Entries.Count);
                 slot.Stage = stage;
@@ -645,7 +654,10 @@ public sealed class Scheduler : IAddon, IDisposable
     }
 
     internal void Release(IDisposable resource)
-        => InvokeLifecycle(resource, static (in item) => item.Dispose());
+    {
+        using var callback = new LifecycleScope(this);
+        resource.Dispose();
+    }
 
     private Outcome<Exception> ReleaseStage(SystemStage stage, Outcome<Exception> result)
     {
@@ -697,49 +709,15 @@ public sealed class Scheduler : IAddon, IDisposable
         => _sourceSnapshot ??= [.. _sourceRegistrations.Where(static registration => registration.IsAttached)];
 
     private void NotifyEntryDetached(IScheduleEntry entry, ScheduleLabel label)
-        => InvokeLifecycle((this, entry, label),
-            static (in (Scheduler Scheduler, IScheduleEntry Entry, ScheduleLabel Label) state)
-                => state.Entry.OnDetached(state.Scheduler, state.Label));
+    {
+        using var callback = new LifecycleScope(this);
+        entry.OnDetached(this, label);
+    }
 
     private void NotifySourceDetached(IScheduleSource source)
-        => InvokeLifecycle((this, source),
-            static (in (Scheduler Scheduler, IScheduleSource Source) state)
-                => state.Source.OnDetached(state.Scheduler));
-
-    private TResult InvokeLifecycle<TState, TResult>(TState state, Func<TState, TResult> callback)
-        where TState : notnull
-        where TResult : notnull
     {
-        (s_callbacks ??= new()).Push(this);
-        _lifecycleCallbackDepth++;
-        try {
-            return callback(state);
-        }
-        finally {
-            EndLifecycleCallback();
-        }
-    }
-
-    private void InvokeLifecycle<TState>(in TState state, InAction<TState> callback)
-        where TState : notnull
-    {
-        (s_callbacks ??= new()).Push(this);
-        _lifecycleCallbackDepth++;
-        try {
-            callback(state);
-        }
-        finally {
-            EndLifecycleCallback();
-        }
-    }
-
-    private void EndLifecycleCallback()
-    {
-        s_callbacks!.Pop();
-        _lifecycleCallbackDepth--;
-        if (_lifecycleCallbackDepth == 0 && _phase == SchedulerPhase.Idle && !IsDisposed) {
-            CompactRegistrations();
-        }
+        using var callback = new LifecycleScope(this);
+        source.OnDetached(this);
     }
 
     private static ImmutableArray<ScheduleSlot> TopologicalSort(

@@ -39,10 +39,12 @@ public partial class World
     internal void DeferDisposal(IDisposable resource, Scheduler? scheduler = null)
     {
         scheduler ??= Scheduler.ActiveFor(this);
-        if (scheduler != null && (resource is PendingAddon addon && _addons[addon.Index] == scheduler
-            || GetOwner<Scheduler>() is { } owner && _addons[WorldAddonIndexer<Scheduler>.Index] == scheduler
-                && SystemStage.Owns(resource, owner))) {
-            scheduler = null;
+        if (scheduler != null) {
+            var releasesScheduler = resource is PendingAddon addon && _addons[addon.Index] == scheduler;
+            var releasesOwner = GetOwner<Scheduler>() is { } owner
+                && _addons[WorldAddonIndexer<Scheduler>.Index] == scheduler
+                && SystemStage.FromResource(resource)?.Owns(owner) == true;
+            if (releasesScheduler || releasesOwner) scheduler = null;
         }
         var pending = _pendingDisposals ??= [];
         for (var i = 0; i < pending.Count; i++) {
@@ -73,11 +75,12 @@ public partial class World
                     else owner.Release(resource);
                 }
                 catch (Exception error) {
-                    if (resource switch {
+                    var retry = resource switch {
                         PendingRelease output => output.Entity.IsValid,
-                        SubWorld child => !child.IsDisposed || child.World.HasPendingDisposals,
-                        _ => SystemStage.NeedsDisposal(resource)
-                    }) DeferDisposal(resource, owner);
+                        SubWorld child => child.NeedsDisposal,
+                        _ => SystemStage.FromResource(resource) is { IsDisposed: false }
+                    };
+                    if (retry) DeferDisposal(resource, owner);
                     result = result.Combine(Outcome<Exception>.Failure(error));
                 }
             }

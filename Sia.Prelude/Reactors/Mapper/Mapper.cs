@@ -19,7 +19,6 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
 
     protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
     {
-        // Group callbacks can reenter and must see the new mapping.
         ref var index = ref World.ComponentIndex<Sid<TId>>();
         index = OnEntityIdChanged + index;
         return QuerySubscription.Index(query, new Entries(this));
@@ -91,12 +90,7 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RemoveMap(Entity entity, in TId id)
     {
-        if (!_maps.Remove(id, out var removedEntity)) {
-            return;
-        }
-        if (removedEntity != entity) {
-            _maps[id] = removedEntity;
-        }
+        if (_maps.Remove(id, out var mapped) && mapped != entity) _maps[id] = mapped;
     }
 
     public bool ContainsKey(TId key)

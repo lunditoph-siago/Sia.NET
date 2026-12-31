@@ -41,19 +41,21 @@ public ref struct Hooks
     public HookRef<T> UseRef<T>(Func<T> factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
-        ref var cellData = ref _cell.GetUnchecked<Cell>();
-        var states = _states ??= cellData.States ??=
-            new StateCells(cellData.Expanded);
-        return states.NextRef(factory, static create => new HookRef<T>(create()));
+        return States.NextRef(factory, static create => new HookRef<T>(create()));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal T UseSubscription<T>(Func<Reconciler, T> factory)
-        where T : class, IEffectCleanup
-    {
-        ref var cellData = ref _cell.GetUnchecked<Cell>();
-        var states = _states ??= cellData.States ??= new StateCells(cellData.Expanded);
-        return states.NextRef(_reconciler, factory);
+    internal T NextEffect<T>(Func<Reconciler, T> factory)
+        where T : class, IDeferredEffect
+        => States.NextRef(_reconciler, factory);
+
+    private StateCells States {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get {
+            if (_states != null) return _states;
+            ref var cell = ref _cell.GetUnchecked<Cell>();
+            return _states = cell.States ??= new StateCells(cell.Expanded);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -65,9 +67,7 @@ public ref struct Hooks
     {
         ArgumentNullException.ThrowIfNull(setup);
         ArgumentNullException.ThrowIfNull(cleanup);
-        ref var cellData = ref _cell.GetUnchecked<Cell>();
-        var states = _states ??= cellData.States ??=
-            new StateCells(cellData.Expanded);
-        states.NextEffect(_reconciler, dependencies, setup, cleanup);
+        var effect = NextEffect(static owner => new EffectLifetime<TDependencies, TResource>(owner));
+        effect.Reconcile(new(dependencies, setup, cleanup));
     }
 }
