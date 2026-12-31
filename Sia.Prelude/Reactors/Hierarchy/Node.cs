@@ -16,20 +16,29 @@ public partial record struct Node<TTag>
     [Sia]
     public Entity? Parent {
         readonly get => _parent;
-        set {
-            _prevParent = _parent;
-            _parent = value;
+        set => _parent = value;
+    }
+
+    public readonly IReadOnlySet<Entity> Children {
+        get {
+            if (_children is not { } children || children.Generation != _generation) return ImmutableHashSet<Entity>.Empty;
+            children.Exposed = true;
+            return children;
         }
     }
 
-    public readonly IReadOnlySet<Entity> Children =>
-        _children ?? (IReadOnlySet<Entity>)ImmutableHashSet<Entity>.Empty;
+    internal sealed class ChildSet : HashSet<Entity>
+    {
+        public int Generation;
+        public bool Exposed;
+        public bool Retiring;
+    }
 
     internal bool _enabled = true;
-
-    internal Entity? _parent;
-    internal Entity? _prevParent;
-    internal HashSet<Entity>? _children;
+    internal int _generation;
+    private Entity? _parent;
+    internal Entity? _attachedParent;
+    internal ChildSet? _children;
 
     public Node() {}
 

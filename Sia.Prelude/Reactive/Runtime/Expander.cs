@@ -36,6 +36,7 @@ public sealed class Expander<TSpec, TState, TTree> : Expander
 
         try {
             if (prevTree.Mounted) {
+                ctx.RootTerm = typeof(TTree);
                 TTree.Reconcile(prevTree.Value, next, ref ctx);
             }
             else {

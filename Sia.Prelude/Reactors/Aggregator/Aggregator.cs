@@ -121,13 +121,25 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     private void ReleaseGroup(ref Aggregation<TId> aggr)
     {
         _groups.Remove(aggr.Id);
-        if (aggr._group is { } group) {
-            if (group.Count != 0) group.Clear();
-            _groupPool.Push(group);
-            aggr._group = null;
-        }
+        var group = aggr._group;
+        aggr._group = null;
         aggr.First = default;
         aggr.Aggregator = null;
+        if (group is null) return;
+        if (group.Count != 0) {
+            if (group.Retiring) {
+                EntitySet members = [.. group];
+                group.Clear();
+                CreateAggregationEntity(new() { Id = aggr.Id, First = members.First, _group = members });
+                return;
+            }
+            group.Clear();
+        }
+        if (!group.Exposed && group.Generation != uint.MaxValue) {
+            group.Generation++;
+            group.Retiring = false;
+            _groupPool.Push(group);
+        }
     }
 
     private void OnEntityIdChanged(Entity entity, Sid<TId> previous, Sid<TId> current)
@@ -263,9 +275,20 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
     {
         if (!entity.IsValid) return;
         ref var aggr = ref entity.GetOrNullRef<Aggregation<TId>>();
-        if (!Unsafe.IsNullRef(ref aggr) && aggr.Aggregator == this && aggr.Count == 0) {
-            ReleaseGroup(ref aggr);
+        if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this || aggr._group is not { Count: 0 } group) return;
+        if (World.Dispatcher.IsSending) {
+            static void Defer(AggregatorBase<TId> owner, Entity pending)
+                => owner.World.Dispatcher.RunAfterSend(() => owner.RemoveEmptyAggregation(pending));
+            Defer(this, entity);
+            return;
+        }
+        group.Retiring = true;
+        try {
             entity.Destroy();
+        }
+        catch {
+            group.Retiring = false;
+            throw;
         }
     }
 }

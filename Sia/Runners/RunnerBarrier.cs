@@ -77,6 +77,7 @@ public sealed class RunnerBarrier
                         result = result.Attempt(entry,
                             static (in CallbackEntry e) => e.Callback(e.UserData));
                     }
+                    if (barrier.ParticipantCount != 0) barrier.WaitForParticipants(ref result);
                     lock (this) {
                         count = _count;
                         if (index != count) continue;
@@ -117,6 +118,8 @@ public sealed class RunnerBarrier
 
     public Exception? Exception => _exception;
 
+    private const int ReturnRequested = int.MinValue;
+    private int _waiters;
     private Exception? _exception;
     private List<Exception>? _secondaryFailures;
     private int _callbackCompletionRequested;
@@ -146,12 +149,7 @@ public sealed class RunnerBarrier
         }
 
         // Join after submission so a handler can itself wait for a group of jobs.
-        try {
-            barrier.Wait(result);
-        }
-        finally {
-            s_ownedBarrierPool.Return(barrier);
-        }
+        barrier.Wait(result, returnToPool: true);
     }
 
     public void AddCallback(Action<object?> callback, object? userData = null)
@@ -201,9 +199,39 @@ public sealed class RunnerBarrier
         }
     }
 
-    public void Wait() => Wait(Outcome<Exception>.Success);
+    public void Wait() => Wait(Outcome<Exception>.Success, returnToPool: false);
 
-    private void Wait(Outcome<Exception> pending)
+    public void WaitAndReturn() => Wait(Outcome<Exception>.Success, returnToPool: !IsOwned);
+
+    private void Wait(Outcome<Exception> pending, bool returnToPool)
+    {
+        Interlocked.Increment(ref _waiters);
+        try {
+            if (ParticipantCount != 0) WaitForParticipants(ref pending);
+            var callbacks = _callbacks?.Invoke(this) ?? default;
+            if (Exception is { } error) {
+                pending = pending.Combine(Outcome<Exception>.Failure(error));
+                if (_secondaryFailures is { } failures) {
+                    List<Exception> errors = [pending.PrimaryError!, .. pending.SecondaryErrors, .. failures];
+                    if (callbacks.PrimaryError is { } cleanupError) {
+                        errors.Add(cleanupError);
+                        errors.AddRange(callbacks.SecondaryErrors.AsSpan());
+                    }
+                    throw new AggregateException(errors);
+                }
+            }
+            pending.Combine(callbacks).ThrowIfFailed();
+        }
+        finally {
+            if (returnToPool) Interlocked.Or(ref _waiters, ReturnRequested);
+            if (Interlocked.Decrement(ref _waiters) == ReturnRequested) {
+                _waiters = 0;
+                (IsOwned ? s_ownedBarrierPool : s_barrierPool).Return(this);
+            }
+        }
+    }
+
+    private void WaitForParticipants(ref Outcome<Exception> pending)
     {
 #if BROWSER
         var spinner = new SpinWait();
@@ -226,23 +254,9 @@ public sealed class RunnerBarrier
             }
         }
         finally {
-            // A nested waiter must not leave the owner waiting for another signal.
-            if (IsOwned) RemoveParticipants(1);
+            RemoveParticipants(1);
         }
 #endif
-        var callbacks = _callbacks?.Invoke(this) ?? default;
-        if (Exception is { } error) {
-            pending = pending.Combine(Outcome<Exception>.Failure(error));
-            if (_secondaryFailures is { } failures) {
-                List<Exception> errors = [pending.PrimaryError!, .. pending.SecondaryErrors, .. failures];
-                if (callbacks.PrimaryError is { } cleanupError) {
-                    errors.Add(cleanupError);
-                    errors.AddRange(callbacks.SecondaryErrors.AsSpan());
-                }
-                throw new AggregateException(errors);
-            }
-        }
-        pending.Combine(callbacks).ThrowIfFailed();
     }
 
     internal void RequestCallbackCompletion()
@@ -259,17 +273,5 @@ public sealed class RunnerBarrier
         }
 
         _callbacks?.Invoke(this);
-    }
-
-    public void WaitAndReturn()
-    {
-        try {
-            Wait();
-        }
-        finally {
-            if (!IsOwned) {
-                s_barrierPool.Return(this);
-            }
-        }
     }
 }

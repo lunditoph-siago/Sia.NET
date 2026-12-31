@@ -28,6 +28,8 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private readonly Dictionary<int, Queue<CellEntry>> _dirtyByDepth = [];
     private readonly PriorityQueue<Queue<CellEntry>, int> _dirtyDepths = new();
     private readonly List<CellEntry> _pendingWork = [];
+    private List<IChange>? _changes;
+    private int _changeCount;
     private List<PendingCleanup> _effectCleanups = [];
     private List<PendingSetup> _effectSetups = [];
     private List<PendingCleanup>? _spareEffectCleanups;
@@ -338,33 +340,70 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
+    private interface IChange
+    {
+        void Finish(Reconciler owner, bool commit);
+    }
+
+    private sealed class Change<T> : IChange
+    {
+        public T State = default!;
+        public Action<Reconciler, T, bool> Apply = null!;
+
+        public void Finish(Reconciler owner, bool commit)
+        {
+            var state = State;
+            State = default!;
+            Apply(owner, state, commit);
+        }
+    }
+
+    internal void Track<T>(in T state, Action<Reconciler, T, bool> apply)
+    {
+        _changes ??= [];
+        if (_changeCount == _changes.Count) _changes.Add(new Change<T>());
+        if (_changes[_changeCount] is not Change<T> change) {
+            _changes[_changeCount] = change = new Change<T>();
+        }
+        change.State = state;
+        change.Apply = apply;
+        _changeCount++;
+    }
+
+    internal Outcome<Exception> FinishChanges(Outcome<Exception> result)
+    {
+        var commit = result.IsSuccess;
+        for (var i = 0; i < _changeCount; i++) {
+            var change = _changes![commit ? i : _changeCount - 1 - i];
+            result = result.Attempt((Owner: this, change, commit),
+                static (in item) => item.change.Finish(item.Owner, item.commit));
+        }
+        _changeCount = 0;
+        return result;
+    }
+
     private void ExpandCell(Entity cell, Expander expander)
     {
         _reconcilingCell = cell;
         var mark = _pendingWork.Count;
-        var setups = _effectSetups.Count;
         try {
             expander.Expand(this, cell);
+            if (_changeCount != 0) FinishChanges(Outcome<Exception>.Success).ThrowIfFailed();
             ref var data = ref ResolveCell(cell);
             if (Unsafe.IsNullRef(ref data)) throw new ObjectDisposedException(nameof(Cell));
-            if (_effectSetups.Count != setups) {
-                foreach (ref var setup in CollectionsMarshal.AsSpan(_effectSetups)[setups..]) {
-                    setup.Version = setup.Effect.Commit();
-                }
-            }
             data.Expanded = true;
             data.Rebinding = false;
         }
         catch (Exception error) {
-            for (var i = setups; i < _effectSetups.Count; i++) _effectSetups[i].Effect.Abort();
-            _effectSetups.RemoveRange(setups, _effectSetups.Count - setups);
             _reconcilingCell = default;
+            var result = Outcome<Exception>.Failure(error);
+            AbortEffects(cell);
             ref var data = ref ResolveCell(cell);
             if (!Unsafe.IsNullRef(ref data)) {
                 data.Invalidated = true;
                 if (data.Rebinding) EnqueueDirty(cell, ref data);
             }
-            var result = RollbackNestedMount(cell, Outcome<Exception>.Failure(error));
+            result = RollbackNestedMount(cell, result);
             FinishRetirement(result).ThrowFailure();
         }
         finally {
@@ -705,6 +744,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                             }
                             catch (Exception error) {
                                 _rebuilding = null;
+                                AbortEffects(ScheduleOwner(registry));
                                 var result = RollbackNestedMount(ScheduleOwner(registry),
                                     Outcome<Exception>.Failure(error));
                                 if (registry.ScopeCount > 0) QueueRebuild(registry);
@@ -717,11 +757,13 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     }
                 }
                 catch (Exception error) {
+                    CommitEffects();
                     var result = DrainEffectCleanups(
                         Outcome<Exception>.Failure(error));
                     result.ThrowFailure();
                 }
 
+                CommitEffects();
                 if (_nestedMounts is { Count: > 0 } mounts && (_effectSetups.Count != 0 || _effectCleanups.Count != 0)) {
                     (_effectWrites ??= new()).Nested.UnionWith(mounts);
                 }
@@ -817,6 +859,39 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
+    private static void InvalidateEffect(Entity cell)
+    {
+        while (cell.IsValid) {
+            ref var data = ref ResolveCellUnchecked(cell);
+            if (Unsafe.IsNullRef(ref data)) return;
+            data.Invalidated = true;
+            cell = data.ParentEntity;
+        }
+    }
+
+    private void AbortEffects(Entity cell)
+    {
+        var root = FindRoot(cell);
+        for (var i = _effectSetups.Count - 1; i >= 0; i--) {
+            var setup = _effectSetups[i];
+            if (setup.Version != 0 || FindRoot(setup.Cell) != root) continue;
+            setup.Effect.Abort();
+            InvalidateEffect(setup.Cell);
+            _effectSetups.RemoveAt(i);
+        }
+    }
+
+    private void CommitEffects()
+    {
+        if (_effectSetups.Count == 0) return;
+        foreach (ref var setup in CollectionsMarshal.AsSpan(_effectSetups)) {
+            if (setup.Version != 0) continue;
+            _reconcilingCell = setup.Cell;
+            setup.Version = setup.Effect.Commit();
+        }
+        _reconcilingCell = default;
+    }
+
     private Outcome<Exception> DrainEffectCleanups(Outcome<Exception> result)
     {
         while (_effectCleanups.Count != 0) {
@@ -831,6 +906,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                         cleanup.Callback();
                     }
                     catch (Exception error) {
+                        InvalidateEffect(cleanup.Cell);
                         result = result.Combine(Outcome<Exception>.Failure(error));
                         result = RollbackNestedMount(cleanup.Cell, result);
                     }
@@ -859,6 +935,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                         setup.Effect.RunSetup(setup.Version);
                     }
                     catch (Exception error) {
+                        InvalidateEffect(setup.Cell);
                         result = result.Combine(Outcome<Exception>.Failure(error));
                         if (_nestedMounts is { Count: > 0 }) {
                             (failed ??= []).Add(setup.Cell);

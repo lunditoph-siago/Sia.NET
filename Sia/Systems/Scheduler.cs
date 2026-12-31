@@ -124,6 +124,7 @@ public sealed class Scheduler : IAddon, IDisposable
             ? "The scheduler cannot be disposed during a tick or lifecycle callback."
             : null;
 
+    [ThreadStatic] private static Stack<Scheduler>? s_callbacks;
     private readonly Dictionary<ScheduleLabel, ScheduleSlot> _slots = [];
     private readonly List<ScheduleSlot> _registrationOrder = [];
     private readonly List<ScheduleSlot> _executionOrder = [];
@@ -633,7 +634,15 @@ public sealed class Scheduler : IAddon, IDisposable
         return slot;
     }
 
-    internal bool IsInLifecycle => _lifecycleCallbackDepth != 0;
+    internal static Scheduler? ActiveFor(World world)
+    {
+        if (s_callbacks is { } callbacks) {
+            foreach (var scheduler in callbacks) {
+                if (scheduler._world == world) return scheduler;
+            }
+        }
+        return null;
+    }
 
     internal void Release(IDisposable resource)
         => InvokeLifecycle(resource, static (in item) => item.Dispose());
@@ -701,6 +710,7 @@ public sealed class Scheduler : IAddon, IDisposable
         where TState : notnull
         where TResult : notnull
     {
+        (s_callbacks ??= new()).Push(this);
         _lifecycleCallbackDepth++;
         try {
             return callback(state);
@@ -713,6 +723,7 @@ public sealed class Scheduler : IAddon, IDisposable
     private void InvokeLifecycle<TState>(in TState state, InAction<TState> callback)
         where TState : notnull
     {
+        (s_callbacks ??= new()).Push(this);
         _lifecycleCallbackDepth++;
         try {
             callback(state);
@@ -724,6 +735,7 @@ public sealed class Scheduler : IAddon, IDisposable
 
     private void EndLifecycleCallback()
     {
+        s_callbacks!.Pop();
         _lifecycleCallbackDepth--;
         if (_lifecycleCallbackDepth == 0 && _phase == SchedulerPhase.Idle && !IsDisposed) {
             CompactRegistrations();

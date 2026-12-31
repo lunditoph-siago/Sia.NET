@@ -37,15 +37,18 @@ internal sealed class EffectLifetime<TDependencies, TResource>
         if (_lifecycle.Mounted
                 && EqualityComparer<TDependencies>.Default.Equals(
                     _current.Dependencies, dependencies)) {
+            _pending = default;
             return;
         }
 
+        var queued = _pending.Setup != null;
         _pending = new(dependencies, setup, cleanup);
-        ScheduleSetup();
+        if (!queued) ScheduleSetup();
     }
 
     long IEffectSetup.Commit()
     {
+        if (_pending.Setup == null) return -1;
         ScheduleCleanup();
         _current = _pending;
         _pending = default;

@@ -29,6 +29,10 @@ public ref struct GraphContext(
         get => _cursor;
     }
 
+    internal Type? RootTerm;
+
+    internal readonly bool IsNested<T>() => RootTerm != null && RootTerm != typeof(T);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetSlot(Entity entity)
     {
@@ -40,7 +44,7 @@ public ref struct GraphContext(
 
     internal readonly void Rollback(Exception error)
     {
-        var result = Outcome<Exception>.Failure(error);
+        var result = Reconciler.FinishChanges(Outcome<Exception>.Failure(error));
         var slots = _slots;
         var owner = Reconciler;
         if (_overflow is { } indices) {

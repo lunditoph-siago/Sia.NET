@@ -11,6 +11,15 @@ internal interface IEntityRemovalObserver
 internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descriptor = null, ArrayPoolState? pool = null)
     : EntityOwner(host, descriptor, pool)
 {
+    private sealed class Creation
+    {
+        public Entity Entity;
+        public Delegate.InvocationListEnumerator<EntityHandler> Remaining;
+        public Creation? Nested;
+    }
+
+    [ThreadStatic] private static Creation? s_creation;
+
     private volatile IEntityIndex[]? _indexes;
 
     public bool HasIndexes => _indexes is not null;
@@ -21,6 +30,43 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
 
     internal bool HasMoveOutObservers => HasIndexes || Volatile.Read(ref MovedOut) is not null;
     internal bool HasMoveInObservers => HasIndexes || Volatile.Read(ref MovedIn) is not null;
+
+    internal static void NotifyCreated(Entity entity, EntityHandler observers)
+    {
+        var creation = s_creation ??= new();
+        while (creation.Entity != default) creation = creation.Nested ??= new();
+        creation.Entity = entity;
+        creation.Remaining = Delegate.EnumerateInvocationList(observers);
+        var result = Outcome<Exception>.Success;
+        try {
+            while (creation.Remaining.MoveNext()) {
+                try {
+                    creation.Remaining.Current(entity);
+                }
+                catch (Exception error) {
+                    result = result.Combine(Outcome<Exception>.Failure(error));
+                }
+            }
+        }
+        finally {
+            creation.Entity = default;
+            creation.Remaining = default;
+        }
+        result.ThrowIfFailed();
+    }
+
+    internal static bool IsCreationPending(Entity entity, IEntityRemovalObserver subscription)
+    {
+        for (var creation = s_creation; creation != null && creation.Entity != default; creation = creation.Nested) {
+            if (creation.Entity != entity) continue;
+            var remaining = creation.Remaining;
+            while (remaining.MoveNext()) {
+                if (remaining.Current.Target == subscription) return true;
+            }
+            break;
+        }
+        return false;
+    }
 
     internal void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
     {

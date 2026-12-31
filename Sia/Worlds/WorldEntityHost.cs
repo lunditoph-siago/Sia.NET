@@ -323,13 +323,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         World.Count++;
         if (OnEntityCreated is { } observers) {
             if (observers.HasSingleTarget) observers(entity);
-            else {
-                var result = Outcome<Exception>.Success;
-                foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
-                    result = result.Attempt((observer, entity), static (in item) => item.observer(item.entity));
-                }
-                result.ThrowIfFailed();
-            }
+            else WorldEntityOwner.NotifyCreated(entity, observers);
         }
         if (!entity.IsValid || (TEntity.IsStandard && !HasEntityEvents(state))) return;
         World.Dispatcher.Send<WorldEvents.Add>(entity);

@@ -98,9 +98,10 @@ internal sealed class EventActionState<TEvent, TCapture>
         ReactiveEventAction<TEvent, TCapture> action)
     {
         ThrowIfDisposed();
+        var queued = _pending.Action != null;
         _pendingTarget = target;
         _pending = new(capture, action);
-        ScheduleMount();
+        if (!queued) ScheduleMount();
     }
 
     long IEffectSetup.Commit()

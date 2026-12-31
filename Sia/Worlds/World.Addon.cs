@@ -347,15 +347,21 @@ public partial class World
         return false;
     }
 
+    private string? SchedulerDisposalError
+    {
+        get {
+            for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
+                if (_addons[i] is not { } addon) continue;
+                remaining--;
+                if (addon is Scheduler { DisposalErrorMessage: { } message }) return message;
+            }
+            return null;
+        }
+    }
+
     private void EnsureAddonsIdle(bool disposing)
     {
-        for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
-            if (_addons[i] is not { } addon) continue;
-            remaining--;
-            if (addon is Scheduler { DisposalErrorMessage: { } message }) {
-                throw new InvalidOperationException(message);
-            }
-        }
+        if (SchedulerDisposalError is { } message) throw new InvalidOperationException(message);
         if (!disposing) return;
         var children = _subWorlds;
         if (children.Length > 1) {

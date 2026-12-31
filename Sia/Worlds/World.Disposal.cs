@@ -38,11 +38,10 @@ public partial class World
 
     internal void DeferDisposal(IDisposable resource, Scheduler? scheduler = null)
     {
-        if (scheduler == null && TryGetAddon<Scheduler>(out var active) && active.IsInLifecycle) {
-            scheduler = active;
-        }
+        scheduler ??= Scheduler.ActiveFor(this);
         if (scheduler != null && (resource is PendingAddon addon && _addons[addon.Index] == scheduler
-            || GetOwner<Scheduler>() is { } owner && SystemStage.Owns(resource, owner))) {
+            || GetOwner<Scheduler>() is { } owner && _addons[WorldAddonIndexer<Scheduler>.Index] == scheduler
+                && SystemStage.Owns(resource, owner))) {
             scheduler = null;
         }
         var pending = _pendingDisposals ??= [];
@@ -60,7 +59,7 @@ public partial class World
         if (!HasPendingDisposals || _activeAddon >= 0 || _clearingAddons) return;
         if (Actor?.TryRunCleanup(this, static (in item) => item.RetryDisposals()) == true) return;
         using var tick = IsDisposed ? default : new Tick(this);
-        if (TryGetAddon<Scheduler>(out var scheduler) && scheduler.DisposalErrorMessage != null) return;
+        if (SchedulerDisposalError != null) return;
 
         using var lifecycle = new LifecycleScope(this);
         _retryingDisposals = true;
