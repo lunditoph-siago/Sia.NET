@@ -140,6 +140,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     private void Dispose(bool disposing)
     {
         WorldActor.DisposalScope ownership;
+        Tick tick;
         lock (_actorLifecycleLock) {
             if (IsDisposed) { return; }
 
@@ -152,9 +153,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
             ownership = new(_actor);
             try {
-                using var tick = disposing ? new Tick(this) : default;
-                if (disposing) EnsureLifecycleIdle();
-                IsDisposed = true;
+                tick = disposing ? new Tick(this) : default;
             }
             catch {
                 ownership.Dispose();
@@ -163,6 +162,10 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         }
 
         using (ownership) {
+            using (tick) {
+                if (disposing) EnsureLifecycleIdle(disposing: true);
+                IsDisposed = true;
+            }
             var result = Outcome<Exception>.Success
                 .Attempt(this, static (in world) => world.ClearHosts())
                 .Attempt(EntityStates, static (in states) => states.Retire())
@@ -184,6 +187,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     public void Dispose()
     {
+        if (HasPendingDisposals) RetryDisposals();
         Dispose(true);
         GC.SuppressFinalize(this);
     }
@@ -236,21 +240,35 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         }
     }
 
-    private void EnsureLifecycleIdle()
+    internal void CheckDisposal()
+    {
+        if (IsDisposed) return;
+        if (Actor is { IsCompleted: false } actor) {
+            actor.EnsureCanDrain();
+        }
+        else {
+            using var cleanup = new WorldActor.DisposalScope(Actor);
+            using var tick = new Tick(this);
+            EnsureLifecycleIdle();
+        }
+        foreach (var child in _subWorlds) child.World.CheckDisposal();
+    }
+
+    internal void EnsureCanDisposeChild()
+    {
+        using var cleanup = new WorldActor.DisposalScope(Actor);
+        using var tick = new Tick(this);
+        EnsureLifecycleIdle(disposing: true);
+    }
+
+    private void EnsureLifecycleIdle(bool disposing = false)
     {
         if (HostsInUse || _hostOperationDepth != 0 || _lifecycleDepth != 0
             || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
             || _clearingAddons || _activeAddon >= 0 || _initializingQueries.Count != 0) {
             throw new InvalidOperationException("Cannot change world ownership during lifecycle operations.");
         }
-        for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
-            if (_addons[i] is { } addon) {
-                remaining--;
-                if (addon is Scheduler { DisposalErrorMessage: { } message }) {
-                    throw new InvalidOperationException(message);
-                }
-            }
-        }
+        EnsureAddonsIdle(disposing);
     }
 
     internal void BindActor(WorldActor actor)

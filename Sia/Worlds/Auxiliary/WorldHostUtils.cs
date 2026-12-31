@@ -112,7 +112,8 @@ internal static class WorldHostUtils
             result = Outcome<Exception>.Failure(error);
         }
         result = result
-            .Attempt(host, static (in owner) => owner.World.Count -= owner.Count)
+            .Attempt((host, storage), static (in item) =>
+                item.host.World.Count -= item.storage is IEntityRows rows ? rows.Entities.Length : item.host.Count)
             .Attempt(storage, static (in inner) => inner.Dispose());
         if (candidates != null) {
             try {

@@ -80,6 +80,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
 
     public void Relay(IEventSender<TTarget, TEvent> receiver)
     {
+        if (Monitor.IsEntered(_relayLock)) throw new InvalidOperationException("Cannot relay the same channel recursively.");
         lock (_relayLock) {
             DoRelay(receiver);
         }
@@ -93,41 +94,14 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
 
         InterlockedXor(ref _swapTag, 1);
 
-        var deferredEventNode = _deferredEvents.First;
-        while (deferredEventNode != null) {
-            var nextNode = deferredEventNode.Next;
-            var (e, sender) = deferredEventNode.ValueRef;
-
-            if (!e.ShouldDefer(sender.Target)) {
-                relayingEvents.Add(
-                    new(relayingEvents.Count, GetEventPriority(e), sender));
-                _deferredEvents.Remove(deferredEventNode);
-            }
-
-            deferredEventNode = nextNode;
-        }
-
-        if (deferrableEventsToAdd.Count != 0) {
-            foreach (var entry in CollectionsMarshal.AsSpan(deferrableEventsToAdd)) {
-                var (e, sender) = entry;
-                if (e.ShouldDefer(sender.Target)) {
-                    _deferredEvents.AddLast(entry);
-                }
-                else {
-                    relayingEvents.Add(
-                        new(relayingEvents.Count, GetEventPriority(e), sender));
-                }
-            }
-            deferrableEventsToAdd.Clear();
+        if (_deferredEvents.Count != 0 || deferrableEventsToAdd.Count != 0) {
+            ProcessDeferredEvents(relayingEvents, deferrableEventsToAdd);
         }
 
         if (relayingEvents.Count != 0) {
             var span = CollectionsMarshal.AsSpan(relayingEvents);
             for (var i = 1; i < span.Length; i++) {
-                ref readonly var previous = ref span[i - 1];
-                ref readonly var current = ref span[i];
-                if (previous.Priority > current.Priority
-                    || (previous.Priority == current.Priority && previous.Index >= current.Index)) {
+                if (span[i - 1].Priority > span[i].Priority) {
                     relayingEvents.Sort(CompareEntries);
                     break;
                 }
@@ -141,10 +115,47 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
                 }
             }
             catch {
-                relayingEvents.RemoveRange(0, count);
+                RemoveDelivered(relayingEvents, count);
                 throw;
             }
             relayingEvents.Clear();
+        }
+
+        static void RemoveDelivered(List<EventEntry> events, int count)
+        {
+            events.RemoveRange(0, count);
+            var remaining = CollectionsMarshal.AsSpan(events);
+            for (var i = 0; i < remaining.Length; i++) {
+                remaining[i] = remaining[i] with { Index = i };
+            }
+        }
+    }
+
+    private void ProcessDeferredEvents(List<EventEntry> ready, List<DeferredEventEntry> incoming)
+    {
+        var node = _deferredEvents.First;
+        while (node != null) {
+            var next = node.Next;
+            var (e, sender) = node.ValueRef;
+            if (!e.ShouldDefer(sender.Target)) {
+                ready.Add(new(ready.Count, GetEventPriority(e), sender));
+                _deferredEvents.Remove(node);
+            }
+            node = next;
+        }
+
+        var entries = CollectionsMarshal.AsSpan(incoming);
+        var classified = 0;
+        try {
+            for (; classified < entries.Length; classified++) {
+                var entry = entries[classified];
+                var (e, sender) = entry;
+                if (e.ShouldDefer(sender.Target)) _deferredEvents.AddLast(entry);
+                else ready.Add(new(ready.Count, GetEventPriority(e), sender));
+            }
+        }
+        finally {
+            incoming.RemoveRange(0, classified);
         }
     }
 }

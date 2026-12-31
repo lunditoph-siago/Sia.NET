@@ -752,7 +752,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             if (registered.TryDisposeHost(host)) return;
         }
         ThrowIfGrowingRows();
-        if (Count != 0 && World is { } world && (world.HostCallbackDepth != 0 || world.Dispatcher.IsSending)) {
+        if (_entities.Count != 0 && World is { } world && (world.HostCallbackDepth != 0 || world.Dispatcher.IsSending)) {
             throw new InvalidOperationException("Cannot remove a host during entity callbacks or event dispatch.");
         }
         _disposed = true;
@@ -770,18 +770,26 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         if (_ownsEntityStates) {
             _entityStates?.Retire();
         }
-        if (Storage is ArrayBuffer<TEntity> array) {
-            array.DetachHost();
-            array.ClearRows();
-        }
-        else {
-            Storage.AsSpan()[..Storage.Count].Clear();
-            Storage.Count = 0;
-        }
-        Storage.Dispose();
+        var result = Outcome<Exception>.Success
+            .Attempt(this, static (in owner) => {
+                var storage = owner.Storage;
+                if (storage is ArrayBuffer<TEntity> array) {
+                    array.DetachHost();
+                    array.ClearRows();
+                }
+                else {
+                    storage.AsSpan()[..storage.Count].Clear();
+                    storage.Count = 0;
+                }
+            })
+            .Attempt(Storage, static (in storage) => storage.Dispose());
         World = null;
-        OnDisposed?.Invoke(this);
+        foreach (var observer in Delegate.EnumerateInvocationList(OnDisposed)) {
+            result = result.Attempt((observer, host: this), static (in item) => item.observer(item.host));
+        }
+        OnDisposed = null;
         GC.SuppressFinalize(this);
+        result.ThrowIfFailed();
     }
 
 }

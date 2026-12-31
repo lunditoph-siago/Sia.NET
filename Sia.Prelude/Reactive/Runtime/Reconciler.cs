@@ -64,15 +64,47 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         base.OnInitialize(world);
         using var lifecycle = new World.LifecycleScope(world);
         try {
-            var scheduler = world.AcquireAddon<Scheduler>();
-            _sourceRegistration = scheduler.RegisterSource(this);
-            _scheduler = scheduler;
+            BindScheduler(world.AcquireAddon<Scheduler>());
+            world.OnAddonCreated += OnAddonCreated;
         }
         catch (Exception error) {
             Outcome<Exception>.Failure(error)
                 .Attempt(() => base.OnUninitialize(world))
                 .ThrowFailure();
         }
+    }
+
+    private void OnAddonCreated(IAddon addon)
+    {
+        if (addon is Scheduler { IsDisposed: false } scheduler && _scheduler is { IsDisposed: true }) {
+            BindScheduler(scheduler);
+        }
+    }
+
+    private void BindScheduler(Scheduler scheduler)
+    {
+        var source = scheduler.RegisterSource(this);
+        try {
+            foreach (var registries in _schedules.Values) {
+                foreach (var registry in registries) {
+                    registry.Registration = scheduler.RegisterEntry(registry.Label, registry);
+                }
+            }
+        }
+        catch (Exception error) {
+            var result = Outcome<Exception>.Failure(error);
+            foreach (var registries in _schedules.Values) {
+                foreach (var registry in registries) {
+                    if (registry.Registration is { } registration) {
+                        registry.Registration = null;
+                        result = result.Attempt(registration, static (in item) => item.Dispose());
+                    }
+                }
+            }
+            result.Attempt(source, static (in item) => item.Dispose()).ThrowFailure();
+        }
+        _sourceRegistration = source;
+        _scheduler = scheduler;
     }
 
     public override void OnUninitialize(World world)
@@ -84,6 +116,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         if (_scheduler == null) return;
         using var lifecycle = new World.LifecycleScope(world);
         _retirement = Retirement.Pending;
+        world.OnAddonCreated -= OnAddonCreated;
         _scheduler = null;
         var source = _sourceRegistration;
         _sourceRegistration = null;
@@ -124,6 +157,13 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         return result;
     }
 
+    void IScheduleSource.OnAttached(Scheduler scheduler)
+    {
+        if (scheduler.World != World || scheduler.World == null || _retirement != Retirement.None) {
+            throw new InvalidOperationException("The schedule source does not belong to this scheduler's world.");
+        }
+    }
+
     void IScheduleSource.OnBeginTick() => Flush();
     void IScheduleSource.OnBeforeSchedule(ScheduleLabel label) => Flush();
 
@@ -131,6 +171,9 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     {
         if (_scheduler == null) throw new InvalidOperationException("The reconciler is not initialized.");
         World.EnsureOwnerThread();
+        if (_scheduler.IsDisposed && World.TryGetAddon<Scheduler>(out var scheduler) && !scheduler.IsDisposed) {
+            BindScheduler(scheduler);
+        }
     }
 
     public MountHandle<TSpec> Mount<TSpec>(in TSpec props)
@@ -203,10 +246,20 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     {
         using var lifecycle = new World.LifecycleScope(World);
         if (_reconcilingCell != default
-            || (_rebuilding is { } registry && FindRoot(ScheduleOwner(registry)) == cell)) {
+            || (_rebuilding is { } rebuilding && FindRoot(ScheduleOwner(rebuilding)) == cell)) {
             throw new InvalidOperationException(
                 "Reactive mounts cannot be unmounted while a spec is expanding "
                 + "or its tree is reconciling.");
+        }
+        if (World.AddonVersion != 0 && _schedules.Count != 0) {
+            foreach (var registries in _schedules.Values) {
+                foreach (var registry in registries) {
+                    if (FindRoot(ScheduleOwner(registry)) != cell) continue;
+                    foreach (var slot in registry.Slots) {
+                        if (slot.Runtime is { } runtime) World.EnsureCanDisposeStage(runtime);
+                    }
+                }
+            }
         }
         var operation = (Owner: this, Cell: cell, Identity: identity);
         var result = Outcome<Exception>.Success
@@ -589,13 +642,20 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         FlushCore();
     }
 
+    private bool HasPendingWork => _pendingWork.Count != 0
+        || _dirtyDepths.Count != 0
+        || _rebuildQueue.Count != 0
+        || _effectSetups.Count != 0
+        || _effectCleanups.Count != 0;
+
     private void FlushCore()
     {
-        if (_flushing) {
-            return;
-        }
+        if (_flushing) return;
+        var retry = World.HasPendingDisposals && _scheduler?.DisposalErrorMessage == null;
+        if (!retry && !HasPendingWork && _nestedMounts is not { Count: > 0 }) return;
         _flushing = true;
         try {
+            if (retry) World.RetryDisposals();
             for (var pass = 0; ; pass++) {
                 try {
                     while (true) {
@@ -655,13 +715,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                 if (_effectWrites != null) _effectWrites.Pass = pass;
                 DrainEffects();
 
-                if (_pendingWork.Count == 0
-                    && _dirtyDepths.Count == 0
-                    && _rebuildQueue.Count == 0
-                    && _effectSetups.Count == 0
-                    && _effectCleanups.Count == 0) {
-                    break;
-                }
+                if (!HasPendingWork) break;
                 if (pass + 1 >= MaxFlushPasses) {
                     var result = Outcome<Exception>.Failure(new InvalidOperationException(
                         $"Reactive flush did not settle after {MaxFlushPasses} "
@@ -847,7 +901,11 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                 throw;
             }
         }
-        var registry = new ScheduleRegistry(label);
+        if (_scheduler is { IsDisposed: true }) {
+            var replacement = World.AcquireAddon<Scheduler>();
+            if (_scheduler is { IsDisposed: true }) BindScheduler(replacement);
+        }
+        var registry = new ScheduleRegistry(label) { World = World };
         if (!_schedules.TryGetValue(labelType, out var registries)) {
             registries = [];
             _schedules.Add(labelType, registries);
@@ -1010,8 +1068,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                 result = result.Combine(Outcome<Exception>.Failure(error));
             }
             if (runtime != null) {
-                result = result.Attempt(runtime,
-                    static (in SystemStage stage) => stage.Dispose(deferWhileExecuting: true));
+                result = ReleaseRuntime(runtime, result);
             }
         }
         else if (entity.ContainsUnchecked<ScheduleNode>()) {
@@ -1192,7 +1249,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             var result = Outcome<Exception>.Failure(error);
             for (var i = built - 1; i >= 0; i--) {
                 if (registry.ScopeCount == 0 || slots[order[i]].Runtime == null) {
-                    result = result.Attempt(runtimes[i].Dispose);
+                    result = ReleaseRuntime(runtimes[i], result);
                 }
             }
             result.ThrowFailure();
@@ -1207,26 +1264,39 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         registry.Version++;
     }
 
-    private static void DisposeRegistry(ScheduleRegistry registry)
+    private Outcome<Exception> ReleaseRuntime(SystemStage runtime, Outcome<Exception> result)
+    {
+        try {
+            runtime.Dispose(deferWhileExecuting: true);
+        }
+        catch (Exception error) {
+            if (!runtime.IsDisposed) World.DeferDisposal(runtime);
+            return result.Combine(Outcome<Exception>.Failure(error));
+        }
+        return result;
+    }
+
+    private void DisposeRegistry(ScheduleRegistry registry)
     {
         registry.ScopeCount = 0;
+        registry.World = null;
+        var current = registry.CurrentPlan != null;
+        if (current) registry.InvalidatePlan();
+        var runtimes = registry.RuntimeOrder;
+        registry.RuntimeOrder = [];
         var result = Outcome<Exception>.Success.Attempt(registry,
             static (in item) => item.Registration?.Dispose());
         registry.Registration = null;
 
-        for (var i = registry.RuntimeOrder.Length - 1; i >= 0; i--) {
-            var runtime = registry.RuntimeOrder[i];
-            result = result.Attempt(runtime, static (in stage) => stage.Dispose(deferWhileExecuting: true));
-        }
-        for (var i = registry.Slots.Count - 1; i >= 0; i--) {
-            var runtime = registry.Slots[i].Runtime;
-            if (runtime is not null) {
-                result = result.Attempt(runtime, static (in stage) => stage.Dispose(deferWhileExecuting: true));
+        if (registry.Slots.Count != 0) {
+            var remaining = current ? null : registry.Slots.Select(static slot => slot.Runtime).ToHashSet();
+            for (var i = runtimes.Length - 1; i >= 0; i--) {
+                var runtime = runtimes[i];
+                if (remaining != null && !remaining.Contains(runtime)) continue;
+                result = ReleaseRuntime(runtime, result);
             }
+            registry.Slots.Clear();
         }
-        registry.Slots.Clear();
-        registry.RuntimeOrder = [];
-        registry.CurrentPlan = null;
         result.ThrowIfFailed();
     }
 

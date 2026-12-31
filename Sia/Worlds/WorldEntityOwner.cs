@@ -3,6 +3,11 @@ using System.Runtime.CompilerServices;
 
 namespace Sia;
 
+internal interface IEntityRemovalObserver
+{
+    void Restore(Entity entity, IReactiveEntityHost? destination, Delegate notification);
+}
+
 internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descriptor = null, ArrayPoolState? pool = null)
     : EntityOwner(host, descriptor, pool)
 {
@@ -21,7 +26,7 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
     {
         if (Volatile.Read(ref MovedOut) is { } observer) {
             using var move = state.BeginMove(entity);
-            observer(entity, destination);
+            changes.NotifyMoveOut(entity, destination, observer);
             if (!entity.References(state) || !ReferenceEquals(state.Host, Host)) {
                 throw new InvalidOperationException("Entity changed its host during its migration callback.");
             }
@@ -32,8 +37,37 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
     {
-        changes.PublishMove(entity, Indexes, source);
-        Volatile.Read(ref MovedIn)?.Invoke(entity, source);
+        var result = Outcome<Exception>.Success;
+        try {
+            changes.PublishMove(entity, Indexes, source);
+        }
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
+        }
+        var observers = Volatile.Read(ref MovedIn);
+        if (result.IsSuccess && observers is { HasSingleTarget: true }) {
+            observers(entity, source);
+            return;
+        }
+        foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
+            result = result.Attempt((observer, entity, source),
+                static (in item) => item.observer(item.entity, item.source));
+        }
+        result.ThrowIfFailed();
+    }
+
+    public static Outcome<Exception> RestoreMembership<THandler>(THandler? handlers,
+        Entity entity, IReactiveEntityHost? destination, Outcome<Exception> result, int notified = int.MaxValue)
+        where THandler : Delegate
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(handlers)) {
+            if (notified-- == 0) break;
+            if (handler.Target is IEntityRemovalObserver observer) {
+                result = result.Attempt((observer, entity, destination, handler),
+                    static (in item) => item.observer.Restore(item.entity, item.destination, item.handler));
+            }
+        }
+        return result;
     }
 
     public void AttachIndex(World world, IEntityIndex index,

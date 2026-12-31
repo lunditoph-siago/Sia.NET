@@ -14,6 +14,14 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     {
         private readonly IDisposable? _resource = Disposable;
 
+        internal SystemStage? Stage { private get; init; }
+        internal Action<WorldContext>? Run { get; private init; } = Action;
+
+        public Action<WorldContext>? Action {
+            get => Stage is { } stage && Run is { } run ? stage.Bind(run) : Run;
+            init => Run = value;
+        }
+
         public IDisposable? Disposable {
             get => _resource is AddonBinding binding ? binding.Resource : _resource;
             init => _resource = value;
@@ -22,18 +30,15 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         internal AddonOwner? Owner => (_resource as AddonBinding)?.Owner;
     }
 
-    private sealed class AddonBinding(SystemStage stage, ISystem system, Action<WorldContext>? action, IDisposable? resource) : IDisposable
+    private sealed class AddonBinding(ISystem system, Action<WorldContext>? action, IDisposable? resource) : IDisposable
     {
         public AddonOwner Owner { get; } = new();
         public IDisposable? Resource { get; } = resource;
 
         public void Execute(WorldContext context)
         {
-            stage.ValidateContext(context);
-            using var tick = new World.Tick(stage.World);
-            using var scope = new AddonSystemBase.Scope(system, stage.World, Owner);
-            if (stage._state == StageState.Executing) action!(context);
-            else stage.Execute(context, action);
+            using var scope = new AddonSystemBase.Scope(system, context.World, Owner);
+            action!(context);
         }
 
         public void Dispose() => Resource?.Dispose();
@@ -514,6 +519,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     public bool IsDisposed => _state == StageState.Disposed;
 
     internal ExecutionPlan Plan { get; }
+    internal List<ScheduleRegistration>? Registrations;
 
     private readonly Action<WorldContext>? _combinedAction;
     private StageState _state;
@@ -523,27 +529,29 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         world.EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         using var lifecycle = new World.LifecycleScope(world);
+        if (world.HasPendingDisposals) world.RetryDisposals();
         World = world;
         Plan = plan;
-        var entries = ImmutableArray.CreateBuilder<Entry>(plan.Entries.Length);
+        var entries = new Entry[plan.Entries.Length];
+        var count = 0;
         try {
             foreach (var entry in plan.Entries) {
                 var system = entry.Creator();
                 var action = CreateSystemAction(world, system, out var disposable);
                 if (system is AddonSystemBase) {
-                    var binding = new AddonBinding(this, system, action, disposable);
+                    var binding = new AddonBinding(system, action, disposable);
                     if (action != null) action = binding.Execute;
                     disposable = binding;
                 }
-                entries.Add(new(system, action, disposable));
+                entries[count++] = new(system, action, disposable) { Stage = this };
             }
         }
         catch (Exception compilationError) {
-            DisposeResources(entries, Outcome<Exception>.Failure(compilationError))
+            DisposeResources(entries.AsSpan(0, count), Outcome<Exception>.Failure(compilationError))
                 .ThrowFailure();
         }
 
-        Entries = entries.MoveToImmutable();
+        Entries = ImmutableCollectionsMarshal.AsImmutableArray(entries);
         _combinedAction = ComposeActions(world, Entries);
 
         for (var i = 0; i < Entries.Length; i++) {
@@ -571,8 +579,14 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     {
         ValidateContext(context);
         using var tick = new World.Tick(World);
-        Execute(context, Entries[index].Action);
+        Execute(context, Entries[index].Run);
     }
+
+    private Action<WorldContext> Bind(Action<WorldContext> run) => context => {
+        ValidateContext(context);
+        using var tick = new World.Tick(World);
+        Execute(context, run);
+    };
 
     private void ValidateContext(WorldContext context)
     {
@@ -600,18 +614,17 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
 
     internal void Dispose(bool deferWhileExecuting)
     {
-        if (IsDisposed) return;
+        if (IsDisposed) {
+            if (World.HasPendingDisposals) World.RetryDisposals();
+            return;
+        }
         using var cleanup = new WorldActor.DisposalScope(World.Actor);
-        if (_state == StageState.Idle) {
-            World.EnsureCanDisposeStage(this);
-            DisposeInitialized(Entries.Length);
-        }
-        else if (deferWhileExecuting) {
-            _state = StageState.DisposalPending;
-        }
-        else {
+        if (_state != StageState.Idle && !deferWhileExecuting) {
             throw new InvalidOperationException("Cannot dispose a system stage while it is executing.");
         }
+        World.EnsureCanDisposeStage(this);
+        if (_state == StageState.Idle) DisposeInitialized(Entries.Length);
+        else _state = StageState.DisposalPending;
     }
 
     public void Tick(CancellationToken cancellation = default)
@@ -668,38 +681,48 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
         var result = error is null
             ? Outcome<Exception>.Success
             : Outcome<Exception>.Failure(error);
+        if (Registrations is { } registrations) {
+            Registrations = null;
+            foreach (var registration in registrations) {
+                result = result.Attempt(registration, static (in item) => item.Dispose());
+            }
+        }
         if (initializedCount < entries.Length && entries[initializedCount].Owner is { } failedOwner) {
             using var scope = new AddonSystemBase.Scope(entries[initializedCount].System, world, failedOwner);
-            result = world.ReleaseStageAddons(failedOwner, result);
+            result = world.ReleaseStageAddons(entries[initializedCount].System, failedOwner, result);
         }
         for (var i = initializedCount - 1; i >= 0; i--) {
             var system = entries[i].System;
             if (entries[i].Owner is { } owner) {
                 using var scope = new AddonSystemBase.Scope(system, world, owner);
                 Uninitialize(system);
-                result = world.ReleaseStageAddons(owner, result);
+                result = world.ReleaseStageAddons(system, owner, result);
             }
             else Uninitialize(system);
         }
-        DisposeResources(entries, result).ThrowIfFailed();
+        DisposeResources(entries.AsSpan(), result).ThrowIfFailed();
 
         void Uninitialize(ISystem system)
             => result = result.Attempt((system, world),
                 static (in state) => state.system.Uninitialize(state.world));
     }
 
-    private static Outcome<Exception> DisposeResources<TEntries>(
-        TEntries entries,
+    internal static bool NeedsDisposal(IDisposable? resource)
+        => resource is SystemStage { IsDisposed: false } or CompositeDisposable { Children: not null };
+
+    private Outcome<Exception> DisposeResources(
+        ReadOnlySpan<Entry> entries,
         Outcome<Exception> result)
-        where TEntries : IReadOnlyList<Entry>
     {
-        for (var i = entries.Count - 1; i >= 0; i--) {
+        for (var i = entries.Length - 1; i >= 0; i--) {
             var resource = entries[i].Disposable;
-            if (resource is SystemStage child) {
-                result = result.Attempt(child, static (in stage) => stage.Dispose(deferWhileExecuting: true));
+            try {
+                if (resource is SystemStage child) child.Dispose(deferWhileExecuting: true);
+                else resource?.Dispose();
             }
-            else if (resource != null) {
-                result = result.Attempt(resource, static (in disposable) => disposable.Dispose());
+            catch (Exception error) {
+                if (NeedsDisposal(resource)) World.DeferDisposal(resource!);
+                result = result.Combine(Outcome<Exception>.Failure(error));
             }
         }
         return result;
@@ -709,8 +732,8 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     {
         if (entries.Length > 1) {
             var actions = entries
-                .Where(static entry => entry.Action != null)
-                .Select(static entry => entry.Action!)
+                .Where(static entry => entry.Run != null)
+                .Select(static entry => entry.Run!)
                 .ToArray();
 
             return actions.Length switch {
@@ -726,7 +749,7 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
                 }
             };
         }
-        return entries.IsEmpty ? null : entries[0].Action;
+        return entries.IsEmpty ? null : entries[0].Run;
     }
 
     private static Action<WorldContext>? CreateSystemAction(World world, ISystem system, out IDisposable? disposable)

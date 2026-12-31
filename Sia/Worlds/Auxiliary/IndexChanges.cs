@@ -56,7 +56,32 @@ internal struct IndexChanges : IDisposable
     private IndexChange[]? _buffer;
     private int _count;
 
-    public readonly bool IsEmpty => _count == 0;
+    private EntityMigrationHandler? _moving;
+    private int _notified;
+
+    public readonly bool IsEmpty => _count == 0 && _moving is null;
+
+    public void NotifyMoveOut(Entity entity, IReactiveEntityHost destination, EntityMigrationHandler observers)
+    {
+        _moving = observers;
+        if (observers.HasSingleTarget) {
+            _notified = 1;
+            observers(entity, destination);
+            return;
+        }
+        foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
+            _notified++;
+            observer(entity, destination);
+        }
+    }
+
+    public readonly void RestoreMove(Entity entity, IEntityHost destination, Exception error)
+    {
+        if (_moving is null) return;
+        var target = (IReactiveEntityHost)WorldHostUtils.ResolveOwner(destination);
+        var result = WorldEntityOwner.RestoreMembership(_moving, entity, target, Outcome<Exception>.Success, _notified);
+        if (!result.IsSuccess) Outcome<Exception>.Failure(error).Combine(result).ThrowFailure();
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Prepare(Entity entity, IReactiveEntityHost destination, scoped ReadOnlySpan<IEntityIndex> indexes)

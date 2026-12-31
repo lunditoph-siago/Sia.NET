@@ -75,6 +75,7 @@ internal static class WorldMigration<TEntity, TBuffer>
         }
         catch (Exception error) {
             failure = error;
+            if (entity.Owner == source.Owner) changes.RestoreMove(entity, target, error);
             throw;
         }
         finally {
@@ -118,6 +119,7 @@ internal static class WorldMigration<TEntity, TBuffer>
                 catch (Exception rollback) {
                     throw new AggregateException(error, rollback);
                 }
+                pending.RestoreMove(entity, sibling, error);
                 throw;
             }
         }

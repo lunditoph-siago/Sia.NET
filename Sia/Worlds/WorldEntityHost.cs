@@ -321,7 +321,16 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         var state = entity.GetStateUnchecked();
         state.Publish(Owner, state.Slot);
         World.Count++;
-        OnEntityCreated?.Invoke(entity);
+        if (OnEntityCreated is { } observers) {
+            if (observers.HasSingleTarget) observers(entity);
+            else {
+                var result = Outcome<Exception>.Success;
+                foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
+                    result = result.Attempt((observer, entity), static (in item) => item.observer(item.entity));
+                }
+                result.ThrowIfFailed();
+            }
+        }
         if (!entity.IsValid || (TEntity.IsStandard && !HasEntityEvents(state))) return;
         World.Dispatcher.Send<WorldEvents.Add>(entity);
         if (entity.IsValid) {
@@ -420,9 +429,10 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                     catch (Exception restoreError) {
                         sender.Record(restoreError);
                     }
+                    result = WorldEntityOwner.RestoreMembership(observers, entity, null, result);
                 }
             }
-            if (customStorage && hasEvents && !entity.IsValid) sender.Detach();
+            if ((customStorage || observers is not null) && !entity.IsValid) sender.Detach();
             result.ThrowIfFailed();
         }
         catch (Exception error) {
@@ -498,8 +508,13 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             else InnerHost.MoveOut(entity, destination);
             if (!changes.IsEmpty) World.StageIndexes(entity, changes);
         }
-        catch {
-            changes.Dispose();
+        catch (Exception error) {
+            try {
+                if (entity.Owner == Owner && state.Slot >= 0) changes.RestoreMove(entity, destination, error);
+            }
+            finally {
+                changes.Dispose();
+            }
             throw;
         }
     }
@@ -781,6 +796,11 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             WorldHostUtils.Dispose(this, InnerHost, in OnDisposed);
         }
         finally {
+            OnEntityCreated = null;
+            OnEntityReleased = null;
+            Owner.MovedOut = null;
+            Owner.MovedIn = null;
+            OnDisposed = null;
             Relinquish(InnerHost);
         }
     }
