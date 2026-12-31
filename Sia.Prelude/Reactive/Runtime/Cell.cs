@@ -6,6 +6,8 @@ public struct CellSlot(Entity entity = default)
 {
     private Entity _entity = entity.IsValid ? entity : default;
 
+    public readonly bool Expired => _entity != default && !_entity.IsValid;
+
     public Entity Entity {
         readonly get => _entity.IsValid ? _entity : default;
         set => _entity = value.IsValid ? value : default;
@@ -15,6 +17,21 @@ public struct CellSlot(Entity entity = default)
 public struct Cell
 {
     private EntityReference _parent;
+    private IEntityHost? _host;
+    private ulong _token;
+
+    internal void Bind(Entity entity)
+    {
+        var state = entity.GetStateUnchecked();
+        _host = state.Host;
+        _token = state.Token;
+    }
+
+    internal readonly bool Matches(Entity entity)
+    {
+        var state = entity.GetStateUnchecked();
+        return state.Token == _token && state.Host == _host;
+    }
 
     public NodeIdentity Identity { get; init; }
     public Entity? Parent {
@@ -35,6 +52,8 @@ public struct Cell
     public bool InDirty;
     public bool IsDestroying;
     public bool Expanded;
+    public bool Rebinding;
+    public bool Invalidated;
 }
 
 public struct PrevTree<TTree>

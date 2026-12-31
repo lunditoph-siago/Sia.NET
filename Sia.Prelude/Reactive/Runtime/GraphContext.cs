@@ -43,13 +43,14 @@ public ref struct GraphContext(
 
     internal readonly bool TryReuseCell(Entity child)
     {
-        ref var data = ref child.GetUnchecked<Cell>();
-        if (!data.Expanded) return false;
+        ref var data = ref Reconciler.ResolveCellUnchecked(child);
+        if (Unsafe.IsNullRef(ref data) || !data.Expanded) return false;
 
         // The inherited event target can change even when the child's props are equal.
         if (data.Output != Output) {
             data.Output = Output;
-            Reconciler.EnqueueDirty(child);
+            data.Rebinding = true;
+            Reconciler.EnqueueDirty(child, ref data);
         }
         return true;
     }

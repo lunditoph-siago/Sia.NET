@@ -11,19 +11,44 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public int Version { get; internal set; }
 
     public WorldDispatcher Dispatcher { get; }
-    public IWorldCommandQueue Commands => _commands;
+    public IWorldCommandQueue Commands {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get {
+            if (Volatile.Read(ref _commands) is { } commands) return commands;
+            var created = new WorldCommandQueue(this);
+            return Interlocked.CompareExchange(ref _commands, created, null) ?? created;
+        }
+    }
 
-    private readonly WorldCommandQueue _commands = new();
+    private const string NotOwnerMessage =
+        "World operations must run on the actor owner thread. " +
+        "Post a message to the WorldActor instead.";
+
+    private WorldCommandQueue? _commands;
     private int _tickThread;
     private bool _tickCommitted;
     private long _tickGeneration;
+    private int _lifecycleDepth;
+
+    internal readonly ref struct LifecycleScope
+    {
+        private readonly World _world;
+
+        public LifecycleScope(World world)
+        {
+            _world = world;
+            world._lifecycleDepth++;
+        }
+
+        public void Dispose() => _world._lifecycleDepth--;
+    }
 
     internal bool CanSkipTick {
         get {
             var thread = Volatile.Read(ref _tickThread);
             if (thread != 0) return thread == Environment.CurrentManagedThreadId;
             // A different thread could have drained the queue while entering its tick.
-            return _commands.IsEmpty && Volatile.Read(ref _tickThread) == 0;
+            return Volatile.Read(ref _commands) is not { IsEmpty: false } && Volatile.Read(ref _tickThread) == 0;
         }
     }
 
@@ -35,16 +60,26 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         public Tick(World world)
         {
             var thread = Environment.CurrentManagedThreadId;
-            if (Volatile.Read(ref world._tickThread) == thread) return;
+            if (Volatile.Read(ref world._tickThread) == thread) {
+                world.EnsureOwnerThread();
+                return;
+            }
             if (Interlocked.CompareExchange(ref world._tickThread, thread, 0) != 0) {
                 throw new InvalidOperationException("The world is ticking on another thread.");
+            }
+            var disposed = world.IsDisposed;
+            if (disposed || world.Actor is { IsOwnerThread: false }) {
+                Volatile.Write(ref world._tickThread, 0);
+                ObjectDisposedException.ThrowIf(disposed, world);
+                throw new InvalidOperationException(NotOwnerMessage);
             }
             Owner = world;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Commit()
         {
-            if (Owner is { } world) world._commands.Apply(world);
+            if (Owner is { } world) Volatile.Read(ref world._commands)?.Drain(world);
         }
 
         public void Dispose()
@@ -64,7 +99,6 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
         public TickScope(World world)
         {
-            ArgumentNullException.ThrowIfNull(world);
             world.EnsureOwnerThread();
             ObjectDisposedException.ThrowIf(world.IsDisposed, world);
             _tick = new Tick(world);
@@ -105,6 +139,8 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     private void Dispose(bool disposing)
     {
+        WorldActor.DisposalScope ownership;
+        Tick tick;
         lock (_actorLifecycleLock) {
             if (IsDisposed) { return; }
 
@@ -115,39 +151,43 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
                     "Call WorldActor.CompleteAndDispose(...) instead of World.Dispose() directly.");
             }
 
-            if (disposing) {
-                if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
-                    || _clearingAddons || _activeAddon >= 0) {
-                    throw new InvalidOperationException("Cannot dispose the world during host or addon lifecycle operations.");
-                }
-                for (int i = 0, addonAcc = 0; addonAcc < _addonCount; ++i) {
-                    if (_addons[i] is { } addon) {
-                        addonAcc++;
-                        if (addon is Scheduler { DisposalErrorMessage: { } message }) {
-                            throw new InvalidOperationException(message);
-                        }
-                    }
-                }
+            ownership = new(_actor);
+            try {
+                tick = disposing ? new Tick(this) : default;
             }
-            IsDisposed = true;
+            catch {
+                ownership.Dispose();
+                throw;
+            }
         }
 
-        var result = Outcome<Exception>.Success
-            .Attempt(ClearHosts)
-            .Attempt(EntityStates.Retire)
-            .Attempt(ClearAddons);
-        if (_pendingIndexes is not null) {
-            foreach (var changes in _pendingIndexes.Values) changes.Dispose();
-            _pendingIndexes = null;
+        using (ownership) {
+            using (tick) {
+                if (disposing) EnsureLifecycleIdle(disposing: true);
+                IsDisposed = true;
+            }
+            var result = Outcome<Exception>.Success
+                .Attempt(this, static (in world) => world.ClearHosts())
+                .Attempt(EntityStates, static (in states) => states.Retire())
+                .Attempt(this, static (in world) => world.ClearAddons());
+            if (_pendingIndexes is not null) {
+                foreach (var changes in _pendingIndexes.Values) changes.Dispose();
+                _pendingIndexes = null;
+            }
+            result = NotifyObservers(OnDisposed, this, result)
+                .Attempt(Dispatcher, static (in dispatcher) => dispatcher.Clear());
+            OnDisposed = null;
+            OnAddonCreated = null;
+            OnAddonRemoved = null;
+            OnEntityHostAdded = null;
+            OnEntityHostRemoved = null;
+            if (disposing) result.ThrowIfFailed();
         }
-        result = NotifyObservers(OnDisposed, this, result);
-        OnEntityHostAdded = null;
-        OnEntityHostRemoved = null;
-        if (disposing) result.ThrowIfFailed();
     }
 
     public void Dispose()
     {
+        if (HasPendingDisposals) RetryDisposals();
         Dispose(true);
         GC.SuppressFinalize(this);
     }
@@ -163,11 +203,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Send<TEvent>(Entity target, in TEvent e)
         where TEvent : IEvent
-    {
-        EnsureOwnerThread();
-        ThrowIfForeignEntity(target);
-        Dispatcher.Send(target, e);
-    }
+        => Dispatcher.Send(target, e);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Execute<TCommand>(Entity target, in TCommand command)
@@ -176,6 +212,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
+        using var operation = new LifecycleScope(this);
         command.Execute(this, target);
         Dispatcher.Publish(target, command);
     }
@@ -188,6 +225,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         EnsureOwnerThread();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ThrowIfForeignEntity(target);
+        using var operation = new LifecycleScope(this);
         command.Execute(this, target, ref component);
         Dispatcher.Publish(target, command);
     }
@@ -202,14 +240,45 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         }
     }
 
+    internal void CheckDisposal()
+    {
+        if (IsDisposed) return;
+        if (Actor is { IsCompleted: false } actor) {
+            actor.EnsureCanDrain();
+        }
+        else {
+            using var cleanup = new WorldActor.DisposalScope(Actor);
+            using var tick = new Tick(this);
+            EnsureLifecycleIdle();
+        }
+        foreach (var child in _subWorlds) child.World.CheckDisposal();
+    }
+
+    internal void EnsureCanDisposeChild()
+    {
+        using var cleanup = new WorldActor.DisposalScope(Actor);
+        using var tick = new Tick(this);
+        EnsureLifecycleIdle(disposing: true);
+    }
+
+    private void EnsureLifecycleIdle(bool disposing = false)
+    {
+        if (HostsInUse || _hostOperationDepth != 0 || _lifecycleDepth != 0
+            || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0
+            || _clearingAddons || _activeAddon >= 0 || _initializingQueries.Count != 0) {
+            throw new InvalidOperationException("Cannot change world ownership during lifecycle operations.");
+        }
+        EnsureAddonsIdle(disposing);
+    }
+
     internal void BindActor(WorldActor actor)
     {
         lock (_actorLifecycleLock) {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
-            if (_actor is not null && !ReferenceEquals(_actor, actor)) {
-                throw new InvalidOperationException(
-                    "The world is already bound to a different actor.");
-            }
+            if (_actor is not null) throw new InvalidOperationException("The world is already bound to an actor.");
+            using var tick = new Tick(this);
+            if (tick.Owner == null) throw new InvalidOperationException("The world is ticking.");
+            EnsureLifecycleIdle();
             Volatile.Write(ref _actor, actor);
         }
     }
@@ -232,11 +301,8 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void EnsureOwnerThread()
     {
-        var actor = Actor;
-        if (actor != null && !actor.IsOwnerThread) {
-            throw new InvalidOperationException(
-                "World operations must run on the actor owner thread. " +
-                "Post a message to the WorldActor instead.");
+        if (Actor is { IsOwnerThread: false }) {
+            throw new InvalidOperationException(NotOwnerMessage);
         }
     }
 

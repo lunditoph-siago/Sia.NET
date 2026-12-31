@@ -1,7 +1,42 @@
+using System.Runtime.CompilerServices;
+
 namespace Sia;
 
 internal static class WorldHostUtils
 {
+    private static readonly ConditionalWeakTable<IEntityHost, object> s_externalOwners = new();
+
+    public static void Claim<THost>(THost host, object owner, string parameter)
+        where THost : notnull, IEntityHost
+    {
+        if (typeof(THost).IsValueType) return;
+        var acquired = host is IEntityRows rows
+            ? Interlocked.CompareExchange(ref rows.Owner, owner, null) is null
+            : s_externalOwners.TryAdd(host, owner);
+        if (!acquired) throw new ArgumentException("The host already has an owner.", parameter);
+    }
+
+    public static void Relinquish<THost>(THost host)
+        where THost : notnull, IEntityHost
+    {
+        if (typeof(THost).IsValueType) return;
+        if (host is IEntityRows rows) Interlocked.Exchange(ref rows.Owner, null);
+        else s_externalOwners.Remove(host);
+    }
+
+    public static void DisposeRegistration(IReactiveEntityHost host)
+    {
+        try {
+            host.Dispose();
+        }
+        finally {
+            if (host is not IWorldEntityHost) Relinquish(host);
+        }
+    }
+
+    public static IEntityHost ResolveOwner(IEntityHost host)
+        => host is IEntityRows rows && rows.Owner is IWorldEntityHost owner ? owner : host;
+
     public readonly struct AddEventSender(Entity entity, WorldDispatcher dispatcher) : IGenericTypeHandler
     {
         public void Handle<T>()
@@ -38,6 +73,10 @@ internal static class WorldHostUtils
             catch (Exception error) {
                 Record(error);
             }
+        }
+
+        public void Detach()
+        {
             try {
                 dispatcher.DetachEntityListeners(entity);
             }
@@ -73,7 +112,8 @@ internal static class WorldHostUtils
             result = Outcome<Exception>.Failure(error);
         }
         result = result
-            .Attempt(host, static (in owner) => owner.World.Count -= owner.Count)
+            .Attempt((host, storage), static (in item) =>
+                item.host.World.Count -= item.storage is IEntityRows rows ? rows.Entities.Length : item.host.Count)
             .Attempt(storage, static (in inner) => inner.Dispose());
         if (candidates != null) {
             try {

@@ -279,15 +279,25 @@ public partial class World
         Exception? failure = null;
         try {
             var host = create(this);
-            ArgumentNullException.ThrowIfNull(host);
-            if (host.World is { } owner && !ReferenceEquals(owner, this)) {
+            if ((host.World is { } owner && !ReferenceEquals(owner, this))
+                || host is IWorldEntityHost { HasForeignStorage: true }) {
                 throw new ArgumentException("The host belongs to a different world.", nameof(create));
+            }
+            if (ReferenceEquals(host, _closingHost) || host.IsClosed) {
+                throw new ArgumentException("Cannot register a closing or closed host.", nameof(create));
             }
             var page = index / HostPageSize;
             if (page >= _hostPages.Length) {
                 Array.Resize(ref _hostPages, Math.Max(page + 1, _hostPages.Length * 2));
             }
             var entry = _hostPages[page] ??= new HostPage();
+            if (host is IWorldEntityHost wrapper) {
+                if (wrapper.RegistrationIndex >= 0) throw new ArgumentException("The host is already registered.", nameof(create));
+                wrapper.RegistrationIndex = index;
+            }
+            else {
+                WorldHostUtils.Claim(host, this, nameof(create));
+            }
             entry.Slots[index % HostPageSize] = (host, _hosts.Count);
             _hostKeys.Add(index);
             _hosts.Add(host);
@@ -311,7 +321,20 @@ public partial class World
         where THost : class, IReactiveEntityHost
         => ReleaseHost(WorldEntityHostIndexer<THost>.Index, null);
 
-    private bool ReleaseHost(int hostIndex, IReactiveEntityHost? expectedEmptyHost)
+    internal bool TryDisposeHost(IReactiveEntityHost host)
+    {
+        if (_clearingHosts || ReferenceEquals(_closingHost, host)) return false;
+        if (host is IWorldEntityHost wrapper) {
+            return wrapper.RegistrationIndex >= 0
+                && ReleaseHost(wrapper.RegistrationIndex, null, releaseEntities: false);
+        }
+        for (var i = 0; i < _hosts.Count; i++) {
+            if (ReferenceEquals(host, _hosts[i])) return ReleaseHost(_hostKeys[i], null, releaseEntities: false);
+        }
+        return false;
+    }
+
+    private bool ReleaseHost(int hostIndex, IReactiveEntityHost? expectedEmptyHost, bool releaseEntities = true)
     {
         EnsureOwnerThread();
         if (FindHost(hostIndex) is not { } host) return false;
@@ -322,6 +345,11 @@ public partial class World
         EnsureHostsCanBeReleased();
         Exception? failure = null;
         try {
+            if (!releaseEntities) {
+                _closingHost = host;
+                DetachHost(registration, Outcome<Exception>.Success).ThrowIfFailed();
+                return true;
+            }
             Entity[] entities;
             HostState.CallbackDepth++;
             try {
@@ -362,9 +390,7 @@ public partial class World
 
     public void ClearHosts()
     {
-        if (!IsDisposed) {
-            EnsureOwnerThread();
-        }
+        EnsureOwnerThread();
         EnsureHostsCanBeReleased();
 
         var hosts = _hosts.ToArray();
@@ -377,8 +403,9 @@ public partial class World
             InvalidateBatchObservers();
             var result = Outcome<Exception>.Success;
             foreach (var host in hosts) {
+                if (host is IWorldEntityHost wrapper) wrapper.RegistrationIndex = -1;
                 result = NotifyObservers(OnEntityHostRemoved, host, result);
-                result = result.Attempt(host, static (in detached) => detached.Dispose());
+                result = result.Attempt(host, static (in detached) => WorldHostUtils.DisposeRegistration(detached));
             }
             result.ThrowIfFailed();
         }
@@ -464,10 +491,11 @@ public partial class World
         slot = default;
         _hosts.RemoveAt(last);
         _hostKeys.RemoveAt(last);
+        if (registration.Host is IWorldEntityHost wrapper) wrapper.RegistrationIndex = -1;
         Version++;
         InvalidateBatchObservers();
         return NotifyObservers(OnEntityHostRemoved, registration.Host, result)
-            .Attempt(registration.Host, static (in host) => host.Dispose());
+            .Attempt(registration.Host, static (in host) => WorldHostUtils.DisposeRegistration(host));
     }
 
     private int ReleaseEmptyHosts(ReadOnlySpan<HostRegistration> hosts)

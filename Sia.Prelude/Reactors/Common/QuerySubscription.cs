@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace Sia.Reactors;
 
-public class QuerySubscription : IDisposable
+public class QuerySubscription : IDisposable, IEntityRemovalObserver
 {
     private const int InlineEntityCapacity = 16;
 
@@ -347,6 +347,17 @@ public class QuerySubscription : IDisposable
     private void HandleMovedIn(Entity entity, IReactiveEntityHost source)
     {
         if (IndexOfHost(source) < 0) {
+            HandleAdded(entity);
+        }
+    }
+
+    void IEntityRemovalObserver.Restore(Entity entity, IReactiveEntityHost? destination, Delegate notification)
+    {
+        if (destination == null) {
+            if (notification.Equals(_handleRemoved)) HandleAdded(entity);
+        }
+        else if (notification.Equals(_handleMovedOut) && IndexOfHost(destination) < 0
+            && GetPendingEntities()?.Contains(entity) != true) {
             HandleAdded(entity);
         }
     }

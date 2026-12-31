@@ -14,6 +14,26 @@ public sealed class WorldActor : IDisposable
     [ThreadStatic]
     private static Stack<(WorldActor Actor, bool HoldsWorker)>? s_enclosingActors;
 
+    internal readonly ref struct DisposalScope
+    {
+        private readonly WorldActor? _actor;
+
+        public DisposalScope(WorldActor? actor)
+        {
+            if (actor is null || actor.IsOwnerThread) return;
+            if (!actor.IsCompleted ||
+                Interlocked.CompareExchange(ref actor._ownerThreadId, Environment.CurrentManagedThreadId, 0) != 0) {
+                throw new InvalidOperationException("The actor is still running or another thread is cleaning up.");
+            }
+            _actor = actor;
+        }
+
+        public void Dispose()
+        {
+            if (_actor is not null) Volatile.Write(ref _actor._ownerThreadId, 0);
+        }
+    }
+
     private readonly ref struct ExecutionScope
     {
         private readonly WorldActor? _previousActor;
@@ -159,7 +179,6 @@ public sealed class WorldActor : IDisposable
 
     internal WorldActor(World world, ActorRuntime? runtime)
     {
-        ArgumentNullException.ThrowIfNull(world);
         World = world;
         _runtime = runtime;
         world.BindActor(this);
@@ -167,8 +186,6 @@ public sealed class WorldActor : IDisposable
 
     public void Post(IWorldMessage message)
     {
-        ArgumentNullException.ThrowIfNull(message);
-
         lock (_gate) {
             if (IsCompleted || Failure != null || (Volatile.Read(ref _completePosted) != 0 && !IsOwnerThread)) {
                 throw new ObjectDisposedException(nameof(WorldActor));
@@ -178,6 +195,16 @@ public sealed class WorldActor : IDisposable
             }
             _mailbox.Enqueue(message);
             TryScheduleUnderLock();
+        }
+    }
+
+    internal bool TryPostCleanup(IWorldMessage cleanup)
+    {
+        lock (_gate) {
+            if (IsCompleted) return false;
+            _mailbox.Enqueue(cleanup);
+            if (Failure == null) TryScheduleUnderLock();
+            return true;
         }
     }
 
@@ -225,13 +252,17 @@ public sealed class WorldActor : IDisposable
 
         var context = new WorldContext(World, cancellation);
         var completionSeen = false;
-        Exception? failure = null;
+        Exception failure;
 
         try {
             while (true) {
                 if (!_mailbox.TryDequeue(out var message)) {
                     if (completionSeen) {
-                        break;
+                        lock (_gate) {
+                            if (_mailbox.TryPeek(out _)) continue;
+                            CompleteUnderLock();
+                        }
+                        return;
                     }
                     if (!_mailbox.Dequeue(out message)) continue;
                 }
@@ -262,14 +293,7 @@ public sealed class WorldActor : IDisposable
         catch (Exception error) {
             failure = error;
         }
-        finally {
-            if (failure is null) {
-                lock (_gate) { CompleteUnderLock(); }
-            }
-            else {
-                Fail(failure);
-            }
-        }
+        Fail(failure);
     }
 
     internal void ProcessBatch()
@@ -402,17 +426,19 @@ public sealed class WorldActor : IDisposable
         }
 
         using var execution = new ExecutionScope(this);
-        try {
-            var result = Outcome<Exception>.Failure(error);
-            while (_mailbox.TryDequeue(out var message)) {
-                result = result.Attempt((message, error), static (in entry) => entry.message.Reject(entry.error));
+        var result = Outcome<Exception>.Failure(error);
+        while (true) {
+            IWorldMessage? message;
+            lock (_gate) {
+                if (!_mailbox.TryDequeue(out message)) {
+                    if (!result.SecondaryErrors.IsDefaultOrEmpty) {
+                        Volatile.Write(ref _failure, new AggregateException([error, ..result.SecondaryErrors]));
+                    }
+                    CompleteUnderLock();
+                    return;
+                }
             }
-            if (!result.SecondaryErrors.IsDefaultOrEmpty) {
-                Volatile.Write(ref _failure, new AggregateException([error, ..result.SecondaryErrors]));
-            }
-        }
-        finally {
-            lock (_gate) { CompleteUnderLock(); }
+            result = result.Attempt((message, error), static (in entry) => entry.message.Reject(entry.error));
         }
     }
 
@@ -436,6 +462,7 @@ public sealed class WorldActor : IDisposable
         if (Volatile.Read(ref _completed) != 0) {
             return;
         }
+        Volatile.Write(ref _ownerThreadId, 0);
         Volatile.Write(ref _completed, 1);
         _completion.Set();
         _runtime?.OnActorCompleted(this);
@@ -447,14 +474,20 @@ public sealed class WorldActor : IDisposable
     public bool WaitForCompletion(TimeSpan timeout)
         => WaitForCompletion(ToTimeout(timeout), complete: false);
 
-    private bool WaitForCompletion(int timeout, bool complete)
+    internal bool EnsureCanDrain()
     {
-        var canBlock = timeout > 0 || timeout == Timeout.Infinite;
         var holdsRuntimeWorker = false;
-        if ((complete || canBlock) && !IsCompleted
+        if (!IsCompleted
             && (IsOwnerThread || BlocksShutdownWait(_runtime, this, out holdsRuntimeWorker))) {
             throw new InvalidOperationException("An actor cannot wait for its own completion.");
         }
+        return holdsRuntimeWorker;
+    }
+
+    private bool WaitForCompletion(int timeout, bool complete)
+    {
+        var canBlock = timeout > 0 || timeout == Timeout.Infinite;
+        var holdsRuntimeWorker = (complete || canBlock) && EnsureCanDrain();
 
 #if !BROWSER
         if (canBlock && !IsCompleted && _runtime is { } blockingRuntime
@@ -500,12 +533,17 @@ public sealed class WorldActor : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    public void CompleteAndDispose(TimeSpan timeout)
+    internal void Drain(TimeSpan timeout)
     {
         if (!WaitForCompletion(ToTimeout(timeout), complete: true)) {
             throw new TimeoutException(
                 $"WorldActor did not drain within {timeout}.");
         }
+    }
+
+    public void CompleteAndDispose(TimeSpan timeout)
+    {
+        Drain(timeout);
         Outcome<Exception>.Success.Attempt(ThrowIfFailed).Attempt(World.Dispose).ThrowIfFailed();
     }
 }

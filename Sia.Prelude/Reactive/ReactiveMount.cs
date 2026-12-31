@@ -26,15 +26,15 @@ public readonly struct ReactiveMount<TProps>
     public State<T> GetState<T>(int index = 0)
         where T : struct
     {
-        var cell = _handle.Cell.GetUnchecked<Cell>();
-        var states = cell.States
+        var cell = _handle.Cell;
+        var states = cell.GetUnchecked<Cell>().States
             ?? throw new InvalidOperationException(
                 $"Component has no state cells. "
                 + "Ensure hooks.UseState is called unconditionally in Render.");
         return new State<T>(
             states.PeekState<T>(index),
             _handle.Owner,
-            _handle.Cell,
+            cell,
             _handle.Identity);
     }
 }

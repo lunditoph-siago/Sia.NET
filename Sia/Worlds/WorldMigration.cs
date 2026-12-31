@@ -75,6 +75,7 @@ internal static class WorldMigration<TEntity, TBuffer>
         }
         catch (Exception error) {
             failure = error;
+            if (entity.Owner == source.Owner) changes.RestoreMove(entity, target, error);
             throw;
         }
         finally {
@@ -89,31 +90,45 @@ internal static class WorldMigration<TEntity, TBuffer>
     {
         var state = rows.ValidateRow(entity);
         state.EnsureCanMigrate();
-        var host = state.Host!;
+        var owner = state.Owner!;
+        var host = owner.Host;
         var world = host.World;
-        world?.BeginHostOperation();
+        world?.BeginHostCallback();
         Exception? operationFailure = null;
         try {
             IEntityHost<T> sibling;
             state.NotifyingMigration = true;
-            world?.BeginHostCallback();
             try {
                 using var move = state.BeginMove(entity);
                 sibling = host.GetSiblingHost<T>();
             }
             finally {
                 state.NotifyingMigration = false;
-                world?.EndHostCallback(null);
             }
-            host.MoveOut(entity, sibling);
-            sibling.MoveIn(entity, data, host);
+            var slot = rows.ValidateRow(entity).Slot;
+            var original = rows.ReadRow(slot);
+            try {
+                host.MoveOut(entity, sibling);
+                sibling.MoveIn(entity, data, host);
+            }
+            catch (Exception error) when (state.Move == EntityState.MoveStatus.MovedOut && entity.Owner == owner) {
+                using var pending = world?.TakeIndexes(entity) ?? default;
+                try {
+                    rows.RestoreRow(entity, owner, slot, original);
+                }
+                catch (Exception rollback) {
+                    throw new AggregateException(error, rollback);
+                }
+                pending.RestoreMove(entity, sibling, error);
+                throw;
+            }
         }
         catch (Exception error) {
             operationFailure = error;
             throw;
         }
         finally {
-            world?.EndHostOperation(operationFailure);
+            world?.EndHostCallback(operationFailure);
         }
     }
 }

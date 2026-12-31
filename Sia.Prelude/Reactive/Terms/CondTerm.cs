@@ -19,24 +19,14 @@ public readonly record struct CondTerm<TTerm>(bool Condition, TTerm Term)
     public static void Reconcile(
         in CondTerm<TTerm> prev, in CondTerm<TTerm> next, ref GraphContext ctx)
     {
-        if (prev.Condition) {
-            if (next.Condition) {
-                if (TTerm.SlotCount > 0 && !ctx.PeekSlot().IsValid) {
-                    ctx.RemountRange(TTerm.SlotCount);
-                    Mount(next, ref ctx);
-                    return;
-                }
-                TTerm.Reconcile(prev.Term, next.Term, ref ctx);
-            }
-            else {
-                ctx.DestroyRange(TTerm.SlotCount);
-            }
+        if (!prev.Condition) {
+            Mount(next, ref ctx);
         }
         else if (next.Condition) {
-            TTerm.Mount(next.Term, ref ctx);
+            TTerm.Reconcile(prev.Term, next.Term, ref ctx);
         }
         else {
-            ctx.Skip(TTerm.SlotCount);
+            ctx.DestroyRange(TTerm.SlotCount);
         }
     }
 }
