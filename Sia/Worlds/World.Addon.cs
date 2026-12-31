@@ -89,7 +89,7 @@ public partial class World
     public TAddon AddAddon<TAddon>(Func<TAddon> create, AddonOwner? owner)
         where TAddon : class, IAddon
     {
-        EnsureOwnerThread();
+        if (!IsOwnerThread) throw new InvalidOperationException(NotOwnerMessage);
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
@@ -211,20 +211,20 @@ public partial class World
         return page < _addonPages.Length ? _addonPages[page]?[index % AddonPageSize].Owner : null;
     }
 
-    internal void EnsureCanDisposeScheduler(Scheduler scheduler)
+    internal void PrepareSchedulerDisposal(Scheduler scheduler)
     {
         if (_addonGroups is { Count: > 0 } && GetOwner<SubWorldAddon>() is { } owner && scheduler.Owns(owner)) {
             ((SubWorldAddon)_addons[WorldAddonIndexer<SubWorldAddon>.Index]!).SubWorld.PrepareDisposal();
         }
     }
 
-    internal void EnsureCanDisposeStage(SystemStage stage)
+    internal void PrepareStageDisposal(SystemStage stage)
     {
         if (_addonGroups is not { Count: > 0 }) return;
         if (GetOwner<Scheduler>() is { } owner && stage.Owns(owner)) {
             var scheduler = (Scheduler)_addons[WorldAddonIndexer<Scheduler>.Index]!;
             if (scheduler.DisposalErrorMessage is { } message) throw new InvalidOperationException(message);
-            EnsureCanDisposeScheduler(scheduler);
+            PrepareSchedulerDisposal(scheduler);
         }
         if (GetOwner<SubWorldAddon>() is { } childOwner && stage.Owns(childOwner)) {
             ((SubWorldAddon)_addons[WorldAddonIndexer<SubWorldAddon>.Index]!).SubWorld.PrepareDisposal();
@@ -319,7 +319,7 @@ public partial class World
     {
         if (addon is Scheduler scheduler) {
             if (scheduler.DisposalErrorMessage is { } message) throw new InvalidOperationException(message);
-            EnsureCanDisposeScheduler(scheduler);
+            PrepareSchedulerDisposal(scheduler);
         }
         else if (addon is SubWorldAddon child) {
             child.SubWorld.PrepareDisposal();
@@ -399,10 +399,8 @@ public partial class World
         }
     }
 
-    private void EnsureAddonsIdle(bool disposing)
+    private void PrepareSubWorlds()
     {
-        if (SchedulerDisposalError is { } message) throw new InvalidOperationException(message);
-        if (!disposing) return;
         var children = _subWorlds;
         if (children.Length > 1) {
             foreach (var child in children) child.World.CheckDisposal();
@@ -417,7 +415,10 @@ public partial class World
             throw new InvalidOperationException("Cannot clear addons during addon initialization or removal.");
         }
         if (!IsDisposed && HasPendingDisposals) RetryDisposals();
-        if (!IsDisposed) EnsureAddonsIdle(disposing: true);
+        if (!IsDisposed) {
+            if (SchedulerDisposalError is { } message) throw new InvalidOperationException(message);
+            PrepareSubWorlds();
+        }
         var count = _addonCount;
         var addons = _addons;
         _addonPages = [];

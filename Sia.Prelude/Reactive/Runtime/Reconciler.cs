@@ -13,7 +13,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     public int MaxFlushPasses {
         get;
         set {
-            if (_scheduler != null) World.EnsureOwnerThread();
+            if (_scheduler != null && !World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
             field = value;
         }
     } = 100;
@@ -100,7 +100,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
     public override void OnUninitialize(World world)
     {
-        world.EnsureOwnerThread();
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         if (!ReferenceEquals(world, World)) {
             throw new InvalidOperationException("The reconciler belongs to another world.");
         }
@@ -158,19 +158,19 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     void IScheduleSource.OnBeginTick() => Flush();
     void IScheduleSource.OnBeforeSchedule(ScheduleLabel label) => Flush();
 
-    private void EnsureActive()
+    private void RefreshScheduler()
     {
         if (_scheduler == null) throw new InvalidOperationException("The reconciler is not initialized.");
-        World.EnsureOwnerThread();
-        if (_scheduler.IsDisposed && World.TryGetAddon<Scheduler>(out var scheduler) && !scheduler.IsDisposed) {
-            BindScheduler(scheduler);
-        }
+        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!_scheduler.IsDisposed) return;
+        if (!World.TryGetAddon<Scheduler>(out var replacement) || replacement.IsDisposed) return;
+        BindScheduler(replacement);
     }
 
     public MountHandle<TSpec> Mount<TSpec>(in TSpec props)
         where TSpec : struct, ISpec
     {
-        EnsureActive();
+        RefreshScheduler();
         using var lifecycle = new World.LifecycleScope(World);
         var cell = MountSub(
             props,
@@ -206,7 +206,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     internal EntityReference GetRootReference<TProps>(Entity cell, NodeIdentity identity)
         where TProps : struct
     {
-        EnsureActive();
+        RefreshScheduler();
         if (!_roots.TryGetValue(identity.Value, out var root) || !root.Cell.Matches(cell)
             || !IsCell(root.Cell, identity) || cell.Descriptor.Components[0].Type != typeof(TProps)) {
             throw new ArgumentException("The cell is not a matching root of this reconciler.", nameof(cell));
@@ -228,7 +228,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                 foreach (var registry in registries) {
                     if (FindRoot(ScheduleOwner(registry)) != cell) continue;
                     foreach (var slot in registry.Slots) {
-                        if (slot.Runtime is { } runtime) World.EnsureCanDisposeStage(runtime);
+                        if (slot.Runtime is { } runtime) World.PrepareStageDisposal(runtime);
                     }
                 }
             }
@@ -338,7 +338,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    internal void BeginExpansion(Entity cell, scoped in Cell data)
+    private void BeginExpansion(Entity cell, scoped in Cell data)
     {
         if (_expandingCell.IsValid) {
             throw new InvalidOperationException("Reactive expansions cannot be nested.");
@@ -348,7 +348,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         data.PendingContextDependencies?.Clear();
     }
 
-    internal GraphContext CompleteExpansion(Entity cell)
+    private GraphContext CompleteExpansion(Entity cell)
     {
         try {
             ref var data = ref cell.GetUnchecked<Cell>();
@@ -380,9 +380,6 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             _expandingCell = default;
         }
     }
-
-    internal void AbortExpansion()
-        => _expandingCell = default;
 
     internal void GuardStateMutation(Entity owner)
     {
@@ -430,10 +427,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     internal bool IsCell(EntityReference cell, NodeIdentity identity)
         => !Unsafe.IsNullRef(ref ResolveCell(cell, identity));
 
-    internal NodeIdentity NextIdentity()
-        => new(++_nextIdentity);
-
-    internal CellSlot[] RentCellSlots(int length)
+    private CellSlot[] RentCellSlots(int length)
     {
         if (length == 0) {
             return [];
@@ -610,7 +604,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
     public void Flush()
     {
-        EnsureActive();
+        RefreshScheduler();
         using var lifecycle = new World.LifecycleScope(World);
         FlushCore();
     }
@@ -1128,9 +1122,8 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             var slot = slots[index];
             if (slot.Runtime == null) slots[index] = slot with { Runtime = runtimes[i] };
         }
-        registry.CurrentPlan = new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planEntries), order);
-        registry.RuntimeOrder = ImmutableCollectionsMarshal.AsImmutableArray(runtimes);
-        registry.Version++;
+        registry.Publish(new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planEntries), order),
+            ImmutableCollectionsMarshal.AsImmutableArray(runtimes));
     }
 
     private Outcome<Exception> ReleaseRuntime(SystemStage runtime, Outcome<Exception> result)
@@ -1148,10 +1141,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private void DisposeRegistry(ScheduleRegistry registry)
     {
         registry.ScopeCount = 0;
-        var current = registry.CurrentPlan != null;
-        if (current) registry.InvalidatePlan();
-        var runtimes = registry.RuntimeOrder;
-        registry.RuntimeOrder = [];
+        var runtimes = registry.TakeRuntimes(out var current);
         var result = Outcome<Exception>.Success.Attempt(registry,
             static (in item) => item.Registration?.Dispose());
         registry.Registration = null;
@@ -1253,7 +1243,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         {
             ref var typedProps = ref Unsafe.As<TProps, TSpec>(ref _props);
             var state = TSpec.InitialState(typedProps);
-            var identity = _reconciler.NextIdentity();
+            var identity = new NodeIdentity(++_reconciler._nextIdentity);
             var cell = _reconciler.CreateGraphEntity(HList.From(
                 typedProps,
                 state,
@@ -1264,7 +1254,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                     Depth = _depth,
                     SlotInParent = _slotInParent,
                     Slots = _reconciler.RentCellSlots(TTree.SlotCount),
-                    Expander = Expander<TSpec, TState, TTree>.Instance,
+                    Expander = CellExpander<TSpec, TState, TTree>.Instance,
                     Schedule = _schedule,
                     Scope = _scope,
                     Output = _output,

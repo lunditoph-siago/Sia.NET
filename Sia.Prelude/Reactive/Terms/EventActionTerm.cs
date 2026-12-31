@@ -20,64 +20,55 @@ public readonly record struct EventActionTerm<TEvent, TCapture>(
     public static void Mount(
         in EventActionTerm<TEvent, TCapture> self,
         ref GraphContext context)
-    {
-        EnsureOutput(context.Output);
-        var state = new EventActionState<TEvent, TCapture>(context.Reconciler);
-        context.MountEffect(state, (context.Output, self));
-    }
+        => Bind(default, self, ref context);
 
     public static void Reconcile(
         in EventActionTerm<TEvent, TCapture> previous,
         in EventActionTerm<TEvent, TCapture> next,
         ref GraphContext context)
-    {
-        var node = context.PeekSlot();
-        if (node is not { IsValid: true }) {
-            Mount(next, ref context);
-            return;
-        }
-        EnsureOutput(context.Output);
-        var state = (EventActionState<TEvent, TCapture>)
-            node.GetUnchecked<EffectNode>().Cleanup;
-        state.Reconcile(context.Output, next);
-        context.Advance();
-    }
+        => Bind(context.PeekSlot(), next, ref context);
 
-    private static void EnsureOutput(Entity output)
+    private static void Bind(Entity node, in EventActionTerm<TEvent, TCapture> term, ref GraphContext context)
     {
-        if (!output.IsValid) {
+        var target = context.Output;
+        if (!target.IsValid) {
             throw new InvalidOperationException(
                 "Reactive.On action must be declared inside Reactive.Entity children.");
         }
-    }
-}
-
-internal sealed class EventActionState<TEvent, TCapture>(Reconciler owner)
-    : DeferredEffect<(Entity Target, EventActionTerm<TEvent, TCapture> Term)>(owner), IEventListener<Entity>
-    where TEvent : IEvent
-    where TCapture : struct
-{
-    public void Reconcile(Entity target, in EventActionTerm<TEvent, TCapture> next)
-    {
-        if (Disposed) throw new InvalidOperationException("Cannot reconcile an unmounted reactive event action.");
-        Update((target, next), Current.Target == target ? Change.Bind : Change.Replace);
+        if (!node.IsValid) {
+            context.MountEffect(new Listener(context.Reconciler), (target, term));
+            return;
+        }
+        var listener = (Listener)node.GetUnchecked<EffectNode>().Cleanup;
+        listener.Reconcile(target, term);
+        context.Advance();
     }
 
-    public override void Setup() => Owner.World.Dispatcher.Listen(Current.Target, this);
-
-    public override Action Detach()
+    private sealed class Listener(Reconciler owner)
+        : DeferredEffect<(Entity Target, EventActionTerm<TEvent, TCapture> Term)>(owner), IEventListener<Entity>
     {
-        var target = Current.Target;
-        return () => Owner.World.Dispatcher.RetireListener(target, this);
-    }
+        public void Reconcile(Entity target, in EventActionTerm<TEvent, TCapture> next)
+        {
+            if (Disposed) throw new InvalidOperationException("Cannot reconcile an unmounted reactive event action.");
+            Update((target, next), Current.Target == target ? Change.Bind : Change.Replace);
+        }
 
-    public bool OnEvent<TActual>(Entity target, in TActual @event)
-        where TActual : IEvent
-    {
-        if (!Mounted || target != Current.Target || typeof(TActual) != typeof(TEvent)) return false;
-        ref var actual = ref Unsafe.AsRef(in @event);
-        var term = Current.Term;
-        term.Action(Unsafe.As<TActual, TEvent>(ref actual), term.Capture);
-        return false;
+        public override void Setup() => Owner.World.Dispatcher.Listen(Current.Target, this);
+
+        public override Action Detach()
+        {
+            var target = Current.Target;
+            return () => Owner.World.Dispatcher.RetireListener(target, this);
+        }
+
+        public bool OnEvent<TActual>(Entity target, in TActual @event)
+            where TActual : IEvent
+        {
+            if (!Mounted || target != Current.Target || typeof(TActual) != typeof(TEvent)) return false;
+            ref var actual = ref Unsafe.AsRef(in @event);
+            var term = Current.Term;
+            term.Action(Unsafe.As<TActual, TEvent>(ref actual), term.Capture);
+            return false;
+        }
     }
 }

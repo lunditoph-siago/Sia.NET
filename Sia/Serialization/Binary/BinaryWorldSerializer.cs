@@ -144,7 +144,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         "Calls THostHeaderSerializer.Deserialize, which may construct generic types and methods at runtime.")]
     public static void Deserialize(ref ReadOnlySequence<byte> buffer, World world)
     {
-        world.EnsureOwnerThread();
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         world.BeginHostCallback();
         Exception? failure = null;
         try {
@@ -260,7 +260,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
 
         foreach (ref readonly var entity in entities) {
-            DeserializingEntityMap.EnsureHost(entity, host);
+            if (entity.Host != host) throw new InvalidOperationException(DeserializingEntityMap.HostChangedMessage);
             var row = new RowDeserializer(host, new(in entity), components);
             host.Descriptor.HandleType(ref row);
         }

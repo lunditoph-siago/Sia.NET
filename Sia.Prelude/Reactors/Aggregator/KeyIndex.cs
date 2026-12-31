@@ -261,9 +261,7 @@ internal sealed class KeyIndex<TId> where TId : notnull
     {
         var group = binding.Group;
         Leave(member, group);
-        return projection != default && group.Projection == projection && Aggregator != null
-            && !Aggregator.IsPending(binding.Revision)
-            && (group.Count == 0 || Aggregator.Observes<Aggregation<TId>.EntityRemoved>(projection));
+        return projection != default && group.Projection == projection && Aggregator?.ShouldNotifyRemoval(binding) == true;
     }
 
     private void Change(Entity entity, Sid<TId> previous, Sid<TId> current)
@@ -301,8 +299,6 @@ internal sealed class KeyIndex<TId> where TId : notnull
             throw;
         }
         Leave(entity, old);
-        if (Aggregator is { } owner) {
-            owner.Changed(entity, owner.IsPending(prior.Revision) ? default : previousProjection, binding);
-        }
+        Aggregator?.Changed(entity, previousProjection, prior.Revision, binding);
     }
 }

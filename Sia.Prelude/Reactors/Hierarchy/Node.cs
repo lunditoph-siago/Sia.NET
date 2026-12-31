@@ -11,7 +11,7 @@ public record struct Node<TTag> : IBinaryComponent
     public readonly record struct ChildAdded(Entity Entity) : IEvent;
     public readonly record struct ChildRemoved(Entity Entity) : IEvent;
 
-    public readonly bool IsEnabled => Enabled;
+    public bool IsEnabled { readonly get; internal init; } = true;
 
     public bool IsSelfEnabled { get; private set; } = true;
 
@@ -67,7 +67,8 @@ public record struct Node<TTag> : IBinaryComponent
     }
 
     public readonly IReadOnlySet<Entity> Children
-        => ActiveChildren?.View ?? ImmutableHashSet<Entity>.Empty;
+        => ChildIndex is { } children && children.Generation == _generation
+            ? children.View : ImmutableHashSet<Entity>.Empty;
 
     internal sealed class ChildSet : HashSet<Entity>
     {
@@ -84,18 +85,14 @@ public record struct Node<TTag> : IBinaryComponent
     }
 
     private int _generation;
-    internal bool Enabled = true;
     internal bool PendingCascade;
     internal ChildSet? ChildIndex {
-        readonly get;
+        private readonly get;
         set {
             field = value;
             _generation = value?.Generation ?? 0;
         }
     }
-
-    internal readonly ChildSet? ActiveChildren
-        => ChildIndex is { } children && children.Generation == _generation ? children : null;
 
     public Node() {}
 

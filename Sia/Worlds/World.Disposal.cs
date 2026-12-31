@@ -33,7 +33,7 @@ public partial class World
     private bool _retryingDisposals;
 
     internal bool HasPendingDisposals => _pendingDisposals != null && !_retryingDisposals;
-    internal bool HasUnfinishedDisposals => _pendingDisposals != null || _retryingDisposals;
+    public bool HasUnfinishedDisposals => _pendingDisposals != null || _retryingDisposals;
 
     internal void DeferRelease(Entity entity) => DeferDisposal(new PendingRelease(this, entity));
 

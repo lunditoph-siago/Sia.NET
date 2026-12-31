@@ -19,7 +19,7 @@ internal readonly struct StateOwner
     public Entity Resolve(out Reconciler reconciler)
     {
         reconciler = _reconciler ?? throw new ObjectDisposedException(nameof(StateOwner));
-        reconciler.World.EnsureOwnerThread();
+        if (!reconciler.World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         return reconciler.IsCell(_owner, _identity)
             ? _owner.GetUnchecked()
             : throw new ObjectDisposedException(nameof(StateOwner));

@@ -17,22 +17,38 @@ public ref struct GraphContext(
 
     public ScheduleRegistry? Schedule = schedule;
     public ContextScope? Scope = scope;
-    internal Entity Output;
+    public Entity Output { readonly get; internal set; }
 
     private readonly CellSlot[] _slots = slots;
     private int _cursor;
     private ulong _created;
     private List<int>? _overflow;
+    private Type? _reconciliationRoot;
 
     public readonly int NextSlotIndex {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => _cursor;
     }
 
-    internal Type? ReconciliationRoot;
+    internal void Apply<TTree>(in PrevTree<TTree> previous, in TTree next)
+        where TTree : struct, ITerm<TTree>
+    {
+        try {
+            if (previous.Mounted) {
+                _reconciliationRoot = typeof(TTree);
+                TTree.Reconcile(previous.Value, next, ref this);
+            }
+            else {
+                TTree.Mount(next, ref this);
+            }
+        }
+        catch (Exception error) {
+            Rollback(error);
+        }
+    }
 
     internal readonly ExpansionChanges? ChangesFor<TStandalone>()
-        => ReconciliationRoot == null || ReconciliationRoot == typeof(TStandalone) ? null : Reconciler.Changes;
+        => _reconciliationRoot == null || _reconciliationRoot == typeof(TStandalone) ? null : Reconciler.Changes;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetSlot(Entity entity)
@@ -58,7 +74,7 @@ public ref struct GraphContext(
         }
     }
 
-    internal readonly void Rollback(Exception error)
+    private readonly void Rollback(Exception error)
     {
         var result = Reconciler.Changes.Finish(Outcome<Exception>.Failure(error));
         var slots = _slots;

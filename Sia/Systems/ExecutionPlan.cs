@@ -20,5 +20,9 @@ public sealed class ExecutionPlan
         }
     }
 
-    internal int ExecutionIndex(int declaration) => _executionIndexes?[declaration] ?? declaration;
+    public int GetExecutionIndex(int declarationIndex)
+    {
+        if ((uint)declarationIndex >= (uint)Entries.Length) throw new ArgumentOutOfRangeException(nameof(declarationIndex));
+        return _executionIndexes?[declarationIndex] ?? declarationIndex;
+    }
 }

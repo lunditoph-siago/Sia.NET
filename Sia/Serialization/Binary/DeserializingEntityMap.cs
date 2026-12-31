@@ -31,7 +31,7 @@ internal sealed class DeserializingEntityMap(World world) : Dictionary<EntityId,
                 if (_reserved?.ContainsKey(id) == true) ThrowUnsupportedReference();
                 var entity = host.Create();
                 staged.Add(entity);
-                EnsureHost(entity, host);
+                if (entity.Host != host) throw new InvalidOperationException(HostChangedMessage);
                 this[id] = entity;
             }
         }
@@ -57,7 +57,7 @@ internal sealed class DeserializingEntityMap(World world) : Dictionary<EntityId,
                 else {
                     host.StageRow(out entity);
                 }
-                EnsureHost(entity, host);
+                if (entity.Host != host) throw new InvalidOperationException(HostChangedMessage);
                 map[id] = entity;
             }
 
@@ -74,12 +74,7 @@ internal sealed class DeserializingEntityMap(World world) : Dictionary<EntityId,
         }
     }
 
-    public static void EnsureHost(Entity entity, IEntityHost host)
-    {
-        if (!ReferenceEquals(entity.Host, host)) {
-            throw new InvalidOperationException("The entity was released or moved during deserialization.");
-        }
-    }
+    public const string HostChangedMessage = "The entity was released or moved during deserialization.";
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     [DoesNotReturn]

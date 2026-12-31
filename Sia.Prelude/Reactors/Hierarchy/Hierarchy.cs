@@ -41,7 +41,9 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
 
     private ref readonly Relation Get(Entity entity)
     {
-        EnsureRegistration(EntityWorldOwner.Require(entity));
+        var world = EntityWorldOwner.Require(entity);
+        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         ref var record = ref CollectionsMarshal.GetValueRefOrNullRef(_nodes, entity);
         if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref record)) {
             throw new InvalidOperationException("The entity has no node in this hierarchy.");
@@ -71,7 +73,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         return QuerySubscription.Index(query, new Nodes(this));
     }
 
-    internal static Hierarchy<TTag>? Find(World world)
+    public static Hierarchy<TTag>? Find(World world)
         => world.FindComponentIndex<Node<TTag>>()?.Target as Hierarchy<TTag>;
 
     internal bool Apply(Entity entity, Node<TTag>.SetParent command)
@@ -119,7 +121,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         }
         var node = entity.Get<Node<TTag>>();
         if (node.PendingCascade && node.Parent is { IsValid: true } parent && parent.GetStateUnchecked().Releasing) return;
-        current.Enabled = node.Enabled;
+        current.Enabled = node.IsEnabled;
         current.SelfEnabled = node.IsSelfEnabled;
         Change(entity, current, node.Parent, node.IsSelfEnabled);
     }
@@ -127,7 +129,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
     private static void Project(Entity entity, in Relation record)
     {
         entity.Get<Node<TTag>>() = new Node<TTag>(record.Parent, record.SelfEnabled) {
-            Enabled = record.Enabled,
+            IsEnabled = record.Enabled,
             ChildIndex = record.Children
         };
     }
@@ -225,7 +227,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         ref var record = ref CollectionsMarshal.GetValueRefOrAddDefault(_nodes, parent, out var exists);
         if (!exists) {
             var node = parent.Get<Node<TTag>>();
-            record.Enabled = node.Enabled;
+            record.Enabled = node.IsEnabled;
             record.SelfEnabled = node.IsSelfEnabled;
         }
         var children = record.Children ??= _childrenPool.TryPop(out var pooled) ? pooled : new();
@@ -350,7 +352,8 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
 
     public override void OnUninitialize(World world)
     {
-        EnsureRegistration(world);
+        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         world.ComponentIndex<Node<TTag>>() -= ReplaceNode;
         DetachedCascade? pending = null;
         if (_cascade != null) {
@@ -380,7 +383,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
             ref var node = ref entity.Get<Node<TTag>>();
             if (record.EdgeVersion != 0) {
                 node = new Node<TTag>(record.Parent, record.SelfEnabled) {
-                    Enabled = record.Enabled,
+                    IsEnabled = record.Enabled,
                     PendingCascade = record.Parent is { } parent && pending?.Branches.ContainsKey(parent) == true
                 };
             }
@@ -498,7 +501,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         }
         node.PendingCascade = false;
         if (node.Parent is { } parent && (!parent.IsValid || !parent.Contains<Node<TTag>>())) {
-            node = new Node<TTag>(null, node.IsSelfEnabled) { Enabled = node.IsSelfEnabled };
+            node = new Node<TTag>(null, node.IsSelfEnabled) { IsEnabled = node.IsSelfEnabled };
         }
     }
 }

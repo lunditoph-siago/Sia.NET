@@ -117,8 +117,8 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     void IEntityHost.OnInitialize(World world)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (World != world) World?.EnsureOwnerThread();
-        world.EnsureOwnerThread();
+        if (World != world && World is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         ThrowIfGrowingRows();
         if (_hostOwner is World owner && !ReferenceEquals(world, owner)) {
@@ -154,7 +154,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         if (wrapper is not null && !ReferenceEquals(wrapper.World, World)) {
             throw new InvalidOperationException("The inner host belongs to another world.");
         }
-        if (_hostOwner is World registered) registered.EnsureOwnerThread();
+        if (_hostOwner is World { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
         var entity = CreateRow(initial);
         wrapper?.AcceptRow(entity);
         return entity;
@@ -185,7 +185,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
                 owner.ReleaseFromStorage(entity);
                 return;
             }
-            if (_hostOwner is World registered) registered.EnsureOwnerThread();
+            if (_hostOwner is World { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
         }
         if (state.NotifyingMigration) {
             throw new InvalidOperationException("Cannot release an entity during a migration callback.");
@@ -232,9 +232,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
 
     private void WithdrawRow(Entity entity, IEntityHost destination)
     {
-        (_hostOwner as World ?? World)?.EnsureOwnerThread();
+        if ((_hostOwner as World ?? World) is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
         var state = GetEntityState(entity, out _);
-        state.EnsureCanMigrate();
+        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
         destination = WorldHostUtils.ResolveOwner(destination);
         if (ReferenceEquals(state.Host, this) && destination is IWorldEntityHost) {
             throw new NotSupportedException("Cannot move a standalone entity into a world host.");
@@ -341,9 +341,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     private void AdoptRow(Entity entity, in TEntity data, IEntityHost source)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        (_hostOwner as World ?? World)?.EnsureOwnerThread();
+        if ((_hostOwner as World ?? World) is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
         var state = entity.GetCurrentState();
-        state.EnsureCanMigrate();
+        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
         var value = data;
         var world = World;
         world?.BeginHostOperation();
@@ -380,7 +380,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     internal int ReserveRow()
     {
         var slot = _usesBuiltInStorage ? Storage.Count : GetBufferAppendSlot();
-        EnsureRowCapacity(checked(slot + 1));
+        ReserveRowCapacity(checked(slot + 1));
         return slot;
     }
 
@@ -413,7 +413,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         => count <= _entities.Capacity && (Storage is not ArrayBuffer<TEntity> array || count <= array.BackingLength);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void EnsureRowCapacity(int count)
+    internal void ReserveRowCapacity(int count)
     {
         ThrowIfGrowingRows();
         if (!HasRowCapacity(count)) GrowRows(count);
@@ -426,7 +426,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         SetReservingRows(true);
         activity?.BeginStorageGrowth();
         try {
-            _entities.EnsureCapacity(count);
+            _entities.ReserveCapacity(count);
             if (Storage is ArrayBuffer<TEntity> array && count > array.BackingLength) array.Resize(count);
         }
         finally {
@@ -536,7 +536,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             EntityExceptionHelper.ThrowComponentExisted<TComponent>();
         }
         var state = GetEntityState(entity, out var slot);
-        state.EnsureCanMigrate();
+        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
         Move(entity, state, HList.Cons(initial, GetOwnedRef(slot)));
     }
 
@@ -602,7 +602,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             where T : struct, IHList
         {
             var state = source.GetEntityState(e, out _);
-            state.EnsureCanMigrate();
+            if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
             if (TEntity.IsStandard) source.Move(e, state, data);
             else {
                 var row = data;

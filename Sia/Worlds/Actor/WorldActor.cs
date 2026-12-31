@@ -501,20 +501,21 @@ public sealed class WorldActor : IDisposable
     public bool WaitForCompletion(TimeSpan timeout)
         => WaitForCompletion(ToTimeout(timeout), complete: false);
 
-    internal bool EnsureCanDrain()
+    internal const string SelfWaitMessage = "An actor cannot wait for its own completion.";
+
+    internal bool BlocksCompletion(out bool holdsRuntimeWorker)
     {
-        var holdsRuntimeWorker = false;
-        if (!IsCompleted
-            && (IsOwnerThread || BlocksShutdownWait(_runtime, this, out holdsRuntimeWorker))) {
-            throw new InvalidOperationException("An actor cannot wait for its own completion.");
-        }
-        return holdsRuntimeWorker;
+        holdsRuntimeWorker = false;
+        return !IsCompleted && (IsOwnerThread || BlocksShutdownWait(_runtime, this, out holdsRuntimeWorker));
     }
 
     private bool WaitForCompletion(int timeout, bool complete)
     {
         var canBlock = timeout > 0 || timeout == Timeout.Infinite;
-        var holdsRuntimeWorker = (complete || canBlock) && EnsureCanDrain();
+        var holdsRuntimeWorker = false;
+        if ((complete || canBlock) && BlocksCompletion(out holdsRuntimeWorker)) {
+            throw new InvalidOperationException(SelfWaitMessage);
+        }
 
 #if !BROWSER
         if (canBlock && !IsCompleted && _runtime is { } blockingRuntime

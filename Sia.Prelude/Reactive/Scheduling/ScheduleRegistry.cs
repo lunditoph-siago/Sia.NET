@@ -29,25 +29,41 @@ public sealed class ScheduleRegistry
         private readonly EntityReference _slotEntity = new(slotEntity);
         private readonly EntityReference _ownerCell = new(ownerCell);
 
-        internal Entity SlotEntity => _slotEntity.GetOrDefault();
-        internal Entity OwnerCell => _ownerCell.GetOrDefault();
-        internal int SlotIndex { get; } = slotIndex;
-        internal SystemChain.Entry Entry { get; } = entry;
-        internal SystemStage? Runtime { get; init; } = runtime;
+        public Entity SlotEntity => _slotEntity.GetOrDefault();
+        public Entity OwnerCell => _ownerCell.GetOrDefault();
+        public int SlotIndex { get; } = slotIndex;
+        public SystemChain.Entry Entry { get; } = entry;
+        public SystemStage? Runtime { get; init; } = runtime;
     }
 
     public ScheduleLabel Label { get; }
     internal ISystemScheduleEntry Entry { get; }
-    public ExecutionPlan? CurrentPlan { get; internal set; }
-    public int Version { get; internal set; }
+    public ExecutionPlan? CurrentPlan { get; private set; }
+    public int Version { get; private set; }
 
     internal readonly List<Slot> Slots = [];
     internal ScheduleRegistration? Registration;
     internal bool RebuildQueued;
     internal int ScopeCount;
-    internal ImmutableArray<SystemStage> RuntimeOrder = [];
+    private ImmutableArray<SystemStage> RuntimeOrder = [];
 
-    internal void InvalidatePlan()
+    internal void Publish(ExecutionPlan plan, ImmutableArray<SystemStage> runtimes)
+    {
+        CurrentPlan = plan;
+        RuntimeOrder = runtimes;
+        Version++;
+    }
+
+    internal ImmutableArray<SystemStage> TakeRuntimes(out bool current)
+    {
+        current = CurrentPlan != null;
+        if (current) InvalidatePlan();
+        var runtimes = RuntimeOrder;
+        RuntimeOrder = [];
+        return runtimes;
+    }
+
+    private void InvalidatePlan()
     {
         CurrentPlan = null;
         Version++;

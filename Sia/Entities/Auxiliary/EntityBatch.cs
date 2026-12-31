@@ -15,7 +15,7 @@ internal readonly ref struct EntityBatch(IEntityHost host, int count)
         var handles = storage.EntityHandles;
         if (handles.Length != count || !ReferenceEquals(handles[0].Host, source)
             || (!_snapshot.IsEmpty && !_snapshot.SequenceEqual(handles))) return null;
-        source.World.EnsureOwnerThread();
+        if (!source.World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         return source;
     }
 

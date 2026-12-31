@@ -29,7 +29,7 @@ internal sealed class EntityHandleList
     public bool ContainsAt(int index, scoped in Entity entity)
         => (uint)index < (uint)Count && _items[index] == entity;
 
-    public void EnsureCapacity(int count)
+    public void ReserveCapacity(int count)
     {
         if (count <= _items.Length) return;
         var items = _items;

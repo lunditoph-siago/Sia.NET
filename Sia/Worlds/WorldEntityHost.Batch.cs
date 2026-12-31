@@ -145,7 +145,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         BufferEntityHost<TEntity, TBuffer> buffer, ReadOnlySpan<Entity> entities, in TComponent initial)
         where TBuffer : notnull, IBuffer<TEntity>
     {
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         if (!RuntimeFeature.IsDynamicCodeSupported || !DerivedBatch.s_canAdd
             || buffer is not BufferEntityHost<TEntity, ArrayBuffer<TEntity>> source || !MatchesBatch(source, entities)
             || !TEntity.IsStandard || EntityIndexer<TEntity, TComponent>.Offset != -1
@@ -159,7 +159,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         BufferEntityHost<TEntity, TBuffer> buffer, ReadOnlySpan<Entity> entities, TypeProxy<TComponent> head)
         where TBuffer : notnull, IBuffer<TEntity>
     {
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         if (!RuntimeFeature.IsDynamicCodeSupported || !DerivedBatch.s_canRemove
             || buffer is not BufferEntityHost<TEntity, ArrayBuffer<TEntity>> source || !MatchesBatch(source, entities)) return false;
         var remove = new BatchRemoveHead<TComponent>(this, source);

@@ -12,7 +12,7 @@ public static class WorldEntityHostBatchExtensions
         where TInnerHost : notnull, IEntityHost<TEntity>, new()
     {
         var world = source.World;
-        world.EnsureOwnerThread();
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         var count = source.Count;
         if (values.Length != count) throw new ArgumentException("A value is required for each entity.", nameof(values));
         if (count == 0) return;
@@ -20,7 +20,7 @@ public static class WorldEntityHostBatchExtensions
         var copiedValues = ArrayPool<TComponent>.Shared.Rent(count);
         try {
             values.CopyTo(copiedValues);
-            world.EnsureOwnerThread();
+            if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
             if (source is WorldEntityHost<TEntity, ArrayEntityHost<TEntity>> arraySource
                 && arraySource.ManagedHost is { } managed && managed.Count == count
                 && world.TryGetHost<HList<TComponent, TEntity>, ArrayEntityHost<HList<TComponent, TEntity>>>(out var target)) {
@@ -46,7 +46,7 @@ public static class WorldEntityHostBatchExtensions
         where TInnerHost : notnull, IEntityHost<HList<THead, TTail>>, new()
     {
         var world = source.World;
-        world.EnsureOwnerThread();
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         var count = source.Count;
         if (count == 0) return;
         if (source is WorldEntityHost<HList<THead, TTail>, ArrayEntityHost<HList<THead, TTail>>> arraySource

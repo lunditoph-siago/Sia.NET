@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -44,30 +43,14 @@ internal sealed class EntityState
         Move = MoveStatus.MovedOut;
     }
 
-    public void EnsureCanMigrate()
-    {
-        if (IsTransitioning) ThrowCannotMigrate();
-    }
-
-    public void EnsurePublished()
-    {
-        if (Move == MoveStatus.Staged) throw new InvalidOperationException("The imported entity has not been published.");
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    [DoesNotReturn]
-    public static void ThrowCannotMigrate()
-        => throw new InvalidOperationException("Cannot migrate an entity during import, release or a migration callback.");
+    public const string UnpublishedMessage = "The imported entity has not been published.";
+    public const string CannotMigrateMessage = "Cannot migrate an entity during import, release or a migration callback.";
+    public const string MigrationChangedMessage = "The entity changed during migration.";
 
     public void ValidateMoveIn()
     {
-        if (Move != MoveStatus.Pending || IsTransitioning) ThrowMigrationChanged();
+        if (Move != MoveStatus.Pending || IsTransitioning) throw new InvalidOperationException(MigrationChangedMessage);
     }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    [DoesNotReturn]
-    private static void ThrowMigrationChanged()
-        => throw new InvalidOperationException("The entity changed during migration.");
 
     public void ValidateDestination(Entity entity, IEntityHost destination, World? world)
     {
@@ -76,7 +59,7 @@ internal sealed class EntityState
             throw new InvalidOperationException("Migration destination belongs to another world.");
         }
         ObjectDisposedException.ThrowIf(destination.IsClosed, destination);
-        move.EnsurePending();
+        if (!move.IsPending) throw new InvalidOperationException(MigrationChangedMessage);
     }
 
     public Migration BeginMove(Entity entity) => new(this, entity);
@@ -94,28 +77,18 @@ internal sealed class EntityState
         }
 
         private EntityState State => _entity.GetStateUnchecked();
-        private bool IsPending => State.Move == MoveStatus.Pending && _entity.References(State);
+        public bool IsPending => State.Move == MoveStatus.Pending && _entity.References(State);
 
-        public void EnsurePending()
-        {
-            if (!IsPending) ThrowMigrationChanged();
-        }
-
-        public void EnsureAdopted<TEntity, THost>(IEntityHost source, WorldEntityHost<TEntity, THost> destination)
+        public bool IsAdoptedBy<TEntity, THost>(IEntityHost source, WorldEntityHost<TEntity, THost> destination)
             where TEntity : struct, IHList
             where THost : notnull, IEntityHost<TEntity>, new()
         {
             var owner = _entity.Host;
-            if (owner is not null) {
-                if (State.Move != MoveStatus.MovedOut
-                    && (ReferenceEquals(owner, destination) || ReferenceEquals(owner, destination.InnerHost))) return;
-                if (State.Move == MoveStatus.Pending && ReferenceEquals(owner, source)) return;
-
-                // A custom host can delegate storage. Its membership query can itself move the entity.
-                using var check = State.BeginMove(_entity);
-                if (destination.InnerHost.Contains(_entity) && check.IsPending) return;
-            }
-            ThrowMigrationChanged();
+            if (owner == null) return false;
+            if (State.Move != MoveStatus.MovedOut && (owner == destination || ReferenceEquals(owner, destination.InnerHost))) return true;
+            if (State.Move == MoveStatus.Pending && owner == source) return true;
+            using var check = State.BeginMove(_entity);
+            return destination.InnerHost.Contains(_entity) && check.IsPending;
         }
 
         public void Dispose()

@@ -53,7 +53,9 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
 
     public void Assign(Entity member, in TId id)
     {
-        EnsureRegistration(EntityWorldOwner.Require(member));
+        var world = EntityWorldOwner.Require(member);
+        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         if (member.GetStateUnchecked().IsLeaving) throw new InvalidOperationException("The member is leaving its host.");
         if (member.Contains<Sid<TId>>()) member.SetSid(id);
         else member.Add(Sid.From(id));
@@ -61,7 +63,9 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
 
     public bool TryAssignUnique(Entity member, in TId id)
     {
-        EnsureRegistration(EntityWorldOwner.Require(member));
+        var world = EntityWorldOwner.Require(member);
+        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         if (member.GetStateUnchecked().IsLeaving) return false;
         return _index!.TryAssignUnique(member, id);
     }
@@ -103,7 +107,8 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
 
     public override void OnUninitialize(World world)
     {
-        EnsureRegistration(world);
+        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         var index = _index;
         _index = null;
         var subscription = _subscription;
@@ -160,7 +165,7 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool Observes<TEvent>(Entity group) where TEvent : struct, IEvent
+    private bool Observes<TEvent>(Entity group) where TEvent : struct, IEvent
         => group.GetStateUnchecked().EventSink is not null || !World.Dispatcher.HasNoListeners<TEvent>();
 
     internal IndexChange Added(Entity member, KeyIndex<TId>.Binding binding)
@@ -193,7 +198,9 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
         });
     }
 
-    internal bool IsPending(long revision) => _pendingAdditions?.Contains(revision) == true;
+    internal bool ShouldNotifyRemoval(KeyIndex<TId>.Binding binding)
+        => _pendingAdditions?.Contains(binding.Revision) != true
+            && (binding.Group.Count == 0 || Observes<Aggregation<TId>.EntityRemoved>(binding.Group.Projection));
 
     private void WaitForRelease(Entity releasing, Entity member, KeyIndex<TId>.Binding binding)
     {
@@ -221,8 +228,9 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
         return group.Projection;
     }
 
-    internal void Changed(Entity member, Entity previous, KeyIndex<TId>.Binding binding)
+    internal void Changed(Entity member, Entity previous, long revision, KeyIndex<TId>.Binding binding)
     {
+        if (_pendingAdditions?.Contains(revision) == true) previous = default;
         var result = Outcome<Exception>.Success;
         IndexChange addition = default;
         try {

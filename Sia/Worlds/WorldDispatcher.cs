@@ -53,7 +53,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     internal void Publish<TCommand>(Entity target, in TCommand command) where TCommand : ICommand
     {
         if (World.IsDisposed) return;
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         IEventSink<Entity, TCommand>? sink = null;
         if (target.IsValid) sink = target.GetStateUnchecked().EventSink as IEventSink<Entity, TCommand>;
         else if (target != default) return;
@@ -82,7 +82,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     private IEventSink<Entity, TEvent>? GetEventSink<TEvent>(Entity target, bool validateOwner = false)
         where TEvent : IEvent
     {
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         var owner = target.Owner;
         if (owner == null) return null;
         var sink = target.GetStateUnchecked().EventSink;
@@ -105,7 +105,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public void AttachEventSink(Entity target, IEventSink<Entity> owner)
     {
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         var state = target.GetState();
         if (!ReferenceEquals(state.Host!.World, World)) {
             throw new ArgumentException("Foreign entity.", nameof(target));
@@ -260,7 +260,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public override void Clear()
     {
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         base.Clear();
         if (_eventSinks is { } sinks) {
             foreach (var (state, token) in sinks) {

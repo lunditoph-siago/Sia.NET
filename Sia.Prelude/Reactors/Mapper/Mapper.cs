@@ -27,7 +27,8 @@ public class Mapper<TId> : ReactorBase, IReadOnlyDictionary<TId, Entity>
 
     public override void OnUninitialize(World world)
     {
-        EnsureRegistration(world);
+        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
+        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         var index = _index;
         _index = null;
         try {

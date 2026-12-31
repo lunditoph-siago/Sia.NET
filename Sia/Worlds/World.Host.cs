@@ -98,12 +98,8 @@ public partial class World
 
     private bool HostsInUse => HostCallbackDepth != 0 || _clearingHosts || _closingHost != null || _initializingHosts.Count != 0;
 
-    private void EnsureHostsCanBeReleased()
-    {
-        if (HostsInUse || Dispatcher.IsSending || Dispatcher.PendingAfterSendActionCount != 0) {
-            throw new InvalidOperationException("Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.");
-        }
-    }
+    private bool CanReleaseHosts => !HostsInUse && !Dispatcher.IsSending && Dispatcher.PendingAfterSendActionCount == 0;
+    private const string HostReleaseMessage = "Cannot remove hosts during callbacks, initialization, teardown, or event dispatch.";
 
     internal void BeginHostCallback() => HostState.CallbackDepth++;
 
@@ -271,7 +267,7 @@ public partial class World
         if (FindHost(index) is not null) {
             throw new ArgumentException("Host with the same type already exists.");
         }
-        EnsureOwnerThread();
+        if (!IsOwnerThread) throw new InvalidOperationException(NotOwnerMessage);
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (_clearingHosts || !_initializingHosts.Add(index)) {
             throw new InvalidOperationException("Cannot register a host during its initialization or while clearing hosts.");
@@ -336,13 +332,13 @@ public partial class World
 
     private bool ReleaseHost(int hostIndex, IReactiveEntityHost? expectedEmptyHost, bool releaseEntities = true)
     {
-        EnsureOwnerThread();
+        if (!IsOwnerThread) throw new InvalidOperationException(NotOwnerMessage);
         if (FindHost(hostIndex) is not { } host) return false;
         var registration = new HostRegistration(hostIndex, host);
         if (expectedEmptyHost != null && (!ReferenceEquals(host, expectedEmptyHost) || !IsStillEmpty(registration))) {
             return false;
         }
-        EnsureHostsCanBeReleased();
+        if (!CanReleaseHosts) throw new InvalidOperationException(HostReleaseMessage);
         Exception? failure = null;
         try {
             if (!releaseEntities) {
@@ -390,8 +386,8 @@ public partial class World
 
     public void ClearHosts()
     {
-        EnsureOwnerThread();
-        EnsureHostsCanBeReleased();
+        if (!IsOwnerThread) throw new InvalidOperationException(NotOwnerMessage);
+        if (!CanReleaseHosts) throw new InvalidOperationException(HostReleaseMessage);
 
         var hosts = _hosts.ToArray();
         _clearingHosts = true;
@@ -420,8 +416,8 @@ public partial class World
 
     public int ClearEmptyHosts()
     {
-        EnsureOwnerThread();
-        EnsureHostsCanBeReleased();
+        if (!IsOwnerThread) throw new InvalidOperationException(NotOwnerMessage);
+        if (!CanReleaseHosts) throw new InvalidOperationException(HostReleaseMessage);
         var hosts = CollectionsMarshal.AsSpan(_hosts);
         if (hosts.IsEmpty) return 0;
         if (hosts.Length == 1 && hosts[0] is IEntityRowSource { BatchRows: not null } && hosts[0].Count != 0) return 0;

@@ -123,9 +123,8 @@ public sealed class Scheduler : IAddon, IDisposable
         }
     }
 
+    public World? World => _world;
     public bool IsDisposed { get; private set; }
-
-    internal World World => _world;
 
     internal bool Owns(AddonOwner owner)
     {
@@ -181,15 +180,29 @@ public sealed class Scheduler : IAddon, IDisposable
         Dispose();
     }
 
-    private void EnsureCanChange()
+    public Scheduler AddSchedule(Schedule schedule)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-        _world?.EnsureOwnerThread();
+        PrepareScheduleChange();
+        return SetSchedule(schedule);
     }
 
-    private void EnsureCanConfigure()
+    public Scheduler ConfigureSchedule(ScheduleLabel label, Func<Schedule, Schedule> configure)
     {
-        EnsureCanChange();
+        PrepareScheduleChange();
+        Schedule schedule;
+        using (new LifecycleScope(this)) {
+            schedule = configure(TryGet(label) ?? new Schedule(label));
+        }
+        if (schedule.Label != label) {
+            throw new ArgumentException("A schedule configuration cannot change its label.", nameof(configure));
+        }
+        return SetSchedule(schedule);
+    }
+
+    private void PrepareScheduleChange()
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
         if (_lifecycleCallbackDepth != 0
             || _phase is SchedulerPhase.BeforeSchedule or SchedulerPhase.Executing) {
             throw new InvalidOperationException(
@@ -201,29 +214,6 @@ public sealed class Scheduler : IAddon, IDisposable
         }
     }
 
-    public Scheduler AddSchedule(Schedule schedule)
-    {
-        EnsureCanConfigure();
-        return SetSchedule(schedule);
-    }
-
-    public Scheduler ConfigureSchedule(
-        ScheduleLabel label,
-        Func<Schedule, Schedule> configure)
-    {
-        EnsureCanConfigure();
-        Schedule schedule;
-        using (new LifecycleScope(this)) {
-            schedule = configure(TryGet(label) ?? new Schedule(label));
-        }
-        if (schedule.Label != label) {
-            throw new ArgumentException(
-                "A schedule configuration cannot change its label.",
-                nameof(configure));
-        }
-        return SetSchedule(schedule);
-    }
-
     private Scheduler SetSchedule(Schedule schedule)
     {
         var slot = GetOrCreateSlot(schedule.Label);
@@ -233,7 +223,7 @@ public sealed class Scheduler : IAddon, IDisposable
         var replace = (previous?.Chain ?? SystemChain.Empty) != schedule.Chain
             || (previous?.Manual ?? false) != schedule.Manual;
         var stage = slot.Stage;
-        if (replace && stage != null) _world.EnsureCanDisposeStage(stage);
+        if (replace && stage != null) _world.PrepareStageDisposal(stage);
         slot.Schedule = schedule;
         _planValid = false;
         if (replace) {
@@ -260,7 +250,8 @@ public sealed class Scheduler : IAddon, IDisposable
 
     public ScheduleRegistration Borrow(ScheduleLabel label, SystemStage stage)
     {
-        EnsureCanChange();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
         if (_world is not null && stage.World != _world) {
             throw new ArgumentException("The stage belongs to another world.", nameof(stage));
         }
@@ -270,7 +261,8 @@ public sealed class Scheduler : IAddon, IDisposable
 
     public ScheduleRegistration RegisterEntry(ScheduleLabel label, IScheduleEntry entry)
     {
-        EnsureCanChange();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
         return AttachEntry(label, entry);
     }
 
@@ -302,7 +294,8 @@ public sealed class Scheduler : IAddon, IDisposable
 
     public ScheduleRegistration RegisterSource(IScheduleSource source)
     {
-        EnsureCanChange();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
         foreach (var registration in _sourceRegistrations) {
             if (ReferenceEquals(registration.Source, source)) {
                 throw new InvalidOperationException(
@@ -446,7 +439,7 @@ public sealed class Scheduler : IAddon, IDisposable
         if (DisposalErrorMessage is { } message) {
             throw new InvalidOperationException(message);
         }
-        _world?.EnsureCanDisposeScheduler(this);
+        _world?.PrepareSchedulerDisposal(this);
         IsDisposed = true;
 
         var detachedEntries = new List<(IScheduleEntry Entry, ScheduleLabel Label)>();
@@ -526,7 +519,7 @@ public sealed class Scheduler : IAddon, IDisposable
     private bool ShouldTick()
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        _world.EnsureOwnerThread();
+        if (!_world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         if (!IsIdle) {
             throw new InvalidOperationException(
                 "Scheduler ticks cannot be nested or started from a lifecycle callback.");
@@ -633,7 +626,7 @@ public sealed class Scheduler : IAddon, IDisposable
         void AddSystems(EntryRegistration? registration, ISystemScheduleEntry entry, ExecutionPlan plan, int version)
         {
             for (var declaration = 0; declaration < plan.Entries.Length; declaration++) {
-                var i = plan.ExecutionIndex(declaration);
+                var i = plan.GetExecutionIndex(declaration);
                 nodes.Add(new(registration, entry, i, version));
                 systems.Add(plan.Entries[i]);
             }
