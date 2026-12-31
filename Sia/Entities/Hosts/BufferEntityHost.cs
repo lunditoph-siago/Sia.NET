@@ -380,7 +380,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     internal int ReserveRow()
     {
         var slot = _usesBuiltInStorage ? Storage.Count : GetBufferAppendSlot();
-        ReserveRowCapacity(checked(slot + 1));
+        EnsureRowCapacity(checked(slot + 1));
         return slot;
     }
 
@@ -413,7 +413,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         => count <= _entities.Capacity && (Storage is not ArrayBuffer<TEntity> array || count <= array.BackingLength);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ReserveRowCapacity(int count)
+    internal void EnsureRowCapacity(int count)
     {
         ThrowIfGrowingRows();
         if (!HasRowCapacity(count)) GrowRows(count);
@@ -426,7 +426,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         SetReservingRows(true);
         activity?.BeginStorageGrowth();
         try {
-            _entities.ReserveCapacity(count);
+            _entities.EnsureCapacity(count);
             if (Storage is ArrayBuffer<TEntity> array && count > array.BackingLength) array.Resize(count);
         }
         finally {

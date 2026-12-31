@@ -592,7 +592,7 @@ public sealed class SystemStage : IDisposable
         if (_state != StageState.Idle && !deferWhileExecuting) {
             throw new InvalidOperationException("Cannot dispose a system stage while it is executing.");
         }
-        World.PrepareStageDisposal(this);
+        World.EnsureCanDisposeStage(this);
         if (_state == StageState.Idle) DisposeInitialized(_entries.Length);
         else _state = StageState.DisposalPending;
     }

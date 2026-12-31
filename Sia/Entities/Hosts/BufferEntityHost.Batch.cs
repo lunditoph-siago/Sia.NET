@@ -41,7 +41,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
         var count = source._entities.Count;
         var start = destination.Storage.Count;
         var end = checked(start + count);
-        destination.ReserveRowCapacity(end);
+        destination.EnsureRowCapacity(end);
         destination.Storage.Count = end;
         var move = new BatchMove<TDestination, TMap>(source, destination, owner, start, count, map);
         source.Storage.HandleRows(destination.Storage, in move, static (

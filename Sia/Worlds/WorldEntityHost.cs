@@ -260,7 +260,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             World.BeginHostOperation();
             Exception? failure = null;
             try {
-                managed.ReserveRowCapacity(checked(managed.Count + rows.Length));
+                managed.EnsureRowCapacity(checked(managed.Count + rows.Length));
                 if (!HasCreationObservers) {
                     foreach (ref readonly var row in rows) {
                         managed.AddRowWithinCapacity(World.EntityStates.Rent(), row, managed.Count, Owner);
@@ -625,7 +625,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             catch (Exception error) when (state.Slot >= 0 && ReferenceEquals(entity.Host, InnerHost)) {
                 admissionFailure = error;
             }
-            if (!move.IsAdoptedBy(source, this)) throw new InvalidOperationException(EntityState.MigrationChangedMessage);
+            move.EnsureAdopted(source, this);
             ObjectDisposedException.ThrowIf(IsDisposed || World.IsClosingHost(this), this);
             state.Publish(Owner, state.Slot);
             if (source is IReactiveEntityHost reactive) {

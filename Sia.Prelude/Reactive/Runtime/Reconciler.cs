@@ -158,7 +158,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     void IScheduleSource.OnBeginTick() => Flush();
     void IScheduleSource.OnBeforeSchedule(ScheduleLabel label) => Flush();
 
-    private void RefreshScheduler()
+    private void EnsureActive()
     {
         if (_scheduler == null) throw new InvalidOperationException("The reconciler is not initialized.");
         if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
@@ -170,7 +170,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     public MountHandle<TSpec> Mount<TSpec>(in TSpec props)
         where TSpec : struct, ISpec
     {
-        RefreshScheduler();
+        EnsureActive();
         using var lifecycle = new World.LifecycleScope(World);
         var cell = MountSub(
             props,
@@ -206,7 +206,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     internal EntityReference GetRootReference<TProps>(Entity cell, NodeIdentity identity)
         where TProps : struct
     {
-        RefreshScheduler();
+        EnsureActive();
         if (!_roots.TryGetValue(identity.Value, out var root) || !root.Cell.Matches(cell)
             || !IsCell(root.Cell, identity) || cell.Descriptor.Components[0].Type != typeof(TProps)) {
             throw new ArgumentException("The cell is not a matching root of this reconciler.", nameof(cell));
@@ -228,7 +228,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                 foreach (var registry in registries) {
                     if (FindRoot(ScheduleOwner(registry)) != cell) continue;
                     foreach (var slot in registry.Slots) {
-                        if (slot.Runtime is { } runtime) World.PrepareStageDisposal(runtime);
+                        if (slot.Runtime is { } runtime) World.EnsureCanDisposeStage(runtime);
                     }
                 }
             }
@@ -604,7 +604,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
     public void Flush()
     {
-        RefreshScheduler();
+        EnsureActive();
         using var lifecycle = new World.LifecycleScope(World);
         FlushCore();
     }

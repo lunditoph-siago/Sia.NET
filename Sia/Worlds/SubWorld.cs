@@ -27,7 +27,7 @@ public sealed class SubWorld : IDisposable
             World.CheckDisposal();
             actor.Drain(_actorDrainTimeout);
         }
-        World.PrepareForParentDisposal();
+        World.EnsureCanDisposeChild();
     }
 
     private readonly TimeSpan _actorDrainTimeout;

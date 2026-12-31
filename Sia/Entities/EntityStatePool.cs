@@ -79,16 +79,20 @@ internal sealed class EntityState
         private EntityState State => _entity.GetStateUnchecked();
         public bool IsPending => State.Move == MoveStatus.Pending && _entity.References(State);
 
-        public bool IsAdoptedBy<TEntity, THost>(IEntityHost source, WorldEntityHost<TEntity, THost> destination)
+        public void EnsureAdopted<TEntity, THost>(IEntityHost source, WorldEntityHost<TEntity, THost> destination)
             where TEntity : struct, IHList
             where THost : notnull, IEntityHost<TEntity>, new()
         {
             var owner = _entity.Host;
-            if (owner == null) return false;
-            if (State.Move != MoveStatus.MovedOut && (owner == destination || ReferenceEquals(owner, destination.InnerHost))) return true;
-            if (State.Move == MoveStatus.Pending && owner == source) return true;
-            using var check = State.BeginMove(_entity);
-            return destination.InnerHost.Contains(_entity) && check.IsPending;
+            if (owner != null) {
+                if (State.Move != MoveStatus.MovedOut
+                    && (owner == destination || ReferenceEquals(owner, destination.InnerHost))) return;
+                if (State.Move == MoveStatus.Pending && owner == source) return;
+
+                using var check = State.BeginMove(_entity);
+                if (destination.InnerHost.Contains(_entity) && check.IsPending) return;
+            }
+            throw new InvalidOperationException(MigrationChangedMessage);
         }
 
         public void Dispose()

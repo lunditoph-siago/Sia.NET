@@ -182,13 +182,13 @@ public sealed class Scheduler : IAddon, IDisposable
 
     public Scheduler AddSchedule(Schedule schedule)
     {
-        PrepareScheduleChange();
+        EnsureCanConfigure();
         return SetSchedule(schedule);
     }
 
     public Scheduler ConfigureSchedule(ScheduleLabel label, Func<Schedule, Schedule> configure)
     {
-        PrepareScheduleChange();
+        EnsureCanConfigure();
         Schedule schedule;
         using (new LifecycleScope(this)) {
             schedule = configure(TryGet(label) ?? new Schedule(label));
@@ -199,7 +199,7 @@ public sealed class Scheduler : IAddon, IDisposable
         return SetSchedule(schedule);
     }
 
-    private void PrepareScheduleChange()
+    private void EnsureCanConfigure()
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
@@ -223,7 +223,7 @@ public sealed class Scheduler : IAddon, IDisposable
         var replace = (previous?.Chain ?? SystemChain.Empty) != schedule.Chain
             || (previous?.Manual ?? false) != schedule.Manual;
         var stage = slot.Stage;
-        if (replace && stage != null) _world.PrepareStageDisposal(stage);
+        if (replace && stage != null) _world.EnsureCanDisposeStage(stage);
         slot.Schedule = schedule;
         _planValid = false;
         if (replace) {
@@ -439,7 +439,7 @@ public sealed class Scheduler : IAddon, IDisposable
         if (DisposalErrorMessage is { } message) {
             throw new InvalidOperationException(message);
         }
-        _world?.PrepareSchedulerDisposal(this);
+        _world?.EnsureCanDisposeScheduler(this);
         IsDisposed = true;
 
         var detachedEntries = new List<(IScheduleEntry Entry, ScheduleLabel Label)>();

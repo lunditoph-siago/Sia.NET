@@ -160,10 +160,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             }
 
             using (tick) {
-                if (disposing) {
-                    if (OwnershipChangeError is { } message) throw new InvalidOperationException(message);
-                    PrepareSubWorlds();
-                }
+                if (disposing) EnsureLifecycleIdle(disposing: true);
                 _closePhase = ClosePhase.Clearing;
                 started = true;
             }
@@ -253,33 +250,35 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     {
         if (IsDisposed) return;
         if (Actor is { IsCompleted: false } actor) {
-            if (actor.BlocksCompletion(out _)) throw new InvalidOperationException(WorldActor.SelfWaitMessage);
+            actor.EnsureCanDrain();
         }
         else {
             if (Actor?.TryRunCleanup(this, static (in item) => item.CheckDisposal()) == true) return;
             using var tick = new Tick(this);
-            if (OwnershipChangeError is { } message) throw new InvalidOperationException(message);
+            EnsureLifecycleIdle();
         }
         foreach (var child in _subWorlds) child.World.CheckDisposal();
     }
 
-    internal void PrepareForParentDisposal()
+    internal void EnsureCanDisposeChild()
     {
         if (_closePhase == ClosePhase.Clearing) {
             throw new InvalidOperationException("The child world is clearing its resources.");
         }
         if (IsDisposed) return;
-        if (Actor?.TryRunCleanup(this, static (in item) => item.PrepareForParentDisposal()) == true) return;
+        if (Actor?.TryRunCleanup(this, static (in item) => item.EnsureCanDisposeChild()) == true) return;
         using var tick = new Tick(this);
-        if (OwnershipChangeError is { } message) throw new InvalidOperationException(message);
-        PrepareSubWorlds();
+        EnsureLifecycleIdle(disposing: true);
     }
 
-    private string? OwnershipChangeError
-        => !CanReleaseHosts || _hostOperationDepth != 0 || _lifecycleDepth != 0
-            || _clearingAddons || _activeAddon >= 0 || _initializingQueries.Count != 0
-            ? "Cannot change world ownership during lifecycle operations."
-            : SchedulerDisposalError;
+    private void EnsureLifecycleIdle(bool disposing = false)
+    {
+        if (!CanReleaseHosts || _hostOperationDepth != 0 || _lifecycleDepth != 0
+            || _clearingAddons || _activeAddon >= 0 || _initializingQueries.Count != 0) {
+            throw new InvalidOperationException("Cannot change world ownership during lifecycle operations.");
+        }
+        EnsureAddonsIdle(disposing);
+    }
 
     internal void BindActor(WorldActor actor)
     {
@@ -288,7 +287,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             if (_actor is not null) throw new InvalidOperationException("The world is already bound to an actor.");
             using var tick = new Tick(this);
             if (tick.Owner == null) throw new InvalidOperationException("The world is ticking.");
-            if (OwnershipChangeError is { } message) throw new InvalidOperationException(message);
+            EnsureLifecycleIdle();
             Volatile.Write(ref _actor, actor);
         }
     }
