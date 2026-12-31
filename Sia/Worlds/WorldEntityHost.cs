@@ -375,6 +375,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     private void Release(Entity entity, EntityState state, bool fromStorage)
     {
         var result = Outcome<Exception>.Success;
+        IndexChanges changes = default;
         var sender = new ReleaseEventSender(entity, World.Dispatcher, ref result);
         World.BeginHostCallback();
         Exception? failure = null;
@@ -393,6 +394,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                 if (!customStorage) sender.Detach();
             }
 
+            if (customStorage && Owner.HasIndexes) changes.Prepare(entity, null, Owner.Indexes);
             World.Count--;
             if (!hasEvents || entity.References(state)) state.Release = EntityState.ReleaseStatus.Notifying;
             var observers = OnEntityReleased;
@@ -429,10 +431,20 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                     catch (Exception restoreError) {
                         sender.Record(restoreError);
                     }
-                    result = WorldEntityOwner.RestoreMembership(observers, entity, null, result);
+                    result = WorldEntityOwner.RestoreMembership(OnEntityReleased, entity, null, result);
                 }
             }
-            if ((customStorage || observers is not null) && !entity.IsValid) sender.Detach();
+            if ((customStorage || observers is not null) && !entity.IsValid) {
+                if (!changes.IsEmpty) {
+                    try {
+                        changes.PublishMove(entity, [], this);
+                    }
+                    catch (Exception error) {
+                        sender.Record(error);
+                    }
+                }
+                sender.Detach();
+            }
             result.ThrowIfFailed();
         }
         catch (Exception error) {
@@ -440,6 +452,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             throw;
         }
         finally {
+            changes.Dispose();
             if (entity.References(state)) state.Release = EntityState.ReleaseStatus.None;
             World.EndHostCallback(failure);
         }
@@ -786,7 +799,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     public void Dispose()
     {
         if (IsDisposed) return;
-        using var cleanup = new WorldActor.DisposalScope(World.Actor);
+        if (World.Actor?.TryRunCleanup(this, static (in item) => item.Dispose()) == true) return;
         if (World.HostCallbackDepth != 0 || World.Dispatcher.IsSending) {
             throw new InvalidOperationException("Cannot remove a host during entity callbacks or event dispatch.");
         }

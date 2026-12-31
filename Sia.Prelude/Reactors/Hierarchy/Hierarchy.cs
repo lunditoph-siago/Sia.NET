@@ -66,7 +66,37 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
     }
 
     protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
-        => new(query, OnEntityAdded, OnEntityRemoved);
+        => QuerySubscription.Index(query, new Nodes(this), customOnly: true);
+
+    private readonly struct Nodes(Hierarchy<TTag> owner) : IEntityIndex
+    {
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+        {
+            owner.OnEntityAdded(entity);
+            return default;
+        }
+
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
+        {
+            var node = entity.Get<Node<TTag>>();
+            if (defer) return owner.DeferRemoval(entity, node);
+            owner.OnEntityRemoved(entity, node, false);
+            return default;
+        }
+    }
+
+    private IndexChange DeferRemoval(Entity entity, Node<TTag> node)
+        => new(entity, null, (removed, _) => {
+            OnEntityRemoved(removed, node, true);
+            return false;
+        });
+
+    public override void OnUninitialize(World world)
+    {
+        EnsureRegistration(world);
+        _root.Clear();
+        base.OnUninitialize(world);
+    }
 
     private void OnEntityAdded(Entity entity)
     {
@@ -80,52 +110,65 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         }
     }
 
-    private void OnEntityRemoved(Entity entity)
+    private void OnEntityRemoved(Entity entity, Node<TTag> node, bool committed)
     {
-        ref var node = ref entity.Get<Node<TTag>>();
-
-        var parent = node.Parent;
-        if (parent is { } attached) {
-            RemoveFromParent(entity, attached);
+        var result = Outcome<Exception>.Success;
+        if (node.Parent is { } parent) {
+            result = result.Attempt((owner: this, entity, parent),
+                static (in item) => item.owner.RemoveFromParent(item.entity, item.parent));
         }
         else {
             _root.Remove(entity);
         }
 
-        var children = node._children;
-        if (children != null) {
+        if ((committed ? node : entity.Get<Node<TTag>>())._children is { } children) {
             foreach (var child in children) {
-                child.Destroy();
+                try {
+                    child.Destroy();
+                }
+                catch (Exception error) {
+                    result = result.Combine(Outcome<Exception>.Failure(error));
+                    if (child.IsValid && child.Contains<Node<TTag>>() && child.Get<Node<TTag>>().Parent == entity) {
+                        child.Get<Node<TTag>>().Parent = null;
+                        _root.Add(child);
+                    }
+                }
             }
-            if (node._children == children) {
+            ref var current = ref (committed ? ref node._children : ref entity.Get<Node<TTag>>()._children);
+            if (current == children) {
+                current = null;
                 children.Clear();
                 _childrenPool.Push(children);
             }
         }
+        result.ThrowIfFailed();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity AddToParent(Entity entity, Entity parent)
+    private Entity? AddToParent(Entity entity, Entity parent)
     {
+        if (!parent.IsValid || parent.GetStateUnchecked().IsLeaving || !parent.Contains<Node<TTag>>()) {
+            entity.Get<Node<TTag>>().Parent = null;
+            _root.Add(entity);
+            return null;
+        }
         ref var parentNode = ref parent.Get<Node<TTag>>();
         ref var children = ref parentNode._children;
 
         children ??= _childrenPool.TryPop(out var pooled) ? pooled : [];
-        children.Add(entity);
-
-        World.Send(parent, new Node<TTag>.ChildAdded(entity));
+        if (children.Add(entity)) World.Send(parent, new Node<TTag>.ChildAdded(entity));
         return parent;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RemoveFromParent(Entity entity, in Entity parent)
     {
+        if (!parent.IsValid || !parent.Contains<Node<TTag>>()) return;
         ref var parentNode = ref parent.Get<Node<TTag>>();
         ref var children = ref parentNode._children;
 
-        children!.Remove(entity);
-
-        if (children.Count == 0) {
+        if (children is null || !children.Remove(entity)) return;
+        if (children.Count == 0 && !parent.GetStateUnchecked().IsLeaving) {
             _childrenPool.Push(children);
             children = null;
         }

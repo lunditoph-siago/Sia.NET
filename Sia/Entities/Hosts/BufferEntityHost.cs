@@ -748,7 +748,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             return;
         }
         if (_hostOwner is World registered && this is IReactiveEntityHost host) {
-            using var cleanup = new WorldActor.DisposalScope(registered.Actor);
+            if (registered.Actor?.TryRunCleanup(this, static (in item) => item.Dispose()) == true) return;
             if (registered.TryDisposeHost(host)) return;
         }
         ThrowIfGrowingRows();

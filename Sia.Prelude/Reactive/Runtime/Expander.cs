@@ -34,11 +34,16 @@ public sealed class Expander<TSpec, TState, TTree> : Expander
             throw;
         }
 
-        if (prevTree.Mounted) {
-            TTree.Reconcile(prevTree.Value, next, ref ctx);
+        try {
+            if (prevTree.Mounted) {
+                TTree.Reconcile(prevTree.Value, next, ref ctx);
+            }
+            else {
+                TTree.Mount(next, ref ctx);
+            }
         }
-        else {
-            TTree.Mount(next, ref ctx);
+        catch (Exception error) {
+            ctx.Rollback(error);
         }
         cell.GetUnchecked<PrevTree<TTree>>() = new() {
             Value = next,

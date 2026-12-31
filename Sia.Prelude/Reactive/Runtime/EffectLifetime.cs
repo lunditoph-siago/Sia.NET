@@ -6,11 +6,11 @@ internal sealed class EffectLifetime<TDependencies, TResource>
 {
     private readonly Reconciler _owner;
     private DeferredLifecycle _lifecycle;
-    private TDependencies _dependencies;
-    private ReactiveEffectSetup<TDependencies, TResource> _setup;
-    private ReactiveEffectCleanup<TResource> _cleanup;
+    private DeferredEffectTerm<TDependencies, TResource> _current;
+    private DeferredEffectTerm<TDependencies, TResource> _pending;
+    private Action? _runCleanup;
+    private ReactiveEffectCleanup<TResource>? _cleanup;
     private TResource _resource = default!;
-    private bool _cleanupFailed;
 
     public EffectLifetime(
         Reconciler owner,
@@ -19,13 +19,11 @@ internal sealed class EffectLifetime<TDependencies, TResource>
         ReactiveEffectCleanup<TResource> cleanup)
     {
         _owner = owner;
-        _dependencies = dependencies;
-        _setup = setup;
-        _cleanup = cleanup;
+        _pending = new(dependencies, setup, cleanup);
     }
 
     public void ScheduleSetup()
-        => _owner.QueueEffectSetup(this, _lifecycle.NextVersion());
+        => _owner.QueueEffectSetup(this);
 
     public void Reconcile(
         in TDependencies dependencies,
@@ -38,16 +36,23 @@ internal sealed class EffectLifetime<TDependencies, TResource>
         }
         if (_lifecycle.Mounted
                 && EqualityComparer<TDependencies>.Default.Equals(
-                    _dependencies, dependencies)) {
+                    _current.Dependencies, dependencies)) {
             return;
         }
 
-        ScheduleCleanup();
-        _dependencies = dependencies;
-        _setup = setup;
-        _cleanup = cleanup;
+        _pending = new(dependencies, setup, cleanup);
         ScheduleSetup();
     }
+
+    long IEffectSetup.Commit()
+    {
+        ScheduleCleanup();
+        _current = _pending;
+        _pending = default;
+        return _lifecycle.NextVersion();
+    }
+
+    void IEffectSetup.Abort() => _pending = default;
 
     public void Unmount()
     {
@@ -59,13 +64,15 @@ internal sealed class EffectLifetime<TDependencies, TResource>
 
     void IEffectSetup.RunSetup(long version)
     {
-        if (_cleanupFailed || _lifecycle.Mounted || !_lifecycle.IsCurrent(version)) {
+        if (!_lifecycle.IsCurrent(version)) {
             return;
         }
-        var resource = _setup(_dependencies);
+        var current = _current;
+        var resource = current.Setup(current.Dependencies);
         if (!_lifecycle.IsCurrent(version)) {
-            var cleanup = _cleanup;
-            _owner.QueueEffectCleanup(() => cleanup(resource));
+            var cleanup = current.Cleanup;
+            var stale = resource;
+            _owner.QueueEffectCleanup(() => cleanup(stale));
             return;
         }
         _resource = resource;
@@ -77,23 +84,21 @@ internal sealed class EffectLifetime<TDependencies, TResource>
         if (!_lifecycle.TryBeginCleanup()) {
             return;
         }
-        var resource = _resource;
-        var cleanup = _cleanup;
-        _resource = default!;
-        _owner.QueueEffectCleanup(
-            () => Cleanup(cleanup, resource),
-            prepend);
+        _cleanup = _current.Cleanup;
+        _owner.QueueEffectCleanup(_runCleanup ??= Cleanup, prepend);
     }
 
-    private void Cleanup(
-        ReactiveEffectCleanup<TResource> cleanup,
-        TResource resource)
+    private void Cleanup()
     {
+        var cleanup = _cleanup!;
+        var resource = _resource;
+        _cleanup = null;
+        _resource = default!;
         try {
             cleanup(resource);
         }
         catch {
-            _cleanupFailed = true;
+            _lifecycle.NextVersion();
             throw;
         }
     }

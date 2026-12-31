@@ -26,6 +26,7 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
     private readonly List<IReactiveEntityHost> _memberHosts = [];
     private ReplayCursor? _activeReplay;
     private HashSet<Entity>? _pendingEntities;
+    private readonly bool _customOnly;
     private bool _disposed;
 
     private readonly record struct HostSnapshot(
@@ -60,17 +61,18 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
         }
     }
 
-    internal static QuerySubscription Index<THandler>(IReactiveEntityQuery query, THandler handler)
+    internal static QuerySubscription Index<THandler>(IReactiveEntityQuery query, THandler handler, bool customOnly = false)
         where THandler : struct, IEntityIndex
-        => new QueryIndex<THandler>(query, handler);
+        => new QueryIndex<THandler>(query, handler, customOnly);
 
     public QuerySubscription(
         IReactiveEntityQuery query, EntityHandler onAdded, EntityHandler onRemoved)
         : this(query) => Attach(onAdded, onRemoved);
 
-    private QuerySubscription(IReactiveEntityQuery query)
+    private QuerySubscription(IReactiveEntityQuery query, bool customOnly = false)
     {
         Query = query;
+        _customOnly = customOnly;
         _onHostAdded = OnHostAdded;
         _onHostRemoved = OnHostRemoved;
     }
@@ -157,7 +159,7 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
         _memberHosts.Add(host);
 
         try {
-            if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
+            if (this is IEntityIndex index && host is IIndexedEntityHost indexed && UseIndex(host)) {
                 indexed.AttachIndex(index);
             }
             else {
@@ -191,7 +193,6 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
         if (first == snapshots.Length) return;
 
         // A pending release still notifies new subscribers, but must not claim an index key.
-        var cutoff = this is IEntityIndex ? EntityState.ReleaseStatus.Pending : EntityState.ReleaseStatus.Notifying;
         var cursor = new ReplayCursor(snapshots, _activeReplay) { SnapshotIndex = first };
         _activeReplay = cursor;
         if (_pendingEntities is { } pendingEntities) {
@@ -200,6 +201,8 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
 
         try {
             for (var i = first; i < snapshots.Length; i++) {
+                var cutoff = this is IEntityIndex && UseIndex(snapshots[i].Host)
+                    ? EntityState.ReleaseStatus.Pending : EntityState.ReleaseStatus.Notifying;
                 var hostIndex = i;
                 cursor.SnapshotIndex = i;
                 cursor.EntityIndex = 0;
@@ -294,12 +297,12 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
     {
         private readonly THandler _handler;
 
-        public QueryIndex(IReactiveEntityQuery query, THandler handler) : base(query)
+        public QueryIndex(IReactiveEntityQuery query, THandler handler, bool customOnly) : base(query, customOnly)
         {
             _handler = handler;
             Attach(
                 entity => _handler.Add(entity, null).Publish(entity),
-                entity => _handler.Remove(entity, null).Publish(entity));
+                entity => _handler.Remove(entity, null, false).Publish(entity));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -311,19 +314,19 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
         {
             if (_disposed || destination is not null && IndexOfHost(destination) >= 0) return default;
             if (GetPendingEntities() is { } pending) {
                 if (destination is null ? pending.Remove(entity) : pending.Contains(entity)) return default;
             }
-            return _handler.Remove(entity, destination);
+            return _handler.Remove(entity, destination, defer);
         }
     }
 
     private void HandleAdded(Entity entity)
     {
-        if (!_disposed) {
+        if (!_disposed && entity.Host is IReactiveEntityHost host && IndexOfHost(host) >= 0) {
             GetPendingEntities()?.Remove(entity);
             _handlers.Added(entity);
         }
@@ -381,11 +384,14 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
         result.ThrowIfFailed();
     }
 
+    private bool UseIndex(IReactiveEntityHost host)
+        => !_customOnly || host is IEntityRowSource { FixedRows: null };
+
     private Outcome<Exception> DetachHost(
         IReactiveEntityHost host,
         Outcome<Exception> result)
     {
-        if (this is IEntityIndex index && host is IIndexedEntityHost indexed) {
+        if (this is IEntityIndex index && host is IIndexedEntityHost indexed && UseIndex(host)) {
             return result.Attempt((indexed, index),
                 static (in item) => item.indexed.DetachIndex(item.index));
         }

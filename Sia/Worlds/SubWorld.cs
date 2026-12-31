@@ -124,8 +124,10 @@ public sealed class SubWorldAddon : IAddon, IDisposable
     private void OnChildDisposed(World child)
     {
         if (_parent is not { } parent) return;
-        if (parent.Actor is { IsCompleted: false, IsOwnerThread: false } actor
-            && actor.TryPostCleanup(new Detach(this, child))) return;
+        if (parent.Actor is { IsOwnerThread: false } actor) {
+            actor.PostCleanup(new Detach(this, child));
+            return;
+        }
         parent.RemoveSubWorld(this);
     }
 
@@ -133,7 +135,7 @@ public sealed class SubWorldAddon : IAddon, IDisposable
     {
         var child = SubWorld;
         if (child == null || (_parent == null && child.IsDisposed && !child.World.HasPendingDisposals)) return;
-        using var cleanup = new WorldActor.DisposalScope(child.Parent.Actor);
+        if (child.Parent.Actor?.TryRunCleanup(this, static (in item) => item.Dispose()) == true) return;
         if (_parent is not { } parent || !parent.RemoveSubWorld(this)) child.Dispose();
     }
 }

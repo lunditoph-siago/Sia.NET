@@ -45,10 +45,10 @@ public class Mapper<TId> : ReactorBase<TypeUnion<Sid<TId>>>, IReadOnlyDictionary
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
         {
             var id = entity.Get<Sid<TId>>().Value;
-            if (destination is null) {
+            if (!defer) {
                 owner.RemoveMap(entity, id);
                 return default;
             }

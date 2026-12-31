@@ -26,7 +26,7 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
     {
         if (Volatile.Read(ref MovedOut) is { } observer) {
             using var move = state.BeginMove(entity);
-            changes.NotifyMoveOut(entity, destination, observer);
+            changes.NotifyMoveOut(entity, destination, observer, this);
             if (!entity.References(state) || !ReferenceEquals(state.Host, Host)) {
                 throw new InvalidOperationException("Entity changed its host during its migration callback.");
             }
@@ -81,8 +81,10 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
                 _indexes = [index];
                 ImmutableInterlocked.Update(ref created,
                     static (handlers, first) => first + handlers, (EntityHandler)PublishIndexChanges<IndexChanges.Add>);
-                ImmutableInterlocked.Update(ref released,
-                    static (handlers, first) => first + handlers, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                if (Host is IEntityRowSource { FixedRows: not null }) {
+                    ImmutableInterlocked.Update(ref released,
+                        static (handlers, first) => first + handlers, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                }
             }
             world.InvalidateBatchObservers();
         }
@@ -98,8 +100,10 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
             if (current.Length == 1) {
                 ImmutableInterlocked.Update(ref created,
                     static (handlers, first) => handlers - first, (EntityHandler)PublishIndexChanges<IndexChanges.Add>);
-                ImmutableInterlocked.Update(ref released,
-                    static (handlers, first) => handlers - first, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                if (Host is IEntityRowSource { FixedRows: not null }) {
+                    ImmutableInterlocked.Update(ref released,
+                        static (handlers, first) => handlers - first, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                }
                 _indexes = null;
             }
             else {

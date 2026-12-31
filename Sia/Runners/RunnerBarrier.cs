@@ -147,15 +147,7 @@ public sealed class RunnerBarrier
 
         // Join after submission so a handler can itself wait for a group of jobs.
         try {
-            barrier.WaitForParticipants();
-        }
-        catch (ThreadInterruptedException error) {
-            barrier.DrainAfterInterruption();
-            result = result.Combine(Outcome<Exception>.Failure(error));
-        }
-
-        try {
-            barrier.InvokeCallbacksAndThrow(result);
+            barrier.Wait(result);
         }
         finally {
             s_ownedBarrierPool.Return(barrier);
@@ -209,13 +201,9 @@ public sealed class RunnerBarrier
         }
     }
 
-    public void Wait()
-    {
-        WaitForParticipants();
-        InvokeCallbacksAndThrow();
-    }
+    public void Wait() => Wait(Outcome<Exception>.Success);
 
-    private void WaitForParticipants()
+    private void Wait(Outcome<Exception> pending)
     {
 #if BROWSER
         var spinner = new SpinWait();
@@ -223,19 +211,25 @@ public sealed class RunnerBarrier
             spinner.SpinOnce();
         }
 #else
-        AddParticipants(1);
+        var phase = Raw.AddParticipant();
         try {
             Raw.SignalAndWait();
+        }
+        catch (ThreadInterruptedException interrupted) {
+            pending = pending.Combine(Outcome<Exception>.Failure(interrupted));
+            var spinner = new SpinWait();
+            while (Raw.CurrentPhaseNumber == phase) {
+                try {
+                    spinner.SpinOnce();
+                }
+                catch (ThreadInterruptedException) { }
+            }
         }
         finally {
             // A nested waiter must not leave the owner waiting for another signal.
             if (IsOwned) RemoveParticipants(1);
         }
 #endif
-    }
-
-    private void InvokeCallbacksAndThrow(Outcome<Exception> pending = default)
-    {
         var callbacks = _callbacks?.Invoke(this) ?? default;
         if (Exception is { } error) {
             pending = pending.Combine(Outcome<Exception>.Failure(error));
@@ -276,17 +270,6 @@ public sealed class RunnerBarrier
             if (!IsOwned) {
                 s_barrierPool.Return(this);
             }
-        }
-    }
-
-    private void DrainAfterInterruption()
-    {
-        var spinner = new SpinWait();
-        while (ParticipantCount != 0) {
-            try {
-                spinner.SpinOnce();
-            }
-            catch (ThreadInterruptedException) { }
         }
     }
 }

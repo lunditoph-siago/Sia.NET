@@ -82,11 +82,11 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             return default;
         }
 
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
         {
             ref var aggr = ref entity.Get<Aggregation<TId>>();
             if (aggr.Aggregator != owner) return default;
-            if (destination is not null) {
+            if (defer) {
                 return owner.DeferGroupRemoval(entity, aggr);
             }
             owner.ReleaseGroup(ref aggr);
@@ -101,11 +101,11 @@ public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
             => owner.AddMember(entity, entity.Get<Sid<TId>>().Value);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
         {
             var id = entity.Get<Sid<TId>>().Value;
             if (!owner._groups.TryGetValue(id, out var current)) return default;
-            if (destination is not null) return new(current, owner._notifyRemoved, owner._commitRemoval);
+            if (defer) return new(current, owner._notifyRemoved, owner._commitRemoval);
             return owner.CommitRemoval(entity, current) ? new(current, owner._notifyRemoved) : default;
         }
     }

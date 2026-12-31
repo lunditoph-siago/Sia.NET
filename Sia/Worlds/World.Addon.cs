@@ -20,7 +20,7 @@ public partial class World
             for (int i = 0, addonAcc = 0; addonAcc < _addonCount; ++i) {
                 if (_addons[i] is { } addon) {
                     addonAcc++;
-                    yield return addon;
+                    if (IsAvailable(addon)) yield return addon;
                 }
             }
         }
@@ -39,13 +39,17 @@ public partial class World
     private bool _clearingAddons;
     private int _addonCount;
 
+    private static bool IsAvailable(IAddon addon)
+        => addon is not SubWorldAddon { SubWorld.IsDisposed: true };
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TAddon AcquireAddon<TAddon>()
         where TAddon : class, IAddon, new()
     {
         var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
-        if ((uint)index < (uint)addons.Length && addons[index] is { } addon) {
+        if ((uint)index < (uint)addons.Length && addons[index] is { } addon
+            && (typeof(TAddon) != typeof(SubWorldAddon) || IsAvailable(addon))) {
             return Unsafe.As<TAddon>(addon);
         }
         return AddAddon(static () => new TAddon());
@@ -62,8 +66,9 @@ public partial class World
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
-        if ((uint)index < (uint)addons.Length && addons[index] != null) {
-            throw new Exception("Addon already exists: " + typeof(TAddon));
+        if ((uint)index < (uint)addons.Length && addons[index] is { } current) {
+            if (IsAvailable(current)) throw new Exception("Addon already exists: " + typeof(TAddon));
+            RemoveAddon(index);
         }
         if (_clearingAddons || owner?.Retiring?.Contains(index) == true || !BeginAddonOperation(index)) {
             throw new InvalidOperationException("Cannot register an addon during its lifecycle operation or while clearing addons.");
@@ -230,7 +235,8 @@ public partial class World
 
     public void RemoveAddons(AddonOwner owner, long afterVersion = 0)
     {
-        using var cleanup = new WorldActor.DisposalScope(Actor);
+        if (Actor?.TryRunCleanup((World: this, owner, afterVersion),
+            static (in item) => item.World.RemoveAddons(item.owner, item.afterVersion)) == true) return;
         if (_addonGroups is null || !_addonGroups.TryGetValue(owner, out var group)) return;
         if (group.Count == 1) {
             if (GetAddonLink(group.Head).Version > afterVersion) RemoveAddon(group.Head);
@@ -259,10 +265,13 @@ public partial class World
 
     private bool RemoveAddon(int index)
     {
-        using var cleanup = new WorldActor.DisposalScope(Actor);
-        if ((uint)index >= (uint)_addons.Length || _addons[index] is not { } addon) return false;
-        if (!BeginAddonOperation(index)) throw new InvalidOperationException("The addon is already being removed.");
+        var cleanup = new WorldActor.DisposalScope(Actor);
+        var result = Outcome<Exception>.Success;
+        var removing = false;
         try {
+            if ((uint)index >= (uint)_addons.Length || _addons[index] is not { } addon) return false;
+            removing = BeginAddonOperation(index);
+            if (!removing) throw new InvalidOperationException("The addon is already being removed.");
             if (addon is Scheduler scheduler) {
                 if (scheduler.DisposalErrorMessage is { } message) throw new InvalidOperationException(message);
                 EnsureCanDisposeScheduler(scheduler);
@@ -274,14 +283,18 @@ public partial class World
             UnlinkAddon(index);
             _addons[index] = null;
             _addonCount--;
-            var result = Outcome<Exception>.Success.Attempt((addon, world: this),
+            result = result.Attempt((addon, world: this),
                 static (in item) => item.addon.OnUninitialize(item.world));
-            NotifyObservers(OnAddonRemoved, addon, result).ThrowIfFailed();
-            return true;
+            result = NotifyObservers(OnAddonRemoved, addon, result);
+        }
+        catch (Exception error) {
+            result = result.Combine(Outcome<Exception>.Failure(error));
         }
         finally {
-            EndAddonOperation(index);
+            if (removing) EndAddonOperation(index);
+            cleanup.Finish(result).ThrowIfFailed();
         }
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -295,14 +308,14 @@ public partial class World
     {
         var exactIndex = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
-        if ((uint)exactIndex < (uint)addons.Length && addons[exactIndex] is { } exact) {
+        if ((uint)exactIndex < (uint)addons.Length && addons[exactIndex] is { } exact && IsAvailable(exact)) {
             yield return Unsafe.As<TAddon>(exact);
         }
 
         for (int i = 0, addonAcc = 0; addonAcc < _addonCount; ++i) {
             if (_addons[i] is { } addon) {
                 addonAcc++;
-                if (i != exactIndex && addon is TAddon converted) {
+                if (i != exactIndex && addon is TAddon converted && IsAvailable(addon)) {
                     yield return converted;
                 }
             }
@@ -315,14 +328,14 @@ public partial class World
     {
         var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
-        if ((uint)index < (uint)addons.Length && addons[index] is { } exact) {
+        if ((uint)index < (uint)addons.Length && addons[index] is { } exact && IsAvailable(exact)) {
             addon = Unsafe.As<TAddon>(exact);
             return true;
         }
 
         for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
             if (addons[i] is { } candidate) {
-                if (candidate is TAddon converted) {
+                if (candidate is TAddon converted && IsAvailable(candidate)) {
                     addon = converted;
                     return true;
                 }
@@ -353,7 +366,7 @@ public partial class World
 
     public void ClearAddons()
     {
-        using var cleanup = new WorldActor.DisposalScope(Actor);
+        if (Actor?.TryRunCleanup(this, static (in item) => item.ClearAddons()) == true) return;
         if (_clearingAddons || _activeAddon >= 0) {
             throw new InvalidOperationException("Cannot clear addons during addon initialization or removal.");
         }

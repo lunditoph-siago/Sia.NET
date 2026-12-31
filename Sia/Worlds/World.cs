@@ -155,19 +155,19 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             try {
                 tick = disposing ? new Tick(this) : default;
             }
-            catch {
-                ownership.Dispose();
+            catch (Exception error) {
+                ownership.Finish(Outcome<Exception>.Failure(error)).ThrowIfFailed();
                 throw;
             }
         }
 
-        using (ownership) {
+        var result = Outcome<Exception>.Success;
+        try {
             using (tick) {
                 if (disposing) EnsureLifecycleIdle(disposing: true);
                 IsDisposed = true;
             }
-            var result = Outcome<Exception>.Success
-                .Attempt(this, static (in world) => world.ClearHosts())
+            result = result.Attempt(this, static (in world) => world.ClearHosts())
                 .Attempt(EntityStates, static (in states) => states.Retire())
                 .Attempt(this, static (in world) => world.ClearAddons());
             if (_pendingIndexes is not null) {
@@ -181,8 +181,14 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             OnAddonRemoved = null;
             OnEntityHostAdded = null;
             OnEntityHostRemoved = null;
-            if (disposing) result.ThrowIfFailed();
         }
+        catch (Exception error) {
+            result = result.Combine(Outcome<Exception>.Failure(error));
+        }
+        finally {
+            result = ownership.Finish(result);
+        }
+        if (disposing) result.ThrowIfFailed();
     }
 
     public void Dispose()
@@ -247,7 +253,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             actor.EnsureCanDrain();
         }
         else {
-            using var cleanup = new WorldActor.DisposalScope(Actor);
+            if (Actor?.TryRunCleanup(this, static (in item) => item.CheckDisposal()) == true) return;
             using var tick = new Tick(this);
             EnsureLifecycleIdle();
         }
@@ -256,7 +262,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
     internal void EnsureCanDisposeChild()
     {
-        using var cleanup = new WorldActor.DisposalScope(Actor);
+        if (Actor?.TryRunCleanup(this, static (in item) => item.EnsureCanDisposeChild()) == true) return;
         using var tick = new Tick(this);
         EnsureLifecycleIdle(disposing: true);
     }

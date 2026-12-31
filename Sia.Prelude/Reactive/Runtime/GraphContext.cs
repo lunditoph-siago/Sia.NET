@@ -21,6 +21,8 @@ public ref struct GraphContext(
 
     private readonly CellSlot[] _slots = slots;
     private int _cursor;
+    private ulong _created;
+    private List<int>? _overflow;
 
     public readonly int NextSlotIndex {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -28,7 +30,36 @@ public ref struct GraphContext(
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void SetSlot(Entity entity) => _slots[_cursor++].Entity = entity;
+    public void SetSlot(Entity entity)
+    {
+        _slots[_cursor].Entity = entity;
+        if (_cursor < 64) _created |= 1UL << _cursor;
+        else (_overflow ??= []).Add(_cursor);
+        _cursor++;
+    }
+
+    internal readonly void Rollback(Exception error)
+    {
+        var result = Outcome<Exception>.Failure(error);
+        var slots = _slots;
+        var owner = Reconciler;
+        if (_overflow is { } indices) {
+            for (var i = indices.Count - 1; i >= 0; i--) Release(indices[i]);
+        }
+        for (var bits = _created; bits != 0;) {
+            var index = System.Numerics.BitOperations.Log2(bits);
+            bits ^= 1UL << index;
+            Release(index);
+        }
+        result.ThrowFailure();
+
+        void Release(int index)
+        {
+            var slot = slots[index];
+            slots[index] = default;
+            result = result.Attempt((owner, slot), static (in item) => item.owner.DestroySlot(item.slot));
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly Entity PeekSlot() => _slots[_cursor].Entity;
@@ -50,8 +81,8 @@ public ref struct GraphContext(
         if (data.Output != Output) {
             data.Output = Output;
             data.Rebinding = true;
-            Reconciler.EnqueueDirty(child, ref data);
         }
+        if (data.Rebinding || data.Invalidated) Reconciler.EnqueueDirty(child, ref data);
         return true;
     }
 

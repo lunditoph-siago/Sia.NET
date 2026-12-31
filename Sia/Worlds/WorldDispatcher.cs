@@ -119,7 +119,8 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public override void UnlistenAll(Entity target)
     {
-        using var cleanup = new WorldActor.DisposalScope(World.Actor);
+        if (World.Actor?.TryRunCleanup((Dispatcher: this, target),
+            static (in item) => item.Dispatcher.UnlistenAll(item.target)) == true) return;
         DetachEntityListeners(target);
     }
 

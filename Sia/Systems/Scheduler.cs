@@ -422,7 +422,7 @@ public sealed class Scheduler : IAddon, IDisposable
             if (_world is { HasPendingDisposals: true }) _world.RetryDisposals();
             return;
         }
-        using var cleanup = new WorldActor.DisposalScope(_world?.Actor);
+        if (_world?.Actor?.TryRunCleanup(this, static (in item) => item.Dispose()) == true) return;
         if (DisposalErrorMessage is { } message) {
             throw new InvalidOperationException(message);
         }
@@ -485,7 +485,8 @@ public sealed class Scheduler : IAddon, IDisposable
 
     private void DetachSource(SourceRegistration registration)
     {
-        using var cleanup = new WorldActor.DisposalScope(_world?.Actor);
+        if (_world?.Actor?.TryRunCleanup((Owner: this, registration),
+            static (in item) => item.Owner.DetachSource(item.registration)) == true) return;
         if (!registration.TryDeactivate(out var source)) {
             return;
         }
@@ -496,7 +497,8 @@ public sealed class Scheduler : IAddon, IDisposable
 
     private void DetachEntry(EntryRegistration registration)
     {
-        using var cleanup = new WorldActor.DisposalScope(_world?.Actor);
+        if (_world?.Actor?.TryRunCleanup((Owner: this, registration),
+            static (in item) => item.Owner.DetachEntry(item.registration)) == true) return;
         if (!registration.TryDeactivate(out var entry, out var slot)) {
             return;
         }
@@ -631,13 +633,18 @@ public sealed class Scheduler : IAddon, IDisposable
         return slot;
     }
 
+    internal bool IsInLifecycle => _lifecycleCallbackDepth != 0;
+
+    internal void Release(IDisposable resource)
+        => InvokeLifecycle(resource, static (in item) => item.Dispose());
+
     private Outcome<Exception> ReleaseStage(SystemStage stage, Outcome<Exception> result)
     {
         try {
-            InvokeLifecycle(stage, static (in item) => item.Dispose());
+            Release(stage);
         }
         catch (Exception error) {
-            if (!stage.IsDisposed) _world.DeferDisposal(stage);
+            if (!stage.IsDisposed) _world.DeferDisposal(stage, this);
             return result.Combine(Outcome<Exception>.Failure(error));
         }
         return result;

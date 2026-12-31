@@ -10,10 +10,10 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 {
     private readonly record struct CellEntry(EntityReference Cell, NodeIdentity Identity);
     private readonly record struct PendingCleanup(Action Callback, Entity Cell);
-    private readonly struct PendingSetup(IEffectSetup effect, long version, Entity cell)
+    private struct PendingSetup(IEffectSetup effect, Entity cell)
     {
         public readonly IEffectSetup Effect = effect;
-        public readonly long Version = version;
+        public long Version;
         public readonly Entity Cell = cell;
     }
 
@@ -293,8 +293,12 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    internal void QueueEffectSetup(IEffectSetup effect, long version)
-        => _effectSetups.Add(new(effect, version, _reconcilingCell));
+    internal void QueueEffectSetup(IEffectSetup effect)
+    {
+        var pending = new PendingSetup(effect, _reconcilingCell);
+        if (_reconcilingCell == default) pending.Version = effect.Commit();
+        _effectSetups.Add(pending);
+    }
 
     private static Entity FindRoot(Entity cell)
     {
@@ -338,17 +342,28 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     {
         _reconcilingCell = cell;
         var mark = _pendingWork.Count;
+        var setups = _effectSetups.Count;
         try {
             expander.Expand(this, cell);
             ref var data = ref ResolveCell(cell);
             if (Unsafe.IsNullRef(ref data)) throw new ObjectDisposedException(nameof(Cell));
+            if (_effectSetups.Count != setups) {
+                foreach (ref var setup in CollectionsMarshal.AsSpan(_effectSetups)[setups..]) {
+                    setup.Version = setup.Effect.Commit();
+                }
+            }
             data.Expanded = true;
             data.Rebinding = false;
         }
         catch (Exception error) {
+            for (var i = setups; i < _effectSetups.Count; i++) _effectSetups[i].Effect.Abort();
+            _effectSetups.RemoveRange(setups, _effectSetups.Count - setups);
             _reconcilingCell = default;
             ref var data = ref ResolveCell(cell);
-            if (!Unsafe.IsNullRef(ref data) && data.Rebinding) EnqueueDirty(cell, ref data);
+            if (!Unsafe.IsNullRef(ref data)) {
+                data.Invalidated = true;
+                if (data.Rebinding) EnqueueDirty(cell, ref data);
+            }
             var result = RollbackNestedMount(cell, Outcome<Exception>.Failure(error));
             FinishRetirement(result).ThrowFailure();
         }
@@ -511,9 +526,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             return host.Create(components, out output);
         }
         catch (Exception error) {
-            return Outcome<Exception>.Failure(error)
-                .Attempt(output, static (in value) => value.Host?.Release(value))
-                .ThrowFailure<Entity>();
+            return ReleaseSlot(output, Outcome<Exception>.Failure(error)).ThrowFailure<Entity>();
         }
     }
 
@@ -1115,7 +1128,23 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             result = result.Attempt(entity.GetUnchecked<EffectNode>().Cleanup,
                 static (in IEffectCleanup cleanup) => cleanup.Unmount());
         }
-        result = result.Attempt(entity, static (in value) => value.Host?.Release(value));
+        return ReleaseSlot(entity, result);
+    }
+
+    private Outcome<Exception> ReleaseSlot(Entity entity, Outcome<Exception> result)
+    {
+        if (entity.Host is not { } host) return result;
+        if (entity.GetStateUnchecked().NotifyingMigration) {
+            World.DeferRelease(entity);
+            return result;
+        }
+        try {
+            host.Release(entity);
+        }
+        catch (Exception error) {
+            if (entity.Host?.World == World) World.DeferRelease(entity);
+            return result.Combine(Outcome<Exception>.Failure(error));
+        }
         return result;
     }
 

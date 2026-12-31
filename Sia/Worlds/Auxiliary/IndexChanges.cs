@@ -12,7 +12,7 @@ internal interface IIndexedEntityHost
 internal interface IEntityIndex
 {
     IndexChange Add(Entity entity, IReactiveEntityHost? source);
-    IndexChange Remove(Entity entity, IReactiveEntityHost? destination);
+    IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer);
 }
 
 internal readonly record struct IndexChange(
@@ -41,7 +41,7 @@ internal struct IndexChanges : IDisposable
     public readonly struct Release : IOperation
     {
         public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source)
-            => index.Remove(entity, null);
+            => index.Remove(entity, null, false);
     }
 
     private const int InlineCapacity = 2;
@@ -61,17 +61,35 @@ internal struct IndexChanges : IDisposable
 
     public readonly bool IsEmpty => _count == 0 && _moving is null;
 
-    public void NotifyMoveOut(Entity entity, IReactiveEntityHost destination, EntityMigrationHandler observers)
+    public void NotifyMoveOut(Entity entity, IReactiveEntityHost destination, EntityMigrationHandler observers, WorldEntityOwner owner)
     {
         _moving = observers;
         if (observers.HasSingleTarget) {
             _notified = 1;
             observers(entity, destination);
-            return;
         }
-        foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
-            _notified++;
-            observer(entity, destination);
+        else {
+            foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
+                _notified++;
+                observer(entity, destination);
+            }
+        }
+        while (Volatile.Read(ref owner.MovedOut) is { } current && !ReferenceEquals(current, observers)) {
+            observers = current;
+            foreach (var observer in Delegate.EnumerateInvocationList(current)) {
+                if (observer.Target is not IEntityRemovalObserver || Contains(_moving, observer)) continue;
+                _moving += observer;
+                _notified++;
+                observer(entity, destination);
+            }
+        }
+
+        static bool Contains(EntityMigrationHandler observers, EntityMigrationHandler target)
+        {
+            foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
+                if (observer == target) return true;
+            }
+            return false;
         }
     }
 
@@ -84,10 +102,10 @@ internal struct IndexChanges : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Prepare(Entity entity, IReactiveEntityHost destination, scoped ReadOnlySpan<IEntityIndex> indexes)
+    public void Prepare(Entity entity, IReactiveEntityHost? destination, scoped ReadOnlySpan<IEntityIndex> indexes)
     {
         foreach (var index in indexes) {
-            var change = index.Remove(entity, destination);
+            var change = index.Remove(entity, destination, true);
             if (change.Commit is null && change.Notify is null) continue;
             if (_count < InlineCapacity) {
                 _inline[_count++] = change;

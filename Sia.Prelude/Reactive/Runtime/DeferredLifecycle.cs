@@ -2,6 +2,8 @@ namespace Sia.Reactive;
 
 internal interface IEffectSetup
 {
+    long Commit();
+    void Abort();
     void RunSetup(long version);
 }
 

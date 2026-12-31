@@ -601,16 +601,17 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
     internal bool Owns(AddonOwner owner)
     {
         foreach (var entry in Entries) {
-            if (entry.Owner == owner) return true;
-            var child = entry.Disposable switch {
-                SystemStage stage => stage,
-                CompositeDisposable composite => composite.Children,
-                _ => null
-            };
-            if (child != null && child.Owns(owner)) return true;
+            if (entry.Owner == owner || Owns(entry.Disposable, owner)) return true;
         }
         return false;
     }
+
+    internal static bool Owns(IDisposable? resource, AddonOwner owner)
+        => resource switch {
+            SystemStage stage => stage.Owns(owner),
+            CompositeDisposable composite => composite.Children?.Owns(owner) == true,
+            _ => false
+        };
 
     internal void Dispose(bool deferWhileExecuting)
     {
@@ -618,7 +619,8 @@ public sealed class SystemStage : ISystemScheduleEntry, IDisposable
             if (World.HasPendingDisposals) World.RetryDisposals();
             return;
         }
-        using var cleanup = new WorldActor.DisposalScope(World.Actor);
+        if (World.Actor?.TryRunCleanup((Stage: this, deferWhileExecuting),
+            static (in item) => item.Stage.Dispose(item.deferWhileExecuting)) == true) return;
         if (_state != StageState.Idle && !deferWhileExecuting) {
             throw new InvalidOperationException("Cannot dispose a system stage while it is executing.");
         }

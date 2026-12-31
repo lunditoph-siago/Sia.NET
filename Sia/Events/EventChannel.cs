@@ -36,6 +36,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
     private readonly LinkedList<DeferredEventEntry> _deferredEvents = new();
 
     private int _swapTag;
+    private bool _retryPending;
     private readonly object _relayLock = new();
 
     private static readonly Comparison<EventEntry> CompareEntries
@@ -89,14 +90,15 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void DoRelay(IEventSender<TTarget, TEvent> receiver)
     {
-        var relayingEvents = _swapTag == 0 ? _events1 : _events2;
-        var deferrableEventsToAdd = _swapTag == 0 ? _deferrableEventsToAdd1 : _deferrableEventsToAdd2;
-
-        InterlockedXor(ref _swapTag, 1);
+        var tag = _retryPending ? _swapTag ^ 1 : InterlockedXor(ref _swapTag, 1);
+        var relayingEvents = tag == 0 ? _events1 : _events2;
+        var deferrableEventsToAdd = tag == 0 ? _deferrableEventsToAdd1 : _deferrableEventsToAdd2;
 
         if (_deferredEvents.Count != 0 || deferrableEventsToAdd.Count != 0) {
+            _retryPending = true;
             ProcessDeferredEvents(relayingEvents, deferrableEventsToAdd);
         }
+        _retryPending = false;
 
         if (relayingEvents.Count != 0) {
             var span = CollectionsMarshal.AsSpan(relayingEvents);
@@ -116,6 +118,7 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
             }
             catch {
                 RemoveDelivered(relayingEvents, count);
+                _retryPending = relayingEvents.Count != 0;
                 throw;
             }
             relayingEvents.Clear();

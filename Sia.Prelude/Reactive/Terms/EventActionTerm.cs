@@ -74,8 +74,9 @@ internal sealed class EventActionState<TEvent, TCapture>
     private readonly Reconciler _owner;
     private DeferredLifecycle _lifecycle;
     private Entity _target;
-    private TCapture _capture;
-    private ReactiveEventAction<TEvent, TCapture> _action;
+    private Entity _pendingTarget;
+    private EventActionTerm<TEvent, TCapture> _current;
+    private EventActionTerm<TEvent, TCapture> _pending;
 
     public EventActionState(
         Reconciler owner,
@@ -84,13 +85,12 @@ internal sealed class EventActionState<TEvent, TCapture>
         ReactiveEventAction<TEvent, TCapture> action)
     {
         _owner = owner;
-        _target = target;
-        _capture = capture;
-        _action = action;
+        _pendingTarget = target;
+        _pending = new(capture, action);
     }
 
     public void ScheduleMount()
-        => _owner.QueueEffectSetup(this, _lifecycle.NextVersion());
+        => _owner.QueueEffectSetup(this);
 
     public void Reconcile(
         Entity target,
@@ -98,14 +98,25 @@ internal sealed class EventActionState<TEvent, TCapture>
         ReactiveEventAction<TEvent, TCapture> action)
     {
         ThrowIfDisposed();
-        _capture = capture;
-        _action = action;
-        if (_target == target) {
-            return;
-        }
-        ScheduleCleanup();
-        _target = target;
+        _pendingTarget = target;
+        _pending = new(capture, action);
         ScheduleMount();
+    }
+
+    long IEffectSetup.Commit()
+    {
+        if (_lifecycle.Mounted && _target != _pendingTarget) ScheduleCleanup();
+        _target = _pendingTarget;
+        _current = _pending;
+        _pendingTarget = default;
+        _pending = default;
+        return _lifecycle.NextVersion();
+    }
+
+    void IEffectSetup.Abort()
+    {
+        _pendingTarget = default;
+        _pending = default;
     }
 
     public bool OnEvent<TActual>(Entity target, in TActual @event)
@@ -119,9 +130,9 @@ internal sealed class EventActionState<TEvent, TCapture>
         }
 
         ref var actual = ref Unsafe.AsRef(in @event);
-        _action(
+        _current.Action(
             Unsafe.As<TActual, TEvent>(ref actual),
-            _capture);
+            _current.Capture);
         return false;
     }
 
