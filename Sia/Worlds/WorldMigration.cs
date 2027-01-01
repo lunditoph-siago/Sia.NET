@@ -64,6 +64,22 @@ internal static class WorldMigration<TEntity, TBuffer>
         Exception? failure = null;
         IndexChanges changes = default;
         try {
+            var outgoing = source.Owner.Indexes;
+            var incoming = target.Owner.Indexes;
+            if (Volatile.Read(ref source.Owner.MovedOut) == null && Volatile.Read(ref target.Owner.MovedIn) == null
+                && outgoing.Length <= 1 && incoming.Length <= 1
+                && (outgoing.IsEmpty || incoming.IsEmpty || outgoing[0] == incoming[0])
+                && destination.TryReserveRowWithinCapacity(out var reserved)) {
+                rows.MoveRow(destination, target.Owner, reserved, entity, state, data);
+                if (outgoing.Length != incoming.Length) {
+                    var change = outgoing.IsEmpty
+                        ? incoming[0].Add(entity, source, defer: false)
+                        : outgoing[0].Remove(entity, target, defer: false);
+                    change.Publish(entity);
+                }
+                return;
+            }
+
             if (source.Owner.HasMoveOutObservers) {
                 source.Owner.PrepareMove(entity, state, target, ref changes);
                 target.ValidateDestination(world, destination.IsClosed);

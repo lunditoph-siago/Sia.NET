@@ -23,7 +23,11 @@ internal readonly record struct IndexChange(
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Publish(Entity entity)
     {
-        var change = Apply(entity);
+        if (Commit == null) {
+            Notify?.Invoke(entity, Group);
+            return;
+        }
+        var change = Commit(entity, Group);
         change.Notify?.Invoke(entity, change.Group);
     }
 }
@@ -139,8 +143,12 @@ internal struct IndexChanges : IDisposable
             TOperation.Apply(indexes[0], entity, null, defer: false).Publish(entity);
         }
         else if (!indexes.IsEmpty) {
-            default(IndexChanges).PublishMany<TOperation>(entity, indexes, null);
+            PublishAll(entity, indexes);
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void PublishAll(Entity target, scoped ReadOnlySpan<IEntityIndex> all)
+            => default(IndexChanges).PublishMany<TOperation>(target, all, null);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

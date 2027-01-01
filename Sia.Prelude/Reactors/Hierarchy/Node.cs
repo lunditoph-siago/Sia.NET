@@ -70,11 +70,50 @@ public record struct Node<TTag> : IBinaryComponent
         => ChildIndex is { } children && children.Generation == _generation
             ? children.View : ImmutableHashSet<Entity>.Empty;
 
-    internal sealed class ChildSet : HashSet<Entity>
+    internal sealed class ChildSet
     {
-        public int Generation { get; private set; }
+        private Entity _single;
+        private HashSet<Entity>? _children;
         private IReadOnlySet<Entity>? _view;
-        public IReadOnlySet<Entity> View => _view ??= this.AsReadOnly();
+
+        public int Generation { get; private set; }
+        public int Count => _children?.Count ?? (_single == default ? 0 : 1);
+        public IReadOnlySet<Entity> View => _view ??= Items.AsReadOnly();
+
+        private HashSet<Entity> Items {
+            get {
+                if (_children != null) return _children;
+                _children = [];
+                if (_single != default) _children.Add(_single);
+                _single = default;
+                return _children;
+            }
+        }
+
+        public bool Add(Entity child)
+        {
+            if (_children != null || _single != default) return Items.Add(child);
+            _single = child;
+            return true;
+        }
+
+        public bool Remove(Entity child)
+        {
+            if (_children != null) return _children.Remove(child);
+            if (_single != child) return false;
+            _single = default;
+            return true;
+        }
+
+        public void Clear()
+        {
+            _single = default;
+            _children?.Clear();
+        }
+
+        public void UnionWith(ChildSet children) => Items.UnionWith(children.Items);
+
+        public HashSet<Entity>.Enumerator GetEnumerator() => Items.GetEnumerator();
 
         public bool TryRecycle()
         {

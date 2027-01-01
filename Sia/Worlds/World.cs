@@ -245,7 +245,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             if (owner != this) {
                 throw new ArgumentException("The entity belongs to a different world.", nameof(target));
             }
-            if (target.GetStateUnchecked().Move == EntityState.MoveStatus.Staged) {
+            if (target.GetStateUnchecked().IsUnpublished) {
                 EntityState.ThrowUnpublished();
             }
         }

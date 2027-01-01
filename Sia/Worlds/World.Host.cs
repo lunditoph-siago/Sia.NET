@@ -21,10 +21,12 @@ public partial class World
 
     internal bool IsImportParentAllowed(Entity child, Entity parent, bool entering)
     {
+        var publication = parent.GetStateUnchecked().Publication;
+        if (publication is not (EntityState.PublicationStatus.Published or EntityState.PublicationStatus.Staged)) return false;
         for (var batch = Publishing; batch != null; batch = batch.Outer) {
             if (batch.Contains(parent)) return entering && batch.Contains(child);
         }
-        return parent.GetStateUnchecked().Move != EntityState.MoveStatus.Staged;
+        return publication == EntityState.PublicationStatus.Published;
     }
 
     internal readonly record struct HostRegistration(int Index, IReactiveEntityHost Host);

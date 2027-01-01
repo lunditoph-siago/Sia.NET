@@ -190,16 +190,12 @@ public partial class World
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool RemoveAddon<TAddon>()
         where TAddon : class, IAddon
-    {
-        var removed = RemoveAddon(WorldAddonIndexer<TAddon>.Index);
-        if (HasPendingDisposals) RetryDisposals();
-        return removed;
-    }
+        => RemoveAddon(WorldAddonIndexer<TAddon>.Index, retry: true);
 
-    internal bool RemoveSubWorld(SubWorldAddon child)
+    internal bool RemoveAddon(IAddon addon)
     {
         for (var index = 0; index < _addons.Length; index++) {
-            if (_addons[index] == child) return RemoveAddon(index);
+            if (_addons[index] == addon) return RemoveAddon(index);
         }
         return false;
     }
@@ -291,16 +287,18 @@ public partial class World
         result.ThrowIfFailed();
     }
 
-    private bool RemoveAddon(int index)
+    private bool RemoveAddon(int index, bool retry = false)
     {
         var cleanup = new WorldActor.CleanupScope(Actor);
         var result = Outcome<Exception>.Success;
         var removing = false;
+        var removedScheduler = false;
         try {
             if ((uint)index < (uint)_addons.Length && _addons[index] is { } addon) {
                 removing = BeginAddonOperation(index);
                 if (!removing) throw new InvalidOperationException("The addon is already being removed.");
                 DetachAddon(index, addon);
+                removedScheduler = addon is Scheduler;
                 result = UninitializeAddon(addon, result);
             }
         }
@@ -310,6 +308,9 @@ public partial class World
         finally {
             if (removing) EndAddonOperation(index);
             result = cleanup.Finish(result);
+        }
+        if (HasPendingDisposals && (removedScheduler || retry && result.IsSuccess)) {
+            result = result.Attempt(this, static (in world) => world.RetryDisposals());
         }
         result.ThrowIfFailed();
         return removing;

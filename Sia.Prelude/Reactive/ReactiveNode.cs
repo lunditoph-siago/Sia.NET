@@ -102,16 +102,15 @@ public readonly struct ReactiveNode : IEquatable<ReactiveNode>
                 return;
             }
 
-            var next = new ReactiveNodeSpec<TTerm>(_term);
-            var equal = EqualityComparer<ReactiveNodeSpec<TTerm>>.Default.Equals(
-                node.GetUnchecked<ReactiveNodeSpec<TTerm>>(), next);
+            var reuse = TTerm.CanReuse(node.GetUnchecked<ReactiveNodeSpec<TTerm>>().Tree, _term);
             ref var data = ref Reconciler.ResolveCell(node);
             if (Unsafe.IsNullRef(ref data)) {
                 Mount(ref context);
                 return;
             }
-            if (!equal) {
-                context.Reconciler.UpdateMount(node, next);
+            if (!reuse) {
+                node.GetUnchecked<ReactiveNodeSpec<TTerm>>() = new(_term);
+                context.Reconciler.EnqueueDirty(node, ref data);
             }
             else {
                 foreach (ref readonly var slot in data.Slots.AsSpan()) {

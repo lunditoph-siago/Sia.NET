@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Sia.Reactive;
 
 public readonly record struct CondTerm<TTerm>(bool Condition, TTerm Term)
@@ -5,6 +7,10 @@ public readonly record struct CondTerm<TTerm>(bool Condition, TTerm Term)
     where TTerm : struct, ITerm<TTerm>
 {
     public static int SlotCount => TTerm.SlotCount;
+
+    static bool ITerm<CondTerm<TTerm>>.CanReuse(in CondTerm<TTerm> previous, in CondTerm<TTerm> next)
+        => !RuntimeHelpers.IsReferenceOrContainsReferences<TTerm>() && !previous.Condition && !next.Condition
+            || previous.Equals(next);
 
     public static void Mount(in CondTerm<TTerm> self, ref GraphContext ctx)
     {

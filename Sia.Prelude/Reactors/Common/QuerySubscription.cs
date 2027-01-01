@@ -208,7 +208,7 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
                     cursor.EntityIndex++;
                     if (_pendingEntities?.Remove(entity) == false || entity.Host is not { } host) continue;
                     var state = entity.GetStateUnchecked();
-                    if (state.Release >= cutoff || state.Move == EntityState.MoveStatus.Staged) continue;
+                    if (state.Release >= cutoff || state.IsUnpublished) continue;
                     if ((uint)hostIndex >= (uint)_memberHosts.Count
                         || !ReferenceEquals(host, _memberHosts[hostIndex])) {
                         if (host is not IReactiveEntityHost reactive) continue;
@@ -271,7 +271,7 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
             entities.CopyTo(snapshot);
 
             foreach (var entity in snapshot) {
-                if (ReferenceEquals(entity.Host, host)) {
+                if (ReferenceEquals(entity.Host, host) && (this is IEntityIndex || !entity.GetStateUnchecked().IsUnpublished)) {
                     result = result.Attempt((subscription: this, entity),
                         static (in item) => item.subscription.HandleRemoved(item.entity));
                 }
@@ -320,7 +320,8 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
 
     private void HandleAdded(Entity entity)
     {
-        if (_disposed || entity.Host is not IReactiveEntityHost host || IndexOfHost(host) < 0) return;
+        if (_disposed || entity.Host is not IReactiveEntityHost host) return;
+        if (_memberHosts.Count == 1 ? !ReferenceEquals(_memberHosts[0], host) : IndexOfHost(host) < 0) return;
         GetPendingEntities()?.Remove(entity);
         _handlers.Added(entity);
     }

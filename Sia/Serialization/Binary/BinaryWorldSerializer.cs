@@ -101,12 +101,11 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     public static unsafe void Serialize<TBufferWriter>(ref TBufferWriter writer, World world)
         where TBufferWriter : IBufferWriter<byte>
     {
-        if (world.HostCallbackDepth != 0 || world.HasUnfinishedDisposals) {
-            foreach (var host in world.Hosts) {
-                foreach (var entity in host) {
-                    if (entity.GetStateUnchecked().Move == EntityState.MoveStatus.Staged) {
-                        EntityState.ThrowUnpublished();
-                    }
+        var hosts = world.Hosts;
+        for (var i = 0; i < hosts.Count; i++) {
+            foreach (ref readonly var entity in hosts[i].UnsafeGetEntitySpan()) {
+                if (entity.GetStateUnchecked().Publication != EntityState.PublicationStatus.Published) {
+                    EntityState.ThrowUnpublished();
                 }
             }
         }
@@ -241,14 +240,14 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         for (var b = blocks.Count - 1; b >= 0; b--) {
             var batch = blocks[b];
             for (var i = batch.Notified - 1; i >= 0; i--) {
-                result = world.RollbackImport(staged[batch.Start + i], registrations, result);
+                result = world.RollbackEntity(staged[batch.Start + i], registrations, result);
             }
         }
         for (var b = blocks.Count - 1; b >= 0; b--) {
             var batch = blocks[b];
             var count = Math.Min(batch.Count, staged.Count - batch.Start);
             for (var i = count - 1; i >= batch.Notified; i--) {
-                result = world.RollbackImport(staged[batch.Start + i], registrations, result);
+                result = world.RollbackEntity(staged[batch.Start + i], registrations, result);
             }
         }
         while (registrations != null && registrations.TryPop(out var registration)) {

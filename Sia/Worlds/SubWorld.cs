@@ -80,7 +80,7 @@ public sealed class SubWorldAddon : IAddon, IDisposable
 
         private void Remove()
         {
-            if (addon.SubWorld.World == child) addon._parent?.RemoveSubWorld(addon);
+            if (addon.SubWorld.World == child) addon._parent?.RemoveAddon(addon);
         }
     }
 
@@ -126,7 +126,7 @@ public sealed class SubWorldAddon : IAddon, IDisposable
             actor.PostCleanup(new Detach(this, child));
             return;
         }
-        parent.RemoveSubWorld(this);
+        parent.RemoveAddon(this);
     }
 
     public void Dispose()
@@ -134,6 +134,6 @@ public sealed class SubWorldAddon : IAddon, IDisposable
         var child = SubWorld;
         if (child == null || (_parent == null && !child.NeedsDisposal)) return;
         if (child.Parent.Actor?.TryRunCleanup(this, static (in item) => item.Dispose()) == true) return;
-        if (_parent is not { } parent || !parent.RemoveSubWorld(this)) child.Dispose();
+        if (_parent is not { } parent || !parent.RemoveAddon(this)) child.Dispose();
     }
 }

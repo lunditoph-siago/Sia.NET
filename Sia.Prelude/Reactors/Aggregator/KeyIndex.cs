@@ -206,6 +206,14 @@ internal sealed class KeyIndex<TId> where TId : notnull
 
     public KeyGroup<TId> GetGroup(in TId id)
     {
+        if (typeof(TId).IsPrimitive && _slots.Length == 0) {
+            ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(Groups, id, out var exists);
+            if (exists) return entry!;
+            entry = _spare.TryPop(out var pooled) ? pooled : new();
+            entry.Id = id;
+            return entry;
+        }
+
         KeyGroup<TId> group;
         while (true) {
             if (FindGroup(id) is { } existing) return existing;
@@ -307,21 +315,28 @@ internal sealed class KeyIndex<TId> where TId : notnull
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryAddSingle(in TId id, Entity member, bool changing = false)
+    private bool TryAddSingle(in TId id, Entity member, bool changing = false, TId previousId = default!)
     {
         if (!typeof(TId).IsPrimitive || Aggregator != null || _write != null
             || Groups.Count != 0 && Groups.ContainsKey(id)) return false;
         if (!changing && _slots.Length <= _occupied + 2 * _collisions.Count) Grow();
         ref var slot = ref _slots[SlotIndex(id, _slots.Length)];
-        if (slot.Member != default && (!changing || slot.Member != member)) {
-            if (EqualityComparer<TId>.Default.Equals(slot.Id, id) || !_collisions.TryAdd(id, member)) return false;
-            slot.Overflow++;
+        if (changing && slot.Member == member) {
+            if (slot.Overflow != 0 && _collisions.ContainsKey(id)) return false;
+            slot.Id = id;
             return true;
         }
-        if (slot.Overflow != 0 && _collisions.ContainsKey(id)) return false;
-        if (slot.Member == default) _occupied++;
-        slot.Id = id;
-        slot.Member = member;
+        if (slot.Member == default) {
+            if (slot.Overflow != 0 && _collisions.ContainsKey(id)) return false;
+            slot.Id = id;
+            slot.Member = member;
+            _occupied++;
+        }
+        else {
+            if (EqualityComparer<TId>.Default.Equals(slot.Id, id) || !_collisions.TryAdd(id, member)) return false;
+            slot.Overflow++;
+        }
+        if (changing) RemoveSingle(previousId, out _);
         return true;
     }
 
@@ -422,9 +437,8 @@ internal sealed class KeyIndex<TId> where TId : notnull
             return;
         }
         if (typeof(TId).IsPrimitive && EqualityComparer<TId>.Default.Equals(entry.Id, current.Value)) return;
-        if (TryAddSingle(current.Value, entity, changing: entry.Group == null)) {
+        if (TryAddSingle(current.Value, entity, entry.Group == null, entry.Id)) {
             if (entry.Group == null) {
-                RemoveSingle(entry.Id, out _);
                 entry.Id = current.Value;
             }
             else {

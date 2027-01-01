@@ -436,6 +436,7 @@ public sealed class Scheduler : IAddon, IDisposable
             return;
         }
         if (_world?.Actor?.TryRunCleanup(this, static (in item) => item.Dispose()) == true) return;
+        if (_world?.RemoveAddon(this) == true) return;
         if (DisposalErrorMessage is { } message) {
             throw new InvalidOperationException(message);
         }

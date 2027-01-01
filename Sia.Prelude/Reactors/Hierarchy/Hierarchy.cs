@@ -12,6 +12,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         public Node<TTag>.ChildSet? Children;
         public bool SelfEnabled;
         public bool Enabled;
+        public bool AdditionPending;
         public long EdgeVersion;
         public long EnabledVersion;
     }
@@ -25,6 +26,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
     private readonly record struct Branch(Entity Parent, Node<TTag>.ChildSet Children,
         IReactiveEntityHost? ClosingHost, Node<TTag>.ChildSet? Pending);
     private Func<Entity, Entity, IndexChange>? _commitRemoval;
+    private Action<Entity, Entity>? _added;
     private Action<Entity, Entity>? _removed;
     private Action<Entity, Entity>? _drain;
     private long _version;
@@ -112,14 +114,14 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
     private readonly struct Nodes(Hierarchy<TTag> owner) : IEntityIndex
     {
         public IndexChange Add(Entity entity, IReactiveEntityHost? source, bool defer)
-            => owner.Register(entity);
+            => owner.Register(entity, defer);
 
         public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
             => defer ? new(default, null, owner._commitRemoval ??= owner.CommitRemoval)
                 : owner.CommitRemoval(entity, default);
     }
 
-    private IndexChange Register(Entity entity)
+    private IndexChange Register(Entity entity, bool defer)
     {
         ref var node = ref entity.Get<Node<TTag>>();
         if (node.PendingCascade && node.Parent is { IsValid: true } parent && parent.GetStateUnchecked().Releasing) return default;
@@ -140,11 +142,13 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
             }
             ref var ancestor = ref CollectionsMarshal.GetValueRefOrNullRef(_nodes, target);
             if (World.Publishing == null && !Unsafe.IsNullRef(ref ancestor) && ancestor.EdgeVersion != 0 && ancestor.Enabled
-                && !target.GetStateUnchecked().IsLeaving && target.Host is IReactiveEntityHost host && !World.IsClosingHost(host)) {
+                && target.GetStateUnchecked() is { Publication: EntityState.PublicationStatus.Published, IsLeaving: false }
+                && target.Host is IReactiveEntityHost host && !World.IsClosingHost(host)) {
                 current.Parent = target;
                 current.EdgeVersion = ++_version;
-                if (Link(entity, target, ref ancestor) && HasListeners<Node<TTag>.ChildAdded>(target)) {
-                    return PendingAddition(target, current.EdgeVersion);
+                if (Link(entity, target, ref ancestor) && (defer || HasListeners<Node<TTag>.ChildAdded>(target))) {
+                    current.AdditionPending = true;
+                    return new(target, _added ??= PublishAdded);
                 }
                 return default;
             }
@@ -152,15 +156,16 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         return Change(entity, current, node.Parent, node.IsSelfEnabled);
     }
 
-    private IndexChange PendingAddition(Entity parent, long version)
-        => new(parent, (child, target) => {
-            if (_nodes.TryGetValue(child, out var live) && live.EdgeVersion == version) {
-                World.Send(target, new Node<TTag>.ChildAdded(child));
-            }
-        });
+    private void PublishAdded(Entity child, Entity parent)
+    {
+        ref var live = ref CollectionsMarshal.GetValueRefOrNullRef(_nodes, child);
+        if (Unsafe.IsNullRef(ref live) || !live.AdditionPending || live.Parent != parent) return;
+        live.AdditionPending = false;
+        World.Send(parent, new Node<TTag>.ChildAdded(child));
+    }
 
-    private IndexChange PendingChanges(long version, Entity? parent, int start)
-        => new(default, (child, _) => NotifyChanges(child, version, null, parent, start));
+    private IndexChange PendingChanges(Entity? parent, int start)
+        => new(default, (child, _) => NotifyChanges(child, null, parent, start));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool HasListeners<TEvent>(Entity target) where TEvent : IEvent
@@ -209,8 +214,9 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
                 if (!entering && previous == null) _root?.Remove(entity);
             }
             else _root?.Add(entity);
-            if (previous is { } prior) removed = Unlink(entity, prior);
+            if (previous is { } prior) removed = Unlink(entity, prior) && !current.AdditionPending;
             current.Parent = parent;
+            current.AdditionPending = added;
             current.EdgeVersion = ++_version;
         }
 
@@ -227,23 +233,21 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         }
 
         if (entering) {
-            var notify = added && HasListeners<Node<TTag>.ChildAdded>(parent!.Value);
-            if (_changes?.Count > start) return PendingChanges(current.EdgeVersion, notify ? parent : null, start);
-            return notify ? PendingAddition(parent!.Value, current.EdgeVersion) : default;
+            if (_changes?.Count > start) return PendingChanges(added ? parent : null, start);
+            return added ? new(parent!.Value, _added ??= PublishAdded) : default;
         }
-        NotifyChanges(entity, current.EdgeVersion, removed ? previous : null, added ? parent : null, start);
+        NotifyChanges(entity, removed ? previous : null, added ? parent : null, start);
         return default;
     }
 
-    private void NotifyChanges(Entity entity, long version, Entity? previous, Entity? parent, int start)
+    private void NotifyChanges(Entity entity, Entity? previous, Entity? parent, int start)
     {
         var changes = _changes;
         var result = Outcome<Exception>.Success;
         if (previous is { } old) result = NotifyRemoved(old, entity, result);
-        if (parent is { } attached && _nodes.TryGetValue(entity, out var live)
-            && live.EdgeVersion == version) {
-            result = result.Attempt((World, attached, entity), static (in item) =>
-                item.World.Send(item.attached, new Node<TTag>.ChildAdded(item.entity)));
+        if (parent is { } attached) {
+            result = result.Attempt((owner: this, attached, entity), static (in item) =>
+                item.owner.PublishAdded(item.entity, item.attached));
         }
         if (changes != null && changes.Count > start) {
             for (var i = start; i < changes.Count; i++) {
@@ -263,7 +267,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         if (host == null) return null;
         if (host.World != World) throw new ArgumentException("The entity belongs to a different world.", nameof(target));
         var state = target.GetStateUnchecked();
-        if ((World.Publishing != null || state.Move == EntityState.MoveStatus.Staged)
+        if ((World.Publishing != null || state.Publication != EntityState.PublicationStatus.Published)
             && !World.IsImportParentAllowed(entity, target, entering)) {
             EntityState.ThrowUnpublished();
         }
@@ -360,7 +364,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         if (!_nodes.Remove(entity, out var state)) return default;
         var previous = state.Parent;
         if (previous is { } parent) {
-            if (!Unlink(entity, parent)) previous = null;
+            if (!Unlink(entity, parent) || state.AdditionPending) previous = null;
         }
         else _root?.Remove(entity);
 
@@ -369,6 +373,11 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
                 ? new(target, _removed ??= PublishRemoved) : default;
         }
 
+        return QueueCascade(entity, previous, children);
+    }
+
+    private IndexChange QueueCascade(Entity entity, Entity? previous, Node<TTag>.ChildSet children)
+    {
         var queue = _cascade ??= new();
         var run = queue.Count == 0;
         var closing = entity.Host is IReactiveEntityHost host && World.IsClosingHost(host) ? host : null;
@@ -394,7 +403,9 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
             var result = Outcome<Exception>.Success;
             if (previous is { } parent) result = NotifyRemoved(parent, entity, result);
             foreach (var child in branch.Pending!) {
-                if (branch.Children.Remove(child)) result = NotifyRemoved(entity, child, result);
+                if (branch.Children.Remove(child) && _nodes.TryGetValue(child, out var live) && !live.AdditionPending) {
+                    result = NotifyRemoved(entity, child, result);
+                }
             }
             result.ThrowIfFailed();
         });
@@ -584,7 +595,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
                 return;
             }
             node.PendingCascade = false;
-            tree.Register(entity).Publish(entity);
+            tree.Register(entity, defer: false).Publish(entity);
             return;
         }
         node.PendingCascade = false;

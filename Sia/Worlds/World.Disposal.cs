@@ -32,7 +32,7 @@ public partial class World
 
         public static Outcome<Exception> Release(IEntityHost host, Entity entity, Outcome<Exception> result)
             => result.Attempt((host, entity), static (in item) => {
-                if (item.entity.GetStateUnchecked().Move == EntityState.MoveStatus.Staged) {
+                if (item.entity.GetStateUnchecked().Publication == EntityState.PublicationStatus.Staged) {
                     ((IDeserializingEntityHost)item.host).Discard(item.entity);
                 }
                 else item.host.Release(item.entity);
@@ -60,9 +60,12 @@ public partial class World
 
     internal void DeferRelease(Entity entity) => DeferDisposal(new PendingRelease(this, entity));
 
-    internal Outcome<Exception> RollbackImport(Entity entity, Stack<HostRegistration>? registrations, Outcome<Exception> result)
+    internal Outcome<Exception> RollbackEntity(Entity entity, Stack<HostRegistration>? registrations, Outcome<Exception> result)
     {
         if (entity.Host is not { } host) return result;
+        var state = entity.GetStateUnchecked();
+        state.Publication = state.IsUnpublished
+            ? EntityState.PublicationStatus.Staged : EntityState.PublicationStatus.RollingBack;
         result = PendingRelease.Release(host, entity, result);
         if (!entity.IsValid) return result;
 

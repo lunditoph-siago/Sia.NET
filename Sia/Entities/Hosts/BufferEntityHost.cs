@@ -570,10 +570,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     internal EntityState ValidateRow(in Entity entity)
         => GetEntityState(in entity, out _);
 
-    internal void ReleaseRow(in Entity entity)
-        => MoveOut(ValidateRow(entity), release: true);
+    internal void ReleaseRow(EntityState state) => MoveOut(state, release: true);
 
-    void IEntityRows<TEntity>.ReleaseRow(in Entity entity) => ReleaseRow(entity);
+    void IEntityRows<TEntity>.ReleaseRow(in Entity entity) => ReleaseRow(ValidateRow(entity));
 
     internal TEntity ReadRow(int slot) => GetOwnedRef(slot);
 

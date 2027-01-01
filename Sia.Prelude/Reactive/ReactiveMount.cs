@@ -13,8 +13,10 @@ public readonly struct ReactiveMount<TProps>
 
     public void Update(scoped in TProps props)
     {
-        var current = _handle.Props;
-        _handle.Update(new(current.Render, props));
+        var cell = _handle.Cell;
+        ref var current = ref cell.GetUnchecked<ComponentSpec<TProps>>();
+        current = new(current.Render, props);
+        _handle.Owner.EnqueueDirty(cell);
     }
 
     public void Invalidate()

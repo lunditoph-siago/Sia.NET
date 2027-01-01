@@ -45,6 +45,7 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
     private static ref int Bucket(Entry[] entries, Entity entity)
     {
         var id = (uint)entity.Id.Value;
+        if (entries.Length == 2) return ref entries[id & 1].Head;
         var length = (uint)entries.Length;
         // Keep consecutive IDs together and spread the starting buckets of successive blocks.
         var bits = BitOperations.Log2(length);
