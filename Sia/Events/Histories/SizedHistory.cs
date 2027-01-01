@@ -26,7 +26,7 @@ public class SizedHistory<TTarget, TEvent>(int capacity) : IHistory<TTarget, TEv
         private uint _version;
         private int _index = -1;
 
-        internal Enumerator(SizedHistory<TTarget, TEvent> history)
+        public Enumerator(SizedHistory<TTarget, TEvent> history)
         {
             _history = history;
             _version = _history._version;

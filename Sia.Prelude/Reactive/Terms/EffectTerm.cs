@@ -3,14 +3,14 @@ namespace Sia.Reactive;
 public interface IEffect<TSelf>
     where TSelf : struct, IEffect<TSelf>
 {
-    static abstract void Mount(in TSelf self);
-    static abstract void Reconcile(in TSelf previous, in TSelf next);
-    static abstract void Unmount(in TSelf self);
+    public static abstract void Mount(in TSelf self);
+    public static abstract void Reconcile(in TSelf previous, in TSelf next);
+    public static abstract void Unmount(in TSelf self);
 }
 
 public interface IEffectCleanup
 {
-    void Unmount();
+    public void Unmount();
 }
 
 public readonly record struct EffectNode(IEffectCleanup Cleanup);

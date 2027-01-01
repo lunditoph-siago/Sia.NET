@@ -186,7 +186,7 @@ public sealed record SystemDescriptor(
 
 public interface ISystemDescriptorProvider
 {
-    bool TryGet(Type systemType, out SystemDescriptor descriptor);
+    public bool TryGet(Type systemType, out SystemDescriptor descriptor);
 }
 
 [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
@@ -210,7 +210,7 @@ public static class SystemDescriptorProvider
     public static SystemDescriptor GetOrDefault(Type systemType)
         => GetOrDefault(systemType, SystemId.ForType(systemType));
 
-    internal static SystemDescriptor GetOrDefault(Type systemType, SystemId fallbackId)
+    public static SystemDescriptor GetOrDefault(Type systemType, SystemId fallbackId)
     {
         foreach (var provider in GetProviders(systemType.Assembly)) {
             if (provider.TryGet(systemType, out var descriptor)) {

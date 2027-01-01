@@ -17,6 +17,6 @@ public static class EntityExceptionHelper
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     [DoesNotReturn]
-    internal static void ThrowComponentNotFound<T>()
+    public static void ThrowComponentNotFound<T>()
         => throw new ComponentNotFoundException("Component does not exist: " + typeof(T));
 }
