@@ -38,14 +38,7 @@ public readonly record struct ComponentTerm<TProps>(
     public static void Mount(
         in ComponentTerm<TProps> self,
         ref GraphContext context)
-        => context.SetSlot(context.Reconciler.MountSub(
-            new ComponentSpec<TProps>(self.Render, self.Props),
-            context.Cell,
-            context.Depth + 1,
-            context.NextSlotIndex,
-            context.Schedule,
-            context.Scope,
-            context.Output));
+        => context.MountChild(new ComponentSpec<TProps>(self.Render, self.Props));
 
     public static void Reconcile(
         in ComponentTerm<TProps> previous,

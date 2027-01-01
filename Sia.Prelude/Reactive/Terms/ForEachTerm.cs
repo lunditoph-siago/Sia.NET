@@ -268,9 +268,9 @@ public readonly record struct ForEachTerm<TKey, TSpec>(ReadOnlyMemory<Keyed<TKey
 
     public static void Mount(in ForEachTerm<TKey, TSpec> self, ref GraphContext ctx)
     {
-        var slotIndex = ctx.NextSlotIndex;
+        var slotIndex = ctx.GetMountSlot();
         var index = ctx.Reconciler.RentEachIndex<TKey>();
-        ctx.SetSlot(ctx.Reconciler.CreateNode(new EachNode(index)));
+        ctx.AttachSlot(slotIndex, ctx.Reconciler.CreateNode(new EachNode(index)));
         index.Upsert(self.Items.Span, slotIndex, ref ctx);
     }
 

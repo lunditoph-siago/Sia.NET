@@ -11,9 +11,9 @@ public readonly record struct PatchForEachTerm<TKey, TSpec>(
 
     public static void Mount(in PatchForEachTerm<TKey, TSpec> self, ref GraphContext context)
     {
-        var slotIndex = context.NextSlotIndex;
+        var slotIndex = context.GetMountSlot();
         var index = context.Reconciler.RentEachIndex<TKey>();
-        context.SetSlot(context.Reconciler.CreateNode(new EachNode(index)));
+        context.AttachSlot(slotIndex, context.Reconciler.CreateNode(new EachNode(index)));
         index.Patch(self.Upserts.Span, self.Removals.Span, slotIndex, ref context);
     }
 

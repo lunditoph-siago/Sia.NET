@@ -70,17 +70,7 @@ public readonly struct ReactiveNode : IEquatable<ReactiveNode>
         private readonly TTerm _term = term;
 
         public void Mount(ref GraphContext context)
-        {
-            var node = context.Reconciler.MountSub(
-                new ReactiveNodeSpec<TTerm>(_term),
-                context.Cell,
-                context.Depth + 1,
-                context.NextSlotIndex,
-                context.Schedule,
-                context.Scope,
-                context.Output);
-            context.SetSlot(node);
-        }
+            => context.MountChild(new ReactiveNodeSpec<TTerm>(_term));
 
         public void Reconcile(IBox previous, ref GraphContext context)
         {

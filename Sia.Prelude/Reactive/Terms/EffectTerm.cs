@@ -54,16 +54,17 @@ public readonly record struct EffectTerm<TEffect>(TEffect Effect)
 
     public static void Mount(in EffectTerm<TEffect> self, ref GraphContext context)
     {
+        var index = context.GetMountSlot();
         var state = new EffectState<TEffect>(self.Effect);
         var reconciler = context.Reconciler;
         var node = reconciler.CreateNode(new EffectNode(state));
         if (context.Changes is { } changes) {
-            context.SetSlot(node);
+            context.AttachSlot(index, node);
             changes.Record((state, node), commit: Start);
         }
         else {
             Start(reconciler, (state, node));
-            context.SetSlot(node);
+            context.AttachSlot(index, node);
         }
 
         static void Start(Reconciler owner, (EffectState<TEffect> state, Entity node) item)

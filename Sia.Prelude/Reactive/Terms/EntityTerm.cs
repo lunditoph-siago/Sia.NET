@@ -64,8 +64,9 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
 
     public static void Mount(in EntityTerm<TList, TChildren> self, ref GraphContext ctx)
     {
+        var index = ctx.GetMountSlot();
         var output = ctx.Reconciler.CreateOutput(self.Components);
-        ctx.SetSlot(output);
+        ctx.AttachSlot(index, output);
         var previousOutput = ctx.Output;
         ctx.Output = output;
         try {
@@ -90,7 +91,7 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
         }
         else {
             output = ctx.Reconciler.CreateOutput(next.Components);
-            ctx.SetSlot(output);
+            ctx.AttachSlot(ctx.NextSlotIndex, output);
         }
         var previousOutput = ctx.Output;
         ctx.Output = output;

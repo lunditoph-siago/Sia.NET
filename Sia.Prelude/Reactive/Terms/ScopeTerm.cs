@@ -15,19 +15,11 @@ public readonly record struct ScopeTerm<TCtx, TChildren>(TCtx Value, TChildren C
 
     public static void Mount(in ScopeTerm<TCtx, TChildren> self, ref GraphContext ctx)
     {
-        var reconciler = ctx.Reconciler;
-        var slot = reconciler.CreateNode(new ContextNode<TCtx>(self.Value));
-        ContextScope scope;
-        try {
-            scope = new ContextScope(typeof(TCtx), slot, ctx.Scope);
-            slot.GetUnchecked<ContextNode<TCtx>>().Scope = scope;
-            ctx.SetSlot(slot);
-        }
-        catch (Exception error) {
-            scope = Outcome<Exception>.Failure(error)
-                .Attempt(() => reconciler.DestroySlot(slot))
-                .ThrowFailure<ContextScope>();
-        }
+        var index = ctx.GetMountSlot();
+        var slot = ctx.Reconciler.CreateNode(new ContextNode<TCtx>(self.Value));
+        ctx.AttachSlot(index, slot);
+        var scope = new ContextScope(typeof(TCtx), slot, ctx.Scope);
+        slot.GetUnchecked<ContextNode<TCtx>>().Scope = scope;
 
         var saved = ctx.Scope;
         ctx.Scope = scope;

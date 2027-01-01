@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia.Reactive;
@@ -61,12 +62,46 @@ public ref struct GraphContext(
         }
     }
 
+    public void SetSlot(Entity entity) => WriteSlot(GetMountSlot(), entity);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void SetSlot(Entity entity)
+    internal readonly int GetMountSlot()
     {
-        if (Root == null) _slots[_cursor].Entity = entity;
-        else ReplaceSlot(_cursor, entity);
-        _cursor++;
+        ref var slot = ref _slots[_cursor];
+        if (Root == null && slot.Entity != default) {
+            throw new InvalidOperationException("The reactive slot is already occupied.");
+        }
+        return _cursor;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void AttachSlot(int index, Entity entity)
+    {
+        if (Root == null && _slots[index].Entity != default) ThrowSlotClaimed(entity);
+        WriteSlot(index, entity);
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private readonly void ThrowSlotClaimed(Entity entity)
+        => Outcome<Exception>.Failure(new InvalidOperationException("The reactive slot was claimed during mounting."))
+            .Attempt((owner: Reconciler, entity), static (in item) => item.owner.DestroySlot(item.entity))
+            .ThrowFailure();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteSlot(int index, Entity entity)
+    {
+        if (Root == null) _slots[index].Entity = entity;
+        else ReplaceSlot(index, entity);
+        _cursor = index + 1;
+    }
+
+    internal void MountChild<TSpec>(in TSpec props)
+        where TSpec : struct, ISpec
+    {
+        var index = GetMountSlot();
+        var child = Reconciler.MountSub(props, Cell, Depth + 1, index, Schedule, Scope, Output);
+        AttachSlot(index, child);
     }
 
     private readonly void ReplaceSlot(int index, Entity next)
@@ -85,16 +120,9 @@ public ref struct GraphContext(
     internal void MountEffect<T>(DeferredEffect<T> effect, in T binding)
         where T : struct
     {
-        var node = Reconciler.CreateNode(new EffectNode(effect));
-        try {
-            effect.Update(binding);
-            SetSlot(node);
-        }
-        catch (Exception error) {
-            Outcome<Exception>.Failure(error)
-                .Attempt((owner: Reconciler, node), static (in item) => item.owner.DestroySlot(item.node))
-                .ThrowFailure();
-        }
+        var index = GetMountSlot();
+        AttachSlot(index, Reconciler.CreateNode(new EffectNode(effect)));
+        effect.Update(binding);
     }
 
     private static Outcome<Exception> ReleaseSlots(Reconciler owner, CellSlot[] slots, int start, int end,

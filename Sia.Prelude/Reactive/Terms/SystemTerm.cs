@@ -6,8 +6,10 @@ public readonly record struct SystemTerm<TSystem> : ITerm<SystemTerm<TSystem>>
     public static int SlotCount => 1;
 
     public static void Mount(in SystemTerm<TSystem> self, ref GraphContext ctx)
-        => ctx.SetSlot(ctx.Reconciler.RegisterSystem<TSystem>(
-            ctx.Schedule, ctx.Cell, ctx.NextSlotIndex));
+    {
+        var index = ctx.GetMountSlot();
+        ctx.AttachSlot(index, ctx.Reconciler.RegisterSystem<TSystem>(ctx.Schedule, ctx.Cell, index));
+    }
 
     public static void Reconcile(
         in SystemTerm<TSystem> prev, in SystemTerm<TSystem> next, ref GraphContext ctx)
@@ -30,9 +32,9 @@ public readonly record struct ScheduleTerm<TLabel, TChildren>(TChildren Children
 
     public static void Mount(in ScheduleTerm<TLabel, TChildren> self, ref GraphContext ctx)
     {
-        var (registry, node) = ctx.Reconciler.CreateSchedule(
-            typeof(TLabel), ctx.Schedule);
-        ctx.SetSlot(node);
+        var index = ctx.GetMountSlot();
+        var (registry, node) = ctx.Reconciler.CreateSchedule(typeof(TLabel), ctx.Schedule);
+        ctx.AttachSlot(index, node);
 
         var saved = ctx.Schedule;
         ctx.Schedule = registry;
