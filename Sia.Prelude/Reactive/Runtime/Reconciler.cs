@@ -203,17 +203,6 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    internal EntityReference GetRootReference<TProps>(Entity cell, NodeIdentity identity)
-        where TProps : struct
-    {
-        EnsureActive();
-        if (!_roots.TryGetValue(identity.Value, out var root) || !root.Cell.Matches(cell)
-            || !IsCell(root.Cell, identity) || cell.Descriptor.Components[0].Type != typeof(TProps)) {
-            throw new ArgumentException("The cell is not a matching root of this reconciler.", nameof(cell));
-        }
-        return root.Cell;
-    }
-
     internal void Unmount(Entity cell, NodeIdentity identity)
     {
         using var lifecycle = new World.LifecycleScope(World);
@@ -527,19 +516,13 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         ScheduleRegistry? schedule, ContextScope? scope, Entity output)
         where TSpec : struct, ISpec
     {
-        var factory = new CellFactory<TSpec>(
-            this,
-            props,
-            parent,
-            depth,
-            slotInParent,
-            schedule,
-            scope,
-            output);
-        TSpec.HandleSignature(ref factory);
-        return factory.Result.IsValid
-            ? factory.Result
-            : throw new InvalidOperationException("Reactive cell factory produced no entity.");
+        var value = props;
+        var reference = parent.IsValid ? new EntityReference(parent) : default;
+        var signature = new CellSignature<TSpec>();
+        TSpec.HandleSignature(ref signature);
+        var factory = signature.Factory
+            ?? throw new InvalidOperationException("The mounted spec did not provide a reactive signature.");
+        return factory.Create(this, value, reference, depth, slotInParent, schedule, scope, output);
     }
 
     private void CheckOutputs(Entity root, long identity)
@@ -1217,49 +1200,23 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         return true;
     }
 
-    private struct CellFactory<TProps>(
-        Reconciler reconciler, TProps props, Entity parent, int depth, int slotInParent,
-        ScheduleRegistry? schedule, ContextScope? scope, Entity output)
-        : ISpecSignatureHandler
+    private struct CellSignature<TProps> : ISpecSignatureHandler
         where TProps : struct, ISpec
     {
-        public Entity Result;
-
-        private readonly Reconciler _reconciler = reconciler;
-        private TProps _props = props;
-        private readonly EntityReference _parent = parent.IsValid ? new(parent) : default;
-        private readonly int _depth = depth;
-        private readonly int _slotInParent = slotInParent;
-        private readonly ScheduleRegistry? _schedule = schedule;
-        private readonly ContextScope? _scope = scope;
-        private readonly Entity _output = output;
+        public CellFactory<TProps>? Factory;
 
         public void Handle<TSpec, TState, TTree>()
             where TSpec : struct, ISpec<TSpec, TState, TTree>
             where TState : struct
             where TTree : struct, ITerm<TTree>
         {
-            ref var typedProps = ref Unsafe.As<TProps, TSpec>(ref _props);
-            var state = TSpec.InitialState(typedProps);
-            var identity = new NodeIdentity(++_reconciler._nextIdentity);
-            var cell = _reconciler.CreateGraphEntity(HList.From(
-                typedProps,
-                state,
-                new PrevTree<TTree>(),
-                new Cell {
-                    Identity = identity,
-                    Parent = _parent.GetOrDefault(),
-                    Depth = _depth,
-                    SlotInParent = _slotInParent,
-                    Slots = _reconciler.RentCellSlots(TTree.SlotCount),
-                    Expander = CellExpander<TSpec, TState, TTree>.Instance,
-                    Schedule = _schedule,
-                    Scope = _scope,
-                    Output = _output,
-                }));
-            cell.GetUnchecked<Cell>().Bind(cell);
-            Result = cell;
-            _reconciler._pendingWork.Add(new(new(cell), identity));
+            if (Factory != null) {
+                throw new InvalidOperationException("The mounted spec provided multiple reactive signatures.");
+            }
+            if (CellExpander<TSpec, TState, TTree>.Instance is not CellFactory<TProps> factory) {
+                throw new InvalidOperationException("The reactive signature must describe the mounted spec.");
+            }
+            Factory = factory;
         }
     }
 }
