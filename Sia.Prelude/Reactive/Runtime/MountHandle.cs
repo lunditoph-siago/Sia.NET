@@ -7,6 +7,9 @@ public readonly struct MountHandle<TProps>
     private readonly EntityReference _cell;
     private readonly NodeIdentity _identity;
 
+    public MountHandle(Reconciler owner, Entity cell, NodeIdentity identity)
+        : this(owner, owner.GetRootReference<TProps>(cell, identity), identity) {}
+
     internal MountHandle(Reconciler owner, EntityReference cell, NodeIdentity identity)
     {
         _owner = owner;

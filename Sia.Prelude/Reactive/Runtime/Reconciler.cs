@@ -203,6 +203,17 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
+    internal EntityReference GetRootReference<TProps>(Entity cell, NodeIdentity identity)
+        where TProps : struct
+    {
+        EnsureActive();
+        if (!_roots.TryGetValue(identity.Value, out var root) || !root.Cell.Matches(cell)
+            || !IsCell(root.Cell, identity) || cell.Descriptor.Components[0].Type != typeof(TProps)) {
+            throw new ArgumentException("The cell is not a matching root of this reconciler.", nameof(cell));
+        }
+        return root.Cell;
+    }
+
     internal void Unmount(Entity cell, NodeIdentity identity)
     {
         using var lifecycle = new World.LifecycleScope(World);
@@ -522,6 +533,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         TSpec.HandleSignature(ref signature);
         var factory = signature.Factory
             ?? throw new InvalidOperationException("The mounted spec did not provide a reactive signature.");
+        if (_scheduler == null) throw new InvalidOperationException("The reconciler is not initialized.");
         return factory.Create(this, value, reference, depth, slotInParent, schedule, scope, output);
     }
 
