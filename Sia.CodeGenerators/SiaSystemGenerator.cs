@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace Sia.CodeGenerators;
 
 [Generator]
-internal partial class SiaSystemGenerator : IIncrementalGenerator
+public sealed partial class SiaSystemGenerator : IIncrementalGenerator
 {
     private static readonly DiagnosticDescriptor s_systemMustImplementISystem = new(
         id: "SIA001",

@@ -11,7 +11,7 @@ using static Sia.CodeGenerators.Common;
 namespace Sia.CodeGenerators;
 
 [Generator]
-internal partial class SiaBundleGenerator : IIncrementalGenerator
+public sealed partial class SiaBundleGenerator : IIncrementalGenerator
 {
     private record ComponentInfo(string Name, ITypeSymbol Type)
     {

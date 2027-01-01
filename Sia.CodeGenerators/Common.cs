@@ -12,35 +12,6 @@ namespace Sia.CodeGenerators;
 
 internal static class Common
 {
-    public record PropertyInfo(
-        string Name, ITypeSymbol Type, string DisplayType,
-        ImmutableArray<string> TypeArguments, ImmutableDictionary<string, TypedConstant> Arguments)
-    {
-        public string? ImmutableContainerType =>
-            DisplayType.StartsWith(ImmutableContainerHead)
-                ? DisplayType.Substring(
-                    ImmutableContainerHead.Length,
-                    DisplayType.IndexOf('<', ImmutableContainerHead.Length) - ImmutableContainerHead.Length)
-                : null;
-
-        private const string ImmutableContainerHead = "global::System.Collections.Immutable.Immutable";
-
-        public PropertyInfo(string name, ITypeSymbol symbol, IEnumerable<AttributeData> attributes)
-            : this(name, symbol, GetDisplayType(symbol),
-                symbol is INamedTypeSymbol namedSymbol
-                    ? [..namedSymbol.TypeArguments.Select(a => a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))]
-                    : ImmutableArray<string>.Empty,
-                attributes
-                    .FirstOrDefault(data =>
-                        data!.AttributeClass!.ToDisplayString() == "Sia.SiaAttribute")
-                    ?.NamedArguments.ToImmutableDictionary()
-                        ?? ImmutableDictionary<string, TypedConstant>.Empty) {}
-
-        public T GetArgument<T>(string name, in T defaultValue)
-            => Arguments.TryGetValue(name, out var value)
-                ? (T)value.Value! : defaultValue;
-    }
-
     private static readonly AssemblyName s_assemblyName = typeof(Common).Assembly.GetName();
     public static readonly string GeneratedCodeAttribute =
         $@"global::System.CodeDom.Compiler.GeneratedCodeAttribute(""{s_assemblyName.Name}"", ""{s_assemblyName.Version}"")";
