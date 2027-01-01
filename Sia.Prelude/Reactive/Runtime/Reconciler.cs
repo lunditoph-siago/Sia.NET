@@ -789,6 +789,10 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
     internal void DestroySlot(Entity slot)
     {
+        if (slot.Host.World != null) {
+            ReleaseSlot(slot, Outcome<Exception>.Success).ThrowIfFailed();
+            return;
+        }
         if (slot.ContainsUnchecked<Cell>()) {
             DestroyCell(slot, slot.GetUnchecked<Cell>().Identity);
             return;
@@ -931,10 +935,8 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                 try {
                     cleanup.CollectChildren(children);
                 }
-                catch {
-                    children.Clear();
-                    _destroyChildrenPool.Push(children);
-                    throw;
+                catch (Exception error) {
+                    result = result.Combine(Outcome<Exception>.Failure(error));
                 }
                 frame = new DestroyFrame(entity, [], children.Count, recyclable: null,
                     isEachNode: true, children);
@@ -1021,6 +1023,10 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
                 // Child traversal can grow the list. The parent frame has already advanced.
                 if (!entity.IsValid) {
+                    continue;
+                }
+                if (entity.Host.World != null) {
+                    result = ReleaseSlot(entity, result);
                     continue;
                 }
                 if (entity.ContainsUnchecked<Cell>()) {
