@@ -25,6 +25,9 @@ internal readonly record struct Outcome<TError>
     public static Outcome<TError> Failure(TError primaryError)
         => new(primaryError, []);
 
+    public static Outcome<TError> Failure(TError primaryError, ReadOnlySpan<TError> secondaryErrors)
+        => new(primaryError, [.. secondaryErrors]);
+
     public Outcome<TError> Combine(Outcome<TError> other)
     {
         if (other.PrimaryError == null) {

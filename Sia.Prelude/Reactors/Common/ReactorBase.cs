@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 
 namespace Sia.Reactors;
 
@@ -15,9 +16,16 @@ public abstract class ReactorBase : IAddon
     [AllowNull]
     public World World { get; private set; }
 
+    public bool IsAttachedTo(World world) => _registration == world;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    private protected static void ThrowNotRegistered()
+        => throw new InvalidOperationException("The reactor is not registered with this world.");
+
     private void Claim(World world)
     {
-        world.EnsureOwnerThread();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         if (Interlocked.CompareExchange(ref _registration, world, null) != null) {
             throw new InvalidOperationException("The reactor is already attached.");
         }
@@ -40,7 +48,8 @@ public abstract class ReactorBase : IAddon
 
     void IAddon.OnUninitialize(World world)
     {
-        EnsureRegistration(world);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         if (IsInitializing) throw new InvalidOperationException("The reactor is initializing.");
         if (_attachment == Attachment.Detaching) throw new InvalidOperationException("The reactor is detaching.");
         _attachment = Attachment.Detaching;
@@ -56,12 +65,6 @@ public abstract class ReactorBase : IAddon
     }
 
     internal virtual bool IsInitializing => _attachment is Attachment.Claimed or Attachment.Initializing;
-
-    internal void EnsureRegistration(World world)
-    {
-        if (world != _registration) throw new InvalidOperationException("The reactor is not registered with this world.");
-        world.EnsureOwnerThread();
-    }
 
     protected void Listen(IEventListener<Entity> listener)
     {
@@ -96,7 +99,7 @@ public abstract class ReactorBase : IAddon
 
     public virtual void OnInitialize(World world)
     {
-        if (world == _registration && _attachment == Attachment.Claimed) {
+        if (IsAttachedTo(world) && _attachment == Attachment.Claimed) {
             _attachment = Attachment.Initializing;
         }
         else {
@@ -108,7 +111,8 @@ public abstract class ReactorBase : IAddon
 
     public virtual void OnUninitialize(World world)
     {
-        EnsureRegistration(world);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         var result = RetireListeners(Outcome<Exception>.Success);
         if (_attachment == Attachment.Manual) Volatile.Write(ref _registration, null);
         result.ThrowIfFailed();
@@ -152,7 +156,8 @@ public abstract class ReactorBase<TTypeUnion> : ReactorBase
 
     public override void OnUninitialize(World world)
     {
-        EnsureRegistration(world);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         var subscription = _subscription;
         _subscription = null;
         Query = null;

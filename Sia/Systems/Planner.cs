@@ -8,47 +8,33 @@ public static class Planner
     public static ExecutionPlan Plan(IReadOnlyList<SystemChain.Entry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        var immutableEntries = entries as ImmutableList<SystemChain.Entry>;
-        if (immutableEntries is not null && !HasConstraints(immutableEntries)) {
-            return new ExecutionPlan(immutableEntries.ToImmutableArray());
-        }
-        var systems = new SystemChain.Entry?[entries.Count];
-        for (var i = 0; i < entries.Count; i++) {
-            systems[i] = entries[i];
-        }
-        var order = immutableEntries is null ? PlanOrder(systems) : TopologicalSort(systems);
-        if (order.IsEmpty) {
-            return new ExecutionPlan(ImmutableArray<SystemChain.Entry>.Empty);
-        }
-        var planned = new SystemChain.Entry[order.Length];
-        for (var i = 0; i < planned.Length; i++) {
-            planned[i] = entries[order[i]];
-        }
-        return new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planned));
+        return Plan(entries.ToImmutableArray(), out _);
     }
 
-    private static bool HasConstraints(ImmutableList<SystemChain.Entry> entries)
+    internal static ExecutionPlan Plan(ImmutableArray<SystemChain.Entry> entries, out ImmutableArray<int> order)
     {
         foreach (var entry in entries) {
-            if (!entry.Descriptor.RunsBefore.IsEmpty || !entry.Descriptor.RunsAfter.IsEmpty) {
-                return true;
-            }
+            if (!HasConstraints(entry)) continue;
+            var systems = new SystemChain.Entry?[entries.Length];
+            for (var i = 0; i < systems.Length; i++) systems[i] = entries[i];
+            order = TopologicalSort(systems);
+            var planned = new SystemChain.Entry[order.Length];
+            for (var i = 0; i < planned.Length; i++) planned[i] = entries[order[i]];
+            return new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planned), order);
         }
-        return false;
+        order = default;
+        return new ExecutionPlan(entries);
     }
+
+    private static bool HasConstraints(SystemChain.Entry entry)
+        => !entry.Descriptor.RunsBefore.IsEmpty || !entry.Descriptor.RunsAfter.IsEmpty;
 
     internal static ImmutableArray<int> PlanOrder(
         IReadOnlyList<SystemChain.Entry?> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
         for (var i = 0; i < entries.Count; i++) {
-            if (entries[i] is not { } entry) {
-                continue;
-            }
-            var descriptor = entry.Descriptor;
-            if (!descriptor.RunsBefore.IsEmpty || !descriptor.RunsAfter.IsEmpty) {
-                return TopologicalSort(entries);
-            }
+            if (entries[i] is { } entry && HasConstraints(entry)) return TopologicalSort(entries);
         }
         return Enumerable.Range(0, entries.Count).ToImmutableArray();
     }

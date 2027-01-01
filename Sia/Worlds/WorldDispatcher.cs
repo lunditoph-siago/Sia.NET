@@ -53,7 +53,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     internal void Publish<TCommand>(Entity target, in TCommand command) where TCommand : ICommand
     {
         if (World.IsDisposed) return;
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         IEventSink<Entity, TCommand>? sink = null;
         if (target.IsValid) sink = target.GetStateUnchecked().EventSink as IEventSink<Entity, TCommand>;
         else if (target != default) return;
@@ -82,7 +82,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     private IEventSink<Entity, TEvent>? GetEventSink<TEvent>(Entity target, bool validateOwner = false)
         where TEvent : IEvent
     {
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var owner = target.Owner;
         if (owner == null) return null;
         var sink = target.GetStateUnchecked().EventSink;
@@ -105,7 +105,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public void AttachEventSink(Entity target, IEventSink<Entity> owner)
     {
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = target.GetState();
         if (!ReferenceEquals(state.Host!.World, World)) {
             throw new ArgumentException("Foreign entity.", nameof(target));
@@ -119,13 +119,15 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public override void UnlistenAll(Entity target)
     {
-        using var cleanup = new WorldActor.DisposalScope(World.Actor);
+        GuardNotSending();
+        if (World.Actor?.TryRunCleanup((Dispatcher: this, target),
+            static (in item) => item.Dispatcher.DetachEntityListeners(item.target)) == true) return;
         DetachEntityListeners(target);
     }
 
     internal void DetachEntityListeners(Entity target)
     {
-        if (IsSending || !HasNoUntypedListeners) base.UnlistenAll(target);
+        if (!HasNoUntypedListeners) RetireTargetListeners(target);
         if (_eventSinks is { } sinks && target.GetStateUnchecked() is { } state
             && (state.EventSink != null ? target.References(state) : !target.IsValid)
             && sinks.Remove(state, out var token) && token.Value == state.Token) {
@@ -259,7 +261,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public override void Clear()
     {
-        World.EnsureOwnerThread();
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         base.Clear();
         if (_eventSinks is { } sinks) {
             foreach (var (state, token) in sinks) {

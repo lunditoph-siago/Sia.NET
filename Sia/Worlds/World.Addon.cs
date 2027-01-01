@@ -5,10 +5,7 @@ using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Sia;
 
-public sealed class AddonOwner
-{
-    internal HashSet<int>? Retiring;
-}
+public sealed class AddonOwner;
 
 public partial class World
 {
@@ -20,7 +17,7 @@ public partial class World
             for (int i = 0, addonAcc = 0; addonAcc < _addonCount; ++i) {
                 if (_addons[i] is { } addon) {
                     addonAcc++;
-                    yield return addon;
+                    if (IsAvailable(addon)) yield return addon;
                 }
             }
         }
@@ -29,15 +26,48 @@ public partial class World
     private const int AddonPageSize = 8;
     private record struct AddonLink(AddonOwner? Owner, long Version, int Previous, int Next);
 
+    private sealed class Retirement(AddonOwner owner, Retirement? outer)
+    {
+        public AddonOwner Owner { get; } = owner;
+        public Retirement? Outer { get; } = outer;
+        private int _first = -1;
+        private HashSet<int>? _others;
+
+        public bool Contains(int index) => _first == index || _others?.Contains(index) == true;
+
+        public bool Add(int index)
+        {
+            if (_first >= 0) return _first != index && (_others ??= []).Add(index);
+            _first = index;
+            return true;
+        }
+    }
+
+    private sealed class AddonGroups : Dictionary<AddonOwner, (int Head, int Count)>
+    {
+        public Retirement? Active;
+
+        public Retirement? FindRetirement(AddonOwner owner)
+        {
+            for (var scope = Active; scope != null; scope = scope.Outer) {
+                if (scope.Owner == owner) return scope;
+            }
+            return null;
+        }
+    }
+
     private IAddon?[] _addons = [];
     private volatile SubWorld[] _subWorlds = [];
     private AddonLink[]?[] _addonPages = [];
-    private Dictionary<AddonOwner, (int Head, int Count)>? _addonGroups;
+    private AddonGroups? _addonGroups;
     public long AddonVersion { get; private set; }
     private int _activeAddon = -1;
     private HashSet<int>? _nestedAddonOperations;
     private bool _clearingAddons;
     private int _addonCount;
+
+    private static bool IsAvailable(IAddon addon)
+        => addon is not SubWorldAddon { SubWorld.IsDisposed: true };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TAddon AcquireAddon<TAddon>()
@@ -45,7 +75,8 @@ public partial class World
     {
         var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
-        if ((uint)index < (uint)addons.Length && addons[index] is { } addon) {
+        if ((uint)index < (uint)addons.Length && addons[index] is { } addon
+            && (typeof(TAddon) != typeof(SubWorldAddon) || IsAvailable(addon))) {
             return Unsafe.As<TAddon>(addon);
         }
         return AddAddon(static () => new TAddon());
@@ -58,14 +89,16 @@ public partial class World
     public TAddon AddAddon<TAddon>(Func<TAddon> create, AddonOwner? owner)
         where TAddon : class, IAddon
     {
-        EnsureOwnerThread();
+        if (!IsOwnerThread) ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
-        if ((uint)index < (uint)addons.Length && addons[index] != null) {
-            throw new Exception("Addon already exists: " + typeof(TAddon));
+        if ((uint)index < (uint)addons.Length && addons[index] is { } current) {
+            if (IsAvailable(current)) throw new Exception("Addon already exists: " + typeof(TAddon));
+            RemoveAddon(index);
         }
-        if (_clearingAddons || owner?.Retiring?.Contains(index) == true || !BeginAddonOperation(index)) {
+        if (_clearingAddons || (owner != null && _addonGroups?.FindRetirement(owner)?.Contains(index) == true)
+            || !BeginAddonOperation(index)) {
             throw new InvalidOperationException("Cannot register an addon during its lifecycle operation or while clearing addons.");
         }
         TAddon addon;
@@ -157,16 +190,12 @@ public partial class World
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool RemoveAddon<TAddon>()
         where TAddon : class, IAddon
-    {
-        var removed = RemoveAddon(WorldAddonIndexer<TAddon>.Index);
-        if (HasPendingDisposals) RetryDisposals();
-        return removed;
-    }
+        => RemoveAddon(WorldAddonIndexer<TAddon>.Index, retry: true);
 
-    internal bool RemoveSubWorld(SubWorldAddon child)
+    internal bool RemoveAddon(IAddon addon)
     {
         for (var index = 0; index < _addons.Length; index++) {
-            if (_addons[index] == child) return RemoveAddon(index);
+            if (_addons[index] == addon) return RemoveAddon(index);
         }
         return false;
     }
@@ -202,8 +231,8 @@ public partial class World
         long afterVersion = 0, int retryIndex = -1)
     {
         if (_addonGroups is null || !_addonGroups.TryGetValue(owner, out var group)) return result;
-        var previous = owner.Retiring;
-        var retiring = owner.Retiring ??= [];
+        var previous = _addonGroups.Active;
+        var retiring = _addonGroups.FindRetirement(owner) ?? (_addonGroups.Active = new(owner, previous));
         try {
             do {
                 var index = group.Head;
@@ -223,14 +252,15 @@ public partial class World
             } while (_addonGroups.TryGetValue(owner, out group));
         }
         finally {
-            owner.Retiring = previous;
+            _addonGroups.Active = previous;
         }
         return result;
     }
 
     public void RemoveAddons(AddonOwner owner, long afterVersion = 0)
     {
-        using var cleanup = new WorldActor.DisposalScope(Actor);
+        if (Actor?.TryRunCleanup((World: this, owner, afterVersion),
+            static (in item) => item.World.RemoveAddons(item.owner, item.afterVersion)) == true) return;
         if (_addonGroups is null || !_addonGroups.TryGetValue(owner, out var group)) return;
         if (group.Count == 1) {
             if (GetAddonLink(group.Head).Version > afterVersion) RemoveAddon(group.Head);
@@ -257,31 +287,55 @@ public partial class World
         result.ThrowIfFailed();
     }
 
-    private bool RemoveAddon(int index)
+    private bool RemoveAddon(int index, bool retry = false)
     {
-        using var cleanup = new WorldActor.DisposalScope(Actor);
-        if ((uint)index >= (uint)_addons.Length || _addons[index] is not { } addon) return false;
-        if (!BeginAddonOperation(index)) throw new InvalidOperationException("The addon is already being removed.");
+        var cleanup = new WorldActor.CleanupScope(Actor);
+        var result = Outcome<Exception>.Success;
+        var removing = false;
+        var removedScheduler = false;
         try {
-            if (addon is Scheduler scheduler) {
-                if (scheduler.DisposalErrorMessage is { } message) throw new InvalidOperationException(message);
-                EnsureCanDisposeScheduler(scheduler);
+            if ((uint)index < (uint)_addons.Length && _addons[index] is { } addon) {
+                removing = BeginAddonOperation(index);
+                if (!removing) throw new InvalidOperationException("The addon is already being removed.");
+                DetachAddon(index, addon);
+                removedScheduler = addon is Scheduler;
+                result = UninitializeAddon(addon, result);
             }
-            if (addon is SubWorldAddon child) {
-                child.SubWorld.PrepareDisposal();
-                _subWorlds = _subWorlds.Length == 1 ? [] : _subWorlds.Where(item => item != child.SubWorld).ToArray();
-            }
-            UnlinkAddon(index);
-            _addons[index] = null;
-            _addonCount--;
-            var result = Outcome<Exception>.Success.Attempt((addon, world: this),
-                static (in item) => item.addon.OnUninitialize(item.world));
-            NotifyObservers(OnAddonRemoved, addon, result).ThrowIfFailed();
-            return true;
+        }
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
         }
         finally {
-            EndAddonOperation(index);
+            if (removing) EndAddonOperation(index);
+            result = cleanup.Finish(result);
         }
+        if (HasPendingDisposals && (removedScheduler || retry && result.IsSuccess)) {
+            result = result.Attempt(this, static (in world) => world.RetryDisposals());
+        }
+        result.ThrowIfFailed();
+        return removing;
+    }
+
+    private void DetachAddon(int index, IAddon addon)
+    {
+        if (addon is Scheduler scheduler) {
+            if (scheduler.DisposalErrorMessage is { } message) throw new InvalidOperationException(message);
+            EnsureCanDisposeScheduler(scheduler);
+        }
+        else if (addon is SubWorldAddon child) {
+            child.SubWorld.PrepareDisposal();
+            _subWorlds = _subWorlds.Length == 1 ? [] : _subWorlds.Where(item => item != child.SubWorld).ToArray();
+        }
+        UnlinkAddon(index);
+        _addons[index] = null;
+        _addonCount--;
+    }
+
+    private Outcome<Exception> UninitializeAddon(IAddon addon, Outcome<Exception> result)
+    {
+        result = result.Attempt((addon, world: this),
+            static (in item) => item.addon.OnUninitialize(item.world));
+        return NotifyObservers(OnAddonRemoved, addon, result);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -295,14 +349,14 @@ public partial class World
     {
         var exactIndex = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
-        if ((uint)exactIndex < (uint)addons.Length && addons[exactIndex] is { } exact) {
+        if ((uint)exactIndex < (uint)addons.Length && addons[exactIndex] is { } exact && IsAvailable(exact)) {
             yield return Unsafe.As<TAddon>(exact);
         }
 
         for (int i = 0, addonAcc = 0; addonAcc < _addonCount; ++i) {
             if (_addons[i] is { } addon) {
                 addonAcc++;
-                if (i != exactIndex && addon is TAddon converted) {
+                if (i != exactIndex && addon is TAddon converted && IsAvailable(addon)) {
                     yield return converted;
                 }
             }
@@ -315,14 +369,14 @@ public partial class World
     {
         var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;
-        if ((uint)index < (uint)addons.Length && addons[index] is { } exact) {
+        if ((uint)index < (uint)addons.Length && addons[index] is { } exact && IsAvailable(exact)) {
             addon = Unsafe.As<TAddon>(exact);
             return true;
         }
 
         for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
             if (addons[i] is { } candidate) {
-                if (candidate is TAddon converted) {
+                if (candidate is TAddon converted && IsAvailable(candidate)) {
                     addon = converted;
                     return true;
                 }
@@ -334,26 +388,32 @@ public partial class World
         return false;
     }
 
+    private string? SchedulerDisposalError
+    {
+        get {
+            for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
+                if (_addons[i] is not { } addon) continue;
+                remaining--;
+                if (addon is Scheduler { DisposalErrorMessage: { } message }) return message;
+            }
+            return null;
+        }
+    }
+
     private void EnsureAddonsIdle(bool disposing)
     {
-        for (int i = 0, remaining = _addonCount; remaining != 0; ++i) {
-            if (_addons[i] is not { } addon) continue;
-            remaining--;
-            if (addon is Scheduler { DisposalErrorMessage: { } message }) {
-                throw new InvalidOperationException(message);
-            }
-        }
+        if (SchedulerDisposalError is { } message) throw new InvalidOperationException(message);
         if (!disposing) return;
         var children = _subWorlds;
         if (children.Length > 1) {
-            foreach (var child in children) child.World.CheckDisposal();
+            foreach (var child in children) child.World.EnsureCanDisposeChild(prepare: false);
         }
         foreach (var child in children) child.PrepareDisposal();
     }
 
     public void ClearAddons()
     {
-        using var cleanup = new WorldActor.DisposalScope(Actor);
+        if (Actor?.TryRunCleanup(this, static (in item) => item.ClearAddons()) == true) return;
         if (_clearingAddons || _activeAddon >= 0) {
             throw new InvalidOperationException("Cannot clear addons during addon initialization or removal.");
         }
@@ -374,9 +434,7 @@ public partial class World
             for (int i = 0, removed = 0; removed < count; ++i) {
                 if (addons[i] is { } addon) {
                     removed++;
-                    result = result.Attempt((addon, world: this),
-                        static (in item) => item.addon.OnUninitialize(item.world));
-                    result = NotifyObservers(OnAddonRemoved, addon, result);
+                    result = UninitializeAddon(addon, result);
                 }
             }
             result.ThrowIfFailed();

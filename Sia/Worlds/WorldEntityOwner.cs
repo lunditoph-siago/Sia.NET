@@ -11,22 +11,68 @@ internal interface IEntityRemovalObserver
 internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descriptor = null, ArrayPoolState? pool = null)
     : EntityOwner(host, descriptor, pool)
 {
+    private sealed class CreationFrame
+    {
+        public Entity Entity;
+        public Delegate.InvocationListEnumerator<EntityHandler> Remaining;
+        public CreationFrame? Nested;
+    }
+
+    [ThreadStatic] private static CreationFrame? s_creation;
+
     private volatile IEntityIndex[]? _indexes;
 
     public bool HasIndexes => _indexes is not null;
     public ReadOnlySpan<IEntityIndex> Indexes => _indexes;
 
-    internal EntityMigrationHandler? MovedOut;
-    internal EntityMigrationHandler? MovedIn;
+    public EntityMigrationHandler? MovedOut;
+    public EntityMigrationHandler? MovedIn;
 
-    internal bool HasMoveOutObservers => HasIndexes || Volatile.Read(ref MovedOut) is not null;
-    internal bool HasMoveInObservers => HasIndexes || Volatile.Read(ref MovedIn) is not null;
+    public bool HasMoveOutObservers => HasIndexes || Volatile.Read(ref MovedOut) is not null;
+    public bool HasMoveInObservers => HasIndexes || Volatile.Read(ref MovedIn) is not null;
 
-    internal void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
+    public static void NotifyCreated(Entity entity, EntityHandler observers)
     {
-        if (Volatile.Read(ref MovedOut) is { } observer) {
+        var creation = s_creation ??= new();
+        while (creation.Entity != default) creation = creation.Nested ??= new();
+        creation.Entity = entity;
+        creation.Remaining = Delegate.EnumerateInvocationList(observers);
+        var result = Outcome<Exception>.Success;
+        try {
+            while (creation.Remaining.MoveNext()) {
+                try {
+                    creation.Remaining.Current(entity);
+                }
+                catch (Exception error) {
+                    result = result.Combine(Outcome<Exception>.Failure(error));
+                }
+            }
+        }
+        finally {
+            creation.Entity = default;
+            creation.Remaining = default;
+        }
+        result.ThrowIfFailed();
+    }
+
+    public static bool IsCreationPending(Entity entity, IEntityRemovalObserver subscription)
+    {
+        for (var creation = s_creation; creation != null && creation.Entity != default; creation = creation.Nested) {
+            if (creation.Entity != entity) continue;
+            var remaining = creation.Remaining;
+            while (remaining.MoveNext()) {
+                if (remaining.Current.Target == subscription) return true;
+            }
+            break;
+        }
+        return false;
+    }
+
+    public void PrepareMove(Entity entity, EntityState state, IReactiveEntityHost destination, ref IndexChanges changes)
+    {
+        if (Volatile.Read(ref MovedOut) is { } observers) {
             using var move = state.BeginMove(entity);
-            changes.NotifyMoveOut(entity, destination, observer);
+            changes.NotifyMoveOut(entity, destination, observers, ref MovedOut);
             if (!entity.References(state) || !ReferenceEquals(state.Host, Host)) {
                 throw new InvalidOperationException("Entity changed its host during its migration callback.");
             }
@@ -35,8 +81,13 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
+    public void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
     {
+        var observers = Volatile.Read(ref MovedIn);
+        if (observers == null) {
+            changes.PublishMove(entity, Indexes, source);
+            return;
+        }
         var result = Outcome<Exception>.Success;
         try {
             changes.PublishMove(entity, Indexes, source);
@@ -44,7 +95,6 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
         catch (Exception error) {
             result = Outcome<Exception>.Failure(error);
         }
-        var observers = Volatile.Read(ref MovedIn);
         if (result.IsSuccess && observers is { HasSingleTarget: true }) {
             observers(entity, source);
             return;
@@ -81,8 +131,10 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
                 _indexes = [index];
                 ImmutableInterlocked.Update(ref created,
                     static (handlers, first) => first + handlers, (EntityHandler)PublishIndexChanges<IndexChanges.Add>);
-                ImmutableInterlocked.Update(ref released,
-                    static (handlers, first) => first + handlers, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                if (Host is IEntityRowSource { FixedRows: not null }) {
+                    ImmutableInterlocked.Update(ref released,
+                        static (handlers, first) => first + handlers, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                }
             }
             world.InvalidateBatchObservers();
         }
@@ -98,8 +150,10 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
             if (current.Length == 1) {
                 ImmutableInterlocked.Update(ref created,
                     static (handlers, first) => handlers - first, (EntityHandler)PublishIndexChanges<IndexChanges.Add>);
-                ImmutableInterlocked.Update(ref released,
-                    static (handlers, first) => handlers - first, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                if (Host is IEntityRowSource { FixedRows: not null }) {
+                    ImmutableInterlocked.Update(ref released,
+                        static (handlers, first) => handlers - first, (EntityHandler)PublishIndexChanges<IndexChanges.Release>);
+                }
                 _indexes = null;
             }
             else {

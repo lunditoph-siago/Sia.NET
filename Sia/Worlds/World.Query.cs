@@ -132,7 +132,7 @@ public partial class World
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Query<TData>(IEntityMatcher matcher, in TData data, EntityHandler<TData> handler)
     {
-        EnsureOwnerThread();
+        if (!IsOwnerThread) ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         BeginHostCallback();
         Exception? failure = null;
@@ -161,7 +161,7 @@ public partial class World
 
     public IReactiveEntityQuery Query(IEntityMatcher matcher, bool cache = true)
     {
-        EnsureOwnerThread();
+        if (!IsOwnerThread) ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ArgumentNullException.ThrowIfNull(matcher);
         if (cache && matcher == Matchers.Any) {

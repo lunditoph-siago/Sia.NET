@@ -190,8 +190,6 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
         while (first < snapshots.Length && snapshots[first].Count == 0) first++;
         if (first == snapshots.Length) return;
 
-        // A pending release still notifies new subscribers, but must not claim an index key.
-        var cutoff = this is IEntityIndex ? EntityState.ReleaseStatus.Pending : EntityState.ReleaseStatus.Notifying;
         var cursor = new ReplayCursor(snapshots, _activeReplay) { SnapshotIndex = first };
         _activeReplay = cursor;
         if (_pendingEntities is { } pendingEntities) {
@@ -200,16 +198,17 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
 
         try {
             for (var i = first; i < snapshots.Length; i++) {
+                var indexed = this is IEntityIndex && snapshots[i].Host is IIndexedEntityHost;
+                var cutoff = indexed ? EntityState.ReleaseStatus.Pending : EntityState.ReleaseStatus.Notifying;
                 var hostIndex = i;
                 cursor.SnapshotIndex = i;
                 cursor.EntityIndex = 0;
                 foreach (ref readonly var entity in snapshots[i].Entities) {
                     if (_disposed) return;
                     cursor.EntityIndex++;
-                    if (_pendingEntities?.Remove(entity) == false
-                        || entity.Host is not { } host || entity.GetStateUnchecked().Release >= cutoff) {
-                        continue;
-                    }
+                    if (_pendingEntities?.Remove(entity) == false || entity.Host is not { } host) continue;
+                    var state = entity.GetStateUnchecked();
+                    if (state.Release >= cutoff || state.IsUnpublished) continue;
                     if ((uint)hostIndex >= (uint)_memberHosts.Count
                         || !ReferenceEquals(host, _memberHosts[hostIndex])) {
                         if (host is not IReactiveEntityHost reactive) continue;
@@ -272,7 +271,7 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
             entities.CopyTo(snapshot);
 
             foreach (var entity in snapshot) {
-                if (ReferenceEquals(entity.Host, host)) {
+                if (ReferenceEquals(entity.Host, host) && (this is IEntityIndex || !entity.GetStateUnchecked().IsUnpublished)) {
                     result = result.Attempt((subscription: this, entity),
                         static (in item) => item.subscription.HandleRemoved(item.entity));
                 }
@@ -298,68 +297,64 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
         {
             _handler = handler;
             Attach(
-                entity => _handler.Add(entity, null).Publish(entity),
-                entity => _handler.Remove(entity, null).Publish(entity));
+                entity => _handler.Add(entity, null, defer: false).Publish(entity),
+                entity => _handler.Remove(entity, null, defer: false).Publish(entity));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source, bool defer)
         {
             if (_disposed || source is not null && IndexOfHost(source) >= 0) return default;
             GetPendingEntities()?.Remove(entity);
-            return _handler.Add(entity, source);
+            return _handler.Add(entity, source, defer);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
         {
             if (_disposed || destination is not null && IndexOfHost(destination) >= 0) return default;
-            if (GetPendingEntities() is { } pending) {
-                if (destination is null ? pending.Remove(entity) : pending.Contains(entity)) return default;
-            }
-            return _handler.Remove(entity, destination);
+            if (destination is null) GetPendingEntities()?.Remove(entity);
+            return _handler.Remove(entity, destination, defer);
         }
     }
 
     private void HandleAdded(Entity entity)
     {
-        if (!_disposed) {
-            GetPendingEntities()?.Remove(entity);
-            _handlers.Added(entity);
-        }
+        if (_disposed || entity.Host is not IReactiveEntityHost host) return;
+        if (_memberHosts.Count == 1 ? !ReferenceEquals(_memberHosts[0], host) : IndexOfHost(host) < 0) return;
+        GetPendingEntities()?.Remove(entity);
+        _handlers.Added(entity);
     }
 
     private void HandleRemoved(Entity entity)
     {
-        if (!_disposed && GetPendingEntities()?.Remove(entity) != true) {
-            _handlers.Removed(entity);
-        }
+        if (_disposed || GetPendingEntities()?.Remove(entity) == true && this is not IEntityIndex) return;
+        if (!WorldEntityOwner.IsCreationPending(entity, this)) _handlers.Removed(entity);
     }
 
     private void HandleMovedOut(Entity entity, IReactiveEntityHost destination)
     {
-        if (!_disposed && IndexOfHost(destination) < 0
-            && GetPendingEntities()?.Contains(entity) != true) {
-            _handlers.Removed(entity);
-        }
+        if (_disposed || !LeavesQuery(entity, destination)) return;
+        _handlers.Removed(entity);
     }
+
+    private bool LeavesQuery(Entity entity, IReactiveEntityHost destination)
+        => IndexOfHost(destination) < 0 && (this is IEntityIndex || GetPendingEntities()?.Contains(entity) != true)
+            && !WorldEntityOwner.IsCreationPending(entity, this);
 
     private void HandleMovedIn(Entity entity, IReactiveEntityHost source)
     {
-        if (IndexOfHost(source) < 0) {
+        if (IndexOfHost(source) < 0 && !WorldEntityOwner.IsCreationPending(entity, this)) {
             HandleAdded(entity);
         }
     }
 
     void IEntityRemovalObserver.Restore(Entity entity, IReactiveEntityHost? destination, Delegate notification)
     {
-        if (destination == null) {
-            if (notification.Equals(_handleRemoved)) HandleAdded(entity);
-        }
-        else if (notification.Equals(_handleMovedOut) && IndexOfHost(destination) < 0
-            && GetPendingEntities()?.Contains(entity) != true) {
-            HandleAdded(entity);
-        }
+        var removed = destination == null
+            ? notification.Equals(_handleRemoved) && !WorldEntityOwner.IsCreationPending(entity, this)
+            : notification.Equals(_handleMovedOut) && LeavesQuery(entity, destination);
+        if (removed) HandleAdded(entity);
     }
 
     public void Dispose()

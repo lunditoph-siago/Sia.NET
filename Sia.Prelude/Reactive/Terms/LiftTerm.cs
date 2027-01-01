@@ -29,7 +29,7 @@ public readonly record struct LiftTerm<TSpec>(TSpec Props) : ITerm<LiftTerm<TSpe
             return;
         }
         if (!prev.Props.Equals(next.Props)) {
-            ctx.Reconciler.UpdateMount(cell, next.Props);
+            ctx.UpdateChild(cell, next.Props);
         }
         ctx.Advance();
     }

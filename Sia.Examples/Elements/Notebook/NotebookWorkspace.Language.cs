@@ -7,7 +7,7 @@ public sealed partial class NotebookWorkspace
     private void RestoreReferenceFocus()
     {
         if (!_view.Editors.TryResolveCellId(_referenceReturnBinding ?? "", out var script)) return;
-        var layout = _mount.GetState<NotebookCellState>().Value;
+        var layout = _layout.Value;
         var tab = layout.GetTabForWindow(layout.GetScriptWindow(script).Id);
         if (NotebookCellLayout.FindGroupContaining(layout, tab.Id) is null) return;
         _view.RevealEditor(script);

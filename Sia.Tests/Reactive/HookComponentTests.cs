@@ -18,7 +18,10 @@ public class HookComponentTests
             new ReactiveNodeSpec<ComponentTerm<Unit>>(node.Term));
         var component = mount.Cell.Get<Cell>().Slots[0].Entity;
 
-        Assert.Null(component.Get<Cell>().States);
+        var storage = typeof(Cell).GetField("States",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(storage);
+        Assert.Null(storage.GetValue(component.Get<Cell>()));
 
         mount.Unmount();
     }

@@ -13,8 +13,10 @@ public readonly struct ReactiveMount<TProps>
 
     public void Update(scoped in TProps props)
     {
-        var current = _handle.Props;
-        _handle.Update(new(current.Render, props));
+        var cell = _handle.Cell;
+        ref var current = ref cell.GetUnchecked<ComponentSpec<TProps>>();
+        current = new(current.Render, props);
+        _handle.Owner.EnqueueDirty(cell);
     }
 
     public void Invalidate()
@@ -22,21 +24,6 @@ public readonly struct ReactiveMount<TProps>
 
     public void Unmount()
         => _handle.Unmount();
-
-    public State<T> GetState<T>(int index = 0)
-        where T : struct
-    {
-        var cell = _handle.Cell;
-        var states = cell.GetUnchecked<Cell>().States
-            ?? throw new InvalidOperationException(
-                $"Component has no state cells. "
-                + "Ensure hooks.UseState is called unconditionally in Render.");
-        return new State<T>(
-            states.PeekState<T>(index),
-            _handle.Owner,
-            cell,
-            _handle.Identity);
-    }
 }
 
 public static class ReactiveWorldExtensions

@@ -25,7 +25,7 @@ public abstract class AddonSystemBase(
 
     void ISystem.Initialize(World world)
     {
-        world.EnsureOwnerThread();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         using var lifecycle = new World.LifecycleScope(world);
         if (world.HasPendingDisposals) world.RetryDisposals();

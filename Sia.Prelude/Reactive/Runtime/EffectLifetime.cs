@@ -1,99 +1,40 @@
 namespace Sia.Reactive;
 
-internal sealed class EffectLifetime<TDependencies, TResource>
-    : IEffectCleanup, IEffectSetup
+internal sealed class EffectLifetime<TDependencies, TResource>(Reconciler owner)
+    : DeferredEffect<DeferredEffectTerm<TDependencies, TResource>>(owner)
     where TDependencies : struct, IEquatable<TDependencies>
 {
-    private readonly Reconciler _owner;
-    private DeferredLifecycle _lifecycle;
-    private TDependencies _dependencies;
-    private ReactiveEffectSetup<TDependencies, TResource> _setup;
-    private ReactiveEffectCleanup<TResource> _cleanup;
+    private Action? _runCleanup;
+    private ReactiveEffectCleanup<TResource>? _cleanup;
     private TResource _resource = default!;
-    private bool _cleanupFailed;
 
-    public EffectLifetime(
-        Reconciler owner,
-        in TDependencies dependencies,
-        ReactiveEffectSetup<TDependencies, TResource> setup,
-        ReactiveEffectCleanup<TResource> cleanup)
+    public void Reconcile(in DeferredEffectTerm<TDependencies, TResource> next)
     {
-        _owner = owner;
-        _dependencies = dependencies;
-        _setup = setup;
-        _cleanup = cleanup;
+        if (Disposed) throw new InvalidOperationException("Cannot reconcile an unmounted reactive effect.");
+        var changed = !Mounted || !EqualityComparer<TDependencies>.Default.Equals(Current.Dependencies, next.Dependencies);
+        Update(next, changed ? Change.Replace : Change.Cancel);
     }
 
-    public void ScheduleSetup()
-        => _owner.QueueEffectSetup(this, _lifecycle.NextVersion());
-
-    public void Reconcile(
-        in TDependencies dependencies,
-        ReactiveEffectSetup<TDependencies, TResource> setup,
-        ReactiveEffectCleanup<TResource> cleanup)
+    public override void Setup()
     {
-        if (_lifecycle.Disposed) {
-            throw new InvalidOperationException(
-                "Cannot reconcile an unmounted reactive effect.");
-        }
-        if (_lifecycle.Mounted
-                && EqualityComparer<TDependencies>.Default.Equals(
-                    _dependencies, dependencies)) {
-            return;
-        }
-
-        ScheduleCleanup();
-        _dependencies = dependencies;
-        _setup = setup;
-        _cleanup = cleanup;
-        ScheduleSetup();
+        var current = Current;
+        _resource = current.Setup(current.Dependencies);
+        _cleanup = current.Cleanup;
     }
 
-    public void Unmount()
-    {
-        if (!_lifecycle.TryBeginUnmount()) {
-            return;
-        }
-        ScheduleCleanup(prepend: true);
-    }
+    public override Action Detach() => _runCleanup ??= Cleanup;
 
-    void IEffectSetup.RunSetup(long version)
+    private void Cleanup()
     {
-        if (_cleanupFailed || _lifecycle.Mounted || !_lifecycle.IsCurrent(version)) {
-            return;
-        }
-        var resource = _setup(_dependencies);
-        if (!_lifecycle.IsCurrent(version)) {
-            var cleanup = _cleanup;
-            _owner.QueueEffectCleanup(() => cleanup(resource));
-            return;
-        }
-        _resource = resource;
-        _lifecycle.MarkMounted();
-    }
-
-    private void ScheduleCleanup(bool prepend = false)
-    {
-        if (!_lifecycle.TryBeginCleanup()) {
-            return;
-        }
+        var cleanup = _cleanup!;
         var resource = _resource;
-        var cleanup = _cleanup;
+        _cleanup = null;
         _resource = default!;
-        _owner.QueueEffectCleanup(
-            () => Cleanup(cleanup, resource),
-            prepend);
-    }
-
-    private void Cleanup(
-        ReactiveEffectCleanup<TResource> cleanup,
-        TResource resource)
-    {
         try {
             cleanup(resource);
         }
         catch {
-            _cleanupFailed = true;
+            InvalidateSetup();
             throw;
         }
     }

@@ -11,17 +11,24 @@ internal interface IIndexedEntityHost
 
 internal interface IEntityIndex
 {
-    IndexChange Add(Entity entity, IReactiveEntityHost? source);
-    IndexChange Remove(Entity entity, IReactiveEntityHost? destination);
+    IndexChange Add(Entity entity, IReactiveEntityHost? source, bool defer);
+    IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer);
 }
 
 internal readonly record struct IndexChange(
-    Entity Group, Action<Entity, Entity>? Notify, Func<Entity, Entity, bool>? Commit = null)
+    Entity Group, Action<Entity, Entity>? Notify, Func<Entity, Entity, IndexChange>? Commit = null)
 {
+    public IndexChange Apply(Entity entity) => Commit is null ? this : Commit(entity, Group);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Publish(Entity entity)
     {
-        if (Commit is null || Commit(entity, Group)) Notify?.Invoke(entity, Group);
+        if (Commit == null) {
+            Notify?.Invoke(entity, Group);
+            return;
+        }
+        var change = Commit(entity, Group);
+        change.Notify?.Invoke(entity, change.Group);
     }
 }
 
@@ -29,19 +36,19 @@ internal struct IndexChanges : IDisposable
 {
     public interface IOperation
     {
-        static abstract IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source);
+        static abstract IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source, bool defer);
     }
 
     public readonly struct Add : IOperation
     {
-        public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source)
-            => index.Add(entity, source);
+        public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source, bool defer)
+            => index.Add(entity, source, defer);
     }
 
     public readonly struct Release : IOperation
     {
-        public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source)
-            => index.Remove(entity, null);
+        public static IndexChange Apply(IEntityIndex index, Entity entity, IReactiveEntityHost? source, bool defer)
+            => index.Remove(entity, null, defer: false);
     }
 
     private const int InlineCapacity = 2;
@@ -56,38 +63,59 @@ internal struct IndexChanges : IDisposable
     private IndexChange[]? _buffer;
     private int _count;
 
-    private EntityMigrationHandler? _moving;
-    private int _notified;
+    private EntityMigrationHandler? _moveOutObservers;
+    private int _notifiedCount;
 
-    public readonly bool IsEmpty => _count == 0 && _moving is null;
+    public readonly bool IsEmpty => _count == 0 && _moveOutObservers is null;
 
-    public void NotifyMoveOut(Entity entity, IReactiveEntityHost destination, EntityMigrationHandler observers)
+    public void NotifyMoveOut(Entity entity, IReactiveEntityHost destination,
+        EntityMigrationHandler snapshot, scoped ref EntityMigrationHandler? subscriptions)
     {
-        _moving = observers;
-        if (observers.HasSingleTarget) {
-            _notified = 1;
-            observers(entity, destination);
-            return;
+        _moveOutObservers = snapshot;
+        if (snapshot.HasSingleTarget) {
+            _notifiedCount = 1;
+            snapshot(entity, destination);
         }
-        foreach (var observer in Delegate.EnumerateInvocationList(observers)) {
-            _notified++;
-            observer(entity, destination);
+        else {
+            foreach (var observer in Delegate.EnumerateInvocationList(snapshot)) {
+                _notifiedCount++;
+                observer(entity, destination);
+            }
         }
+
+        while (Volatile.Read(ref subscriptions) is { } current && !ReferenceEquals(current, snapshot)) {
+            snapshot = current;
+            foreach (var observer in Delegate.EnumerateInvocationList(current)) {
+                if (observer.Target is not IEntityRemovalObserver || WasNotified(observer)) continue;
+                _moveOutObservers += observer;
+                _notifiedCount++;
+                observer(entity, destination);
+            }
+        }
+    }
+
+    private readonly bool WasNotified(EntityMigrationHandler target)
+    {
+        foreach (var observer in Delegate.EnumerateInvocationList(_moveOutObservers)) {
+            if (observer == target) return true;
+        }
+        return false;
     }
 
     public readonly void RestoreMove(Entity entity, IEntityHost destination, Exception error)
     {
-        if (_moving is null) return;
+        if (_moveOutObservers is null) return;
         var target = (IReactiveEntityHost)WorldHostUtils.ResolveOwner(destination);
-        var result = WorldEntityOwner.RestoreMembership(_moving, entity, target, Outcome<Exception>.Success, _notified);
+        var result = WorldEntityOwner.RestoreMembership(_moveOutObservers, entity, target,
+            Outcome<Exception>.Success, _notifiedCount);
         if (!result.IsSuccess) Outcome<Exception>.Failure(error).Combine(result).ThrowFailure();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Prepare(Entity entity, IReactiveEntityHost destination, scoped ReadOnlySpan<IEntityIndex> indexes)
+    public void Prepare(Entity entity, IReactiveEntityHost? destination, scoped ReadOnlySpan<IEntityIndex> indexes)
     {
         foreach (var index in indexes) {
-            var change = index.Remove(entity, destination);
+            var change = index.Remove(entity, destination, defer: true);
             if (change.Commit is null && change.Notify is null) continue;
             if (_count < InlineCapacity) {
                 _inline[_count++] = change;
@@ -112,18 +140,22 @@ internal struct IndexChanges : IDisposable
         where TOperation : struct, IOperation
     {
         if (indexes.Length == 1) {
-            TOperation.Apply(indexes[0], entity, null).Publish(entity);
+            TOperation.Apply(indexes[0], entity, null, defer: false).Publish(entity);
         }
         else if (!indexes.IsEmpty) {
-            default(IndexChanges).PublishMany<TOperation>(entity, indexes, null);
+            PublishAll(entity, indexes);
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void PublishAll(Entity target, scoped ReadOnlySpan<IEntityIndex> all)
+            => default(IndexChanges).PublishMany<TOperation>(target, all, null);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly void PublishMove(Entity entity, scoped ReadOnlySpan<IEntityIndex> indexes, IReactiveEntityHost source)
     {
         if (_count == 0 && indexes.Length == 1) {
-            indexes[0].Add(entity, source).Publish(entity);
+            indexes[0].Add(entity, source, defer: false).Publish(entity);
         }
         else if (_count == 1 && indexes.IsEmpty) {
             _inline[0].Publish(entity);
@@ -148,9 +180,9 @@ internal struct IndexChanges : IDisposable
             var written = 0;
             for (var i = 0; i < length; i++) {
                 try {
-                    var change = i < _count ? prepared[i]
-                        : TOperation.Apply(indexes[i - _count], entity, source);
-                    if ((change.Commit is null || change.Commit(entity, change.Group)) && change.Notify is not null) {
+                    var change = i < _count ? prepared[i].Apply(entity)
+                        : TOperation.Apply(indexes[i - _count], entity, source, defer: true);
+                    if (change.Commit != null || change.Notify != null) {
                         changes[written++] = change;
                     }
                 }
@@ -159,9 +191,20 @@ internal struct IndexChanges : IDisposable
                 }
             }
 
+            foreach (ref var change in changes[..written]) {
+                if (change.Commit == null) continue;
+                try {
+                    change = change.Apply(entity);
+                }
+                catch (Exception error) {
+                    change = default;
+                    result = result.Combine(Outcome<Exception>.Failure(error));
+                }
+            }
+
             foreach (ref readonly var change in changes[..written]) {
                 try {
-                    if (change.Group.IsValid) change.Notify!(entity, change.Group);
+                    change.Notify?.Invoke(entity, change.Group);
                 }
                 catch (Exception error) {
                     result = result.Combine(Outcome<Exception>.Failure(error));

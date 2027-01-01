@@ -1,278 +1,450 @@
+using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia.Reactors;
 
-public abstract class AggregatorBase<TId> : ReactorBase<TypeUnion<Sid<TId>>>
-    where TId : notnull, IEquatable<TId>
+public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
 {
-    private QuerySubscription? _groupSubscription;
-    private readonly Dictionary<TId, Entity> _groups = [];
-    private readonly Stack<EntitySet> _groupPool = new();
-    private readonly Func<Entity, Entity, bool> _commitRemoval;
-    private readonly Action<Entity, Entity> _notifyAdded;
-    private readonly Action<Entity, Entity> _notifyRemoved;
+    private readonly Dictionary<Entity, KeyGroup<TId>> _projections = [];
+    private readonly Func<Entity, Entity, IndexChange> _releaseProjection;
+    private QuerySubscription? _subscription;
+    private KeyIndex<TId>? _index;
+    private List<Entity>? _initialProjections;
+    private HashSet<long>? _pendingAdditions;
+    private Addition? _spare;
+    private Entity _creatingProjection;
+    private readonly Action<Entity, Entity> _removed;
+    private readonly Action<Entity, Entity> _retire;
 
     protected AggregatorBase()
     {
-        _commitRemoval = CommitRemoval;
-        _notifyAdded = NotifyAdded;
-        _notifyRemoved = NotifyRemoved;
+        _removed = NotifyRemoved;
+        _retire = (_, projection) => RetireEmptyGroup(projection);
+        _releaseProjection = ReleaseProjection;
     }
 
-    public Aggregation<TId> this[in TId component] => _groups[component].Get<Aggregation<TId>>();
+    public Aggregation<TId> this[in TId id]
+        => _index?.FindGroup(id) is { } group && group.Projection != default
+            ? new(group) : throw new KeyNotFoundException();
 
     public bool TryGet(in TId id, out Entity aggrEntity)
-        => _groups.TryGetValue(id, out aggrEntity);
-
-    protected abstract Entity CreateAggregationEntity(in Aggregation<TId> aggregation);
-
-    protected override QuerySubscription Subscribe(IReactiveEntityQuery query)
     {
-        _groupSubscription = QuerySubscription.Index(World.Query<TypeUnion<Aggregation<TId>>>(), new Groups(this));
-        World.ComponentIndex<Sid<TId>>() += OnEntityIdChanged;
-        return QuerySubscription.Index(query, new Members(this));
+        aggrEntity = _index?.FindGroup(id)?.Projection ?? default;
+        return aggrEntity != default;
+    }
+
+    public bool TryGetSingle(in TId id, out Entity member)
+    {
+        if (_index != null) return _index.TryGetSingle(id, out member);
+        member = default;
+        return false;
+    }
+
+    public bool TryGetKey(Entity member, [MaybeNullWhen(false)] out TId id)
+    {
+        if (_index != null) return _index.TryGetKey(member, out id);
+        id = default;
+        return false;
+    }
+
+    public IReadOnlySet<Entity> Members(in TId id)
+        => _index?.FindGroup(id)?.Members ?? ImmutableHashSet<Entity>.Empty;
+
+    public void Assign(Entity member, in TId id)
+    {
+        var world = EntityWorldOwner.Require(member);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
+        if (member.GetStateUnchecked().IsLeaving) throw new InvalidOperationException("The member is leaving its host.");
+        if (member.Contains<Sid<TId>>()) member.SetSid(id);
+        else member.Add(Sid.From(id));
+    }
+
+    public bool TryAssignUnique(Entity member, in TId id)
+    {
+        var world = EntityWorldOwner.Require(member);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
+        if (member.GetStateUnchecked().IsLeaving) return false;
+        return _index!.TryAssignUnique(member, id);
+    }
+
+    protected virtual Entity CreateAggregationEntity(in Aggregation<TId> aggregation)
+    {
+        if (_creatingProjection != default) throw new InvalidOperationException("The group already has a pending projection.");
+        var host = World.GetArrayHost<HList<Aggregation<TId>, EmptyHList>>();
+        host.StageRow(out _creatingProjection, HList.From(aggregation));
+        _creatingProjection.GetStateUnchecked().Publication = EntityState.PublicationStatus.Creating;
+        return _creatingProjection;
     }
 
     public override void OnInitialize(World world)
     {
         base.OnInitialize(world);
         try {
-            // Only previously populated groups retain a set across detach and replay.
-            List<Entity>? empty = null;
-            foreach (var entity in _groups.Values) {
-                if (entity.Get<Aggregation<TId>>()._group is { Count: 0 }) (empty ??= []).Add(entity);
+            var index = _index = KeyIndex<TId>.Acquire(world);
+            index.Attach(this);
+            world.ComponentIndex<Aggregation<TId>>() += ReplaceProjection;
+            _subscription = QuerySubscription.Index(world.Query<TypeUnion<Aggregation<TId>>>(), new Projections(this));
+            if (index.Groups.Count != 0) _initialProjections = [];
+            foreach (var (member, binding) in index.Snapshot()) {
+                if (index.IsCurrent(member, binding.Revision)) Added(member, binding).Publish(member);
             }
-            if (empty is not null) {
-                foreach (var entity in empty) RemoveEmptyAggregation(entity);
-            }
+            foreach (var entity in _projections.Keys.ToArray()) RetireEmptyGroup(entity);
+            _initialProjections = null;
         }
         catch (Exception error) {
-            Outcome<Exception>.Failure(error)
-                .Attempt((owner: this, world), static (in item) => item.owner.OnUninitialize(item.world))
-                .ThrowFailure();
+            var created = _initialProjections;
+            _initialProjections = null;
+            var failure = Outcome<Exception>.Failure(error)
+                .Attempt((owner: this, world), static (in item) => item.owner.OnUninitialize(item.world));
+            if (created != null) {
+                for (var i = created.Count - 1; i >= 0; i--) {
+                    failure = failure.Attempt(created[i], static (in entity) => {
+                        if (entity.IsValid && entity.Contains<Aggregation<TId>>() && entity.Get<Aggregation<TId>>().Aggregator == null) {
+                            entity.Destroy();
+                        }
+                    });
+                }
+            }
+            failure.ThrowFailure();
         }
     }
 
     public override void OnUninitialize(World world)
     {
-        EnsureRegistration(world);
-        world.ComponentIndex<Sid<TId>>() -= OnEntityIdChanged;
-        var groupSubscription = _groupSubscription;
-        _groupSubscription = null;
-        var result = Outcome<Exception>.Success.Attempt(() => base.OnUninitialize(world));
-        if (groupSubscription is not null) result = result.Attempt(groupSubscription.Dispose);
-        foreach (var entity in _groups.Values) {
-            if (!entity.IsValid) continue;
-            ref var aggr = ref entity.GetOrNullRef<Aggregation<TId>>();
-            if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this) continue;
-            aggr._group?.Clear();
-            aggr.First = default;
-            aggr.Aggregator = null;
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
+        var index = _index;
+        _index = null;
+        var subscription = _subscription;
+        _subscription = null;
+        _pendingAdditions = null;
+        if (index?.Aggregator == this) {
+            world.ComponentIndex<Aggregation<TId>>() -= ReplaceProjection;
+            index.Aggregator = null;
         }
-        _groups.Clear();
-        result.ThrowIfFailed();
+        var result = Outcome<Exception>.Success;
+        if (subscription != null) result = result.Attempt(subscription.Dispose);
+        foreach (var (entity, group) in _projections) {
+            group.Unbind();
+            if (entity.IsValid && entity.GetStateUnchecked().Publication == EntityState.PublicationStatus.Queued) {
+                result = world.RollbackEntity(entity, null, result);
+            }
+            if (group.Count == 0) index!.Retire(group);
+        }
+        _projections.Clear();
+        if (index != null) result = result.Attempt((index, world), static (in item) => item.index.Release(item.world));
+        result.Attempt(() => base.OnUninitialize(world)).ThrowIfFailed();
     }
 
-    private readonly struct Groups(AggregatorBase<TId> owner) : IEntityIndex
+    private readonly struct Projections(AggregatorBase<TId> owner) : IEntityIndex
     {
-        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source, bool defer)
         {
-            ref var aggr = ref entity.Get<Aggregation<TId>>();
-            if (owner._groups.TryAdd(aggr.Id, entity)) aggr.Aggregator = owner;
+            owner.BindProjection(entity);
             return default;
         }
 
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
-        {
-            ref var aggr = ref entity.Get<Aggregation<TId>>();
-            if (aggr.Aggregator != owner) return default;
-            if (destination is not null) {
-                return owner.DeferGroupRemoval(entity, aggr);
-            }
-            owner.ReleaseGroup(ref aggr);
-            return default;
-        }
+        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
+            => defer ? new(entity, null, owner._releaseProjection) : owner.ReleaseProjection(entity, entity);
     }
 
-    private readonly struct Members(AggregatorBase<TId> owner) : IEntityIndex
+    private void ReplaceProjection(Entity entity, Aggregation<TId> previous, Aggregation<TId> current)
     {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
-            => owner.AddMember(entity, entity.Get<Sid<TId>>().Value);
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Remove(Entity entity, IReactiveEntityHost? destination)
-        {
-            var id = entity.Get<Sid<TId>>().Value;
-            if (!owner._groups.TryGetValue(id, out var current)) return default;
-            if (destination is not null) return new(current, owner._notifyRemoved, owner._commitRemoval);
-            return owner.CommitRemoval(entity, current) ? new(current, owner._notifyRemoved) : default;
-        }
+        if (!_projections.TryGetValue(entity, out var group) || current.IsBoundTo(group)) return;
+        entity.Get<Aggregation<TId>>() = new(group);
+        throw new InvalidOperationException("Cannot replace the identity of a registered aggregation.");
     }
 
-    private IndexChange DeferGroupRemoval(Entity entity, Aggregation<TId> removed)
-        => new(entity, null, (_, group) => {
-            if (_groups.TryGetValue(removed.Id, out var current) && current == group) {
-                ReleaseGroup(ref removed);
-            }
-            return false;
-        });
-
-    private void ReleaseGroup(ref Aggregation<TId> aggr)
+    private void BindProjection(Entity entity)
     {
-        _groups.Remove(aggr.Id);
-        if (aggr._group is { } group) {
-            if (group.Count != 0) group.Clear();
-            _groupPool.Push(group);
-            aggr._group = null;
-        }
-        aggr.First = default;
-        aggr.Aggregator = null;
-    }
-
-    private void OnEntityIdChanged(Entity entity, Sid<TId> previous, Sid<TId> current)
-    {
-        if (current.Value.Equals(previous.Value)) return;
-
-        if (!_groups.TryGetValue(previous.Value, out var previousGroup) || !CommitRemoval(entity, previousGroup)) {
-            AddMember(entity, current.Value).Publish(entity);
+        if (_projections.ContainsKey(entity)) return;
+        var id = entity.Get<Aggregation<TId>>().Id;
+        var index = _index!;
+        var group = index.GetGroup(id);
+        if (!typeof(TId).IsPrimitive && (_index != index || !entity.IsValid || !entity.ContainsUnchecked<Aggregation<TId>>())) {
+            index.Retire(group);
             return;
         }
-
-        IndexChange addition;
-        try {
-            addition = AddMember(entity, current.Value);
-        }
-        catch (Exception error) {
-            addition = Outcome<Exception>.Failure(error)
-                .Attempt((owner: this, previousGroup), static (in item) => item.owner.RemoveEmptyAggregation(item.previousGroup))
-                .ThrowFailure<IndexChange>();
-        }
-
-        var result = Outcome<Exception>.Success;
-        if (previousGroup.IsValid) {
-            result = result.Attempt((owner: this, entity, previousGroup),
-                static (in item) => item.owner.NotifyRemoved(item.entity, item.previousGroup));
-        }
-        if (addition.Group.IsValid) {
-            result = result.Attempt((entity, addition), static (in item) => item.addition.Publish(item.entity));
-        }
-        result.ThrowIfFailed();
+        if (group.Projection == entity) return;
+        if (group.Projection != default) throw new InvalidOperationException("This key already has a group entity.");
+        BindProjection(entity, group);
+        entity.Get<Aggregation<TId>>() = new(group);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool HasObservers<TEvent>(Entity group) where TEvent : struct, IEvent
-        => group.GetStateUnchecked().EventSink is not null || !World.Dispatcher.HasNoListeners<TEvent>();
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private IndexChange AddMember(Entity entity, in TId id)
+    private void BindProjection(Entity entity, KeyGroup<TId> group)
     {
-        if (_groups.TryGetValue(id, out var current)) {
-            ref var aggr = ref current.Get<Aggregation<TId>>();
-            var group = aggr._group ??= _groupPool.TryPop(out var pooled) ? pooled : [];
-            if (!group.Add(entity)) return default;
-            if (group.Count == 1) aggr.First = entity;
-        }
-        else {
-            current = CreateGroup(entity, id);
-            if (!current.IsValid) return default;
-        }
-
-        return HasObservers<Aggregation<TId>.EntityAdded>(current) ? new(current, _notifyAdded) : default;
+        group.Projection = entity;
+        group.Owner = this;
+        _projections.Add(entity, group);
+        _initialProjections?.Add(entity);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private Entity CreateGroup(Entity entity, in TId id)
+    private IndexChange ReleaseProjection(Entity entity, Entity _)
     {
-        var members = _groupPool.TryPop(out var pooled) ? pooled : new EntitySet();
-        members.Add(entity);
-        var initial = new Aggregation<TId> { Id = id, First = entity, _group = members };
-        var versionBefore = World.Version;
-        var group = CreateAggregationEntity(initial);
-        if (!group.IsValid || !members.Contains(entity)) return default;
-
-        _groups.TryGetValue(id, out var active);
-        return active == group && World.Version == versionBefore
-            ? group : ReconcileGroup(group, active, initial);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private Entity ReconcileGroup(Entity group, Entity active, in Aggregation<TId> initial)
-    {
-        var entity = initial.First;
-        var id = initial.Id;
-        if (active == default) {
-            // A host listener can create a group before the query has attached to the new host.
-            ref var aggr = ref group.GetOrNullRef<Aggregation<TId>>();
-            if (_groupSubscription is null || Unsafe.IsNullRef(ref aggr) || aggr._group != initial._group) return default;
-            _groups.Add(id, group);
-            aggr.Aggregator = this;
+        if (_projections.Remove(entity, out var group)) {
+            group.Unbind();
+            if (group.Count == 0) _index!.Retire(group);
         }
-        else if (active != group) {
-            group.Destroy();
-            if (Matches(entity, id)) AddMember(entity, id).Publish(entity);
-            return default;
-        }
-
-        if (Matches(entity, id)) return group;
-        if (CommitRemoval(entity, group)) RemoveEmptyAggregation(group);
         return default;
     }
 
-    private static bool Matches(Entity member, in TId id)
-    {
-        if (!member.IsValid || member.GetStateUnchecked().Releasing) return false;
-        ref var sid = ref member.GetOrNullRef<Sid<TId>>();
-        return !Unsafe.IsNullRef(ref sid) && id.Equals(sid.Value);
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool CommitRemoval(Entity entity, Entity current)
+    private bool Observes<TEvent>(Entity group) where TEvent : struct, IEvent
+        => group.GetStateUnchecked().EventSink is not null || !World.Dispatcher.HasNoListeners<TEvent>();
+
+    internal IndexChange Added(Entity member, KeyIndex<TId>.Binding binding, bool defer = false)
     {
-        if (!current.IsValid) return false;
-        ref var aggr = ref current.GetOrNullRef<Aggregation<TId>>();
-        if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this
-            || aggr._group is not { } group || !group.Remove(entity)) return false;
-        if (aggr.First == entity) aggr.First = group.Count == 0 ? default : group.First;
-        return group.Count == 0 || HasObservers<Aggregation<TId>.EntityRemoved>(current);
+        if (!defer || binding.Group!.Projection != default) return PrepareAddition(member, binding, defer);
+        var pending = RentAddition();
+        pending.Binding = binding;
+        return new(default, null, pending.Commit);
     }
 
-    private void NotifyAdded(Entity entity, Entity current)
+    private Addition RentAddition()
     {
-        if (!entity.IsValid || entity.GetStateUnchecked().Releasing) return;
-        ref var aggr = ref current.GetOrNullRef<Aggregation<TId>>();
-        if (!Unsafe.IsNullRef(ref aggr) && aggr.Aggregator == this && aggr._group?.Contains(entity) == true) {
-            World.Dispatcher.Dispatch(current, new Aggregation<TId>.EntityAdded(entity));
+        var pending = _spare ?? new Addition(this);
+        _spare = null;
+        pending.Registration = _subscription;
+        return pending;
+    }
+
+    private sealed class Addition
+    {
+        private readonly AggregatorBase<TId> _owner;
+        public readonly Func<Entity, Entity, IndexChange> Commit;
+        public readonly Action<Entity, Entity> Notify;
+        public QuerySubscription? Registration;
+        public KeyIndex<TId>.Binding Binding;
+        public IWorldEntityHost? Created;
+
+        public Addition(AggregatorBase<TId> owner)
+        {
+            _owner = owner;
+            Commit = Prepare;
+            Notify = Publish;
+        }
+
+        private IndexChange Prepare(Entity member, Entity _)
+        {
+            var binding = Binding;
+            var registration = Registration;
+            Release();
+            return _owner._subscription == registration && _owner._index!.IsCurrent(member, binding.Revision)
+                ? _owner.PrepareAddition(member, binding, defer: true) : default;
+        }
+
+        private void Publish(Entity member, Entity target)
+        {
+            var revision = Binding.Revision;
+            var created = Created;
+            var registration = Registration;
+            Release();
+            var result = Outcome<Exception>.Success;
+            if (created != null && target.Host == created && target.GetStateUnchecked().Publication == EntityState.PublicationStatus.Queued) {
+                if (_owner._subscription != registration) {
+                    created.World.RollbackEntity(target, null, result).ThrowIfFailed();
+                    return;
+                }
+                result = result.Attempt((created, target), static (in item) => item.created.Publish(item.target));
+            }
+            if (_owner._subscription == registration) {
+                _owner._pendingAdditions!.Remove(revision);
+                if (_owner._index!.IsCurrent(member, revision) && _owner._projections.ContainsKey(target)
+                    && !member.GetStateUnchecked().Releasing && _owner.Observes<Aggregation<TId>.EntityAdded>(target)) {
+                    result = result.Attempt((_owner.World, target, member), static (in item) =>
+                        item.World.Dispatcher.Dispatch(item.target, new Aggregation<TId>.EntityAdded(item.member)));
+                }
+            }
+            result.ThrowIfFailed();
+        }
+
+        private void Release()
+        {
+            Registration = null;
+            Binding = default;
+            Created = null;
+            _owner._spare = this;
         }
     }
 
-    private void NotifyRemoved(Entity entity, Entity current)
+    private IndexChange PrepareAddition(Entity member, KeyIndex<TId>.Binding binding, bool defer)
     {
-        ref var aggr = ref current.GetOrNullRef<Aggregation<TId>>();
-        if (Unsafe.IsNullRef(ref aggr) || aggr.Aggregator != this) return;
-        var group = aggr._group;
+        if (member.GetStateUnchecked().Releasing) {
+            WaitForRelease(member, member, binding);
+            return default;
+        }
+        var projection = binding.Group!.Projection;
+        var create = projection == default;
+        if (create) {
+            projection = CreateProjection(member, binding, out var result);
+            if (!result.IsSuccess) {
+                if (!projection.IsValid) result.ThrowFailure();
+                return FailedAddition(result, PendingAddition(projection, binding));
+            }
+            if (projection == default) return default;
+        }
+
+        var state = projection.GetStateUnchecked();
+        if (state.Publication == EntityState.PublicationStatus.Queued) {
+            var host = (IWorldEntityHost)state.Host!;
+            if (create && !defer && _subscription is IEntityIndex index && !host.HasCreationObserversExcept(index)
+                && !Observes<Aggregation<TId>.EntityAdded>(projection)) {
+                state.Publication = EntityState.PublicationStatus.Published;
+                return default;
+            }
+            return PendingAddition(projection, binding, host);
+        }
+        if (state.Releasing) {
+            WaitForRelease(projection, member, binding);
+            return default;
+        }
+        return Observes<Aggregation<TId>.EntityAdded>(projection) ? PendingAddition(projection, binding) : default;
+    }
+
+    private static IndexChange FailedAddition(Outcome<Exception> result, IndexChange addition)
+        => new(default, (member, _) => result.Attempt((member, addition),
+            static (in item) => item.addition.Publish(item.member)).ThrowFailure());
+
+    private IndexChange PendingAddition(Entity projection, KeyIndex<TId>.Binding binding, IWorldEntityHost? created = null)
+    {
+        (_pendingAdditions ??= []).Add(binding.Revision);
+        var pending = RentAddition();
+        pending.Binding = binding;
+        pending.Created = created;
+        return new(projection, pending.Notify);
+    }
+
+    internal IndexChange Removal(KeyIndex<TId>.Binding binding, Entity projection)
+    {
+        var empty = binding.Group!.Count == 0;
+        if (_pendingAdditions?.Contains(binding.Revision) == true) {
+            return empty ? new(projection, _retire) : default;
+        }
+        return empty || Observes<Aggregation<TId>.EntityRemoved>(projection) ? new(projection, _removed) : default;
+    }
+
+    private void WaitForRelease(Entity releasing, Entity member, KeyIndex<TId>.Binding binding)
+    {
+        var registration = _subscription;
+        var pending = _pendingAdditions ??= [];
+        if (!pending.Add(binding.Revision)) return;
+        ((IWorldEntityHost)releasing.Host).AfterRelease(releasing, () => {
+            pending.Remove(binding.Revision);
+            if (_subscription == registration && _index!.IsCurrent(member, binding.Revision)) {
+                Added(member, binding).Publish(member);
+            }
+        });
+    }
+
+    private Entity CreateProjection(Entity member, KeyIndex<TId>.Binding binding, out Outcome<Exception> result)
+    {
+        var group = binding.Group!;
+        var registration = _subscription;
+        var world = World;
+        var previous = _creatingProjection;
+        _creatingProjection = default;
+        result = Outcome<Exception>.Success;
+        var current = false;
         try {
-            World.Dispatcher.Dispatch(current, new Aggregation<TId>.EntityRemoved(entity));
+            var created = CreateAggregationEntity(new Aggregation<TId>(group));
+            current = _subscription == registration && _index!.IsCurrent(member, binding.Revision);
+            if (current && created.IsValid) AcceptProjection(created, group);
         }
-        finally {
-            if (group is not { Count: > 0 }) RemoveEmptyAggregation(current);
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
         }
+
+        var pending = _creatingProjection;
+        _creatingProjection = previous;
+        if (pending.IsValid) {
+            result = world.RollbackEntity(pending, null, result);
+        }
+        if (!result.IsSuccess || pending != default) {
+            current = _subscription == registration && _index!.IsCurrent(member, binding.Revision);
+        }
+        return current ? group.Projection : default;
     }
 
-    private void RemoveEmptyAggregation(Entity entity)
+    private void AcceptProjection(Entity created, KeyGroup<TId> group)
     {
-        if (!entity.IsValid) return;
-        ref var aggr = ref entity.GetOrNullRef<Aggregation<TId>>();
-        if (!Unsafe.IsNullRef(ref aggr) && aggr.Aggregator == this && aggr.Count == 0) {
-            ReleaseGroup(ref aggr);
-            entity.Destroy();
+        if (created != _creatingProjection) {
+            if (created != group.Projection) {
+                throw new InvalidOperationException("The factory returned an entity outside the requested group.");
+            }
+            return;
         }
+
+        var state = created.GetStateUnchecked();
+        if (state.Publication == EntityState.PublicationStatus.Creating) {
+            if (group.Projection != default) return;
+            BindProjection(created, group);
+            state.Publication = EntityState.PublicationStatus.Queued;
+        }
+        else {
+            if (group.Projection != created) return;
+            state.Publication = EntityState.PublicationStatus.Published;
+        }
+        _creatingProjection = default;
+    }
+
+    internal void Changed(Entity member, Entity previous, long revision, KeyIndex<TId>.Binding binding)
+    {
+        var notified = _pendingAdditions?.Contains(revision) != true;
+        var result = Outcome<Exception>.Success;
+        IndexChange addition = default;
+        try {
+            addition = PrepareAddition(member, binding, defer: true);
+        }
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
+        }
+        if (previous != default && _projections.ContainsKey(previous)) {
+            var removal = new IndexChange(previous, notified ? _removed : _retire);
+            result = result.Attempt((member, removal), static (in item) => item.removal.Publish(item.member));
+        }
+        if (addition.Notify != null) {
+            result = result.Attempt((member, addition), static (in item) => item.addition.Publish(item.member));
+        }
+        result.ThrowIfFailed();
+    }
+
+    private void NotifyRemoved(Entity member, Entity projection)
+    {
+        if (!_projections.TryGetValue(projection, out var group)) return;
+        if (!Observes<Aggregation<TId>.EntityRemoved>(projection)) {
+            if (group.Count == 0) RetireProjection(projection);
+            return;
+        }
+        var result = Outcome<Exception>.Success;
+        try {
+            World.Dispatcher.Dispatch(projection, new Aggregation<TId>.EntityRemoved(member));
+        }
+        catch (Exception error) {
+            result = Outcome<Exception>.Failure(error);
+        }
+        if (group.Count == 0) {
+            result = result.Attempt((owner: this, projection), static (in item) => item.owner.RetireEmptyGroup(item.projection));
+        }
+        result.ThrowIfFailed();
+    }
+
+    private void RetireEmptyGroup(Entity entity)
+    {
+        if (!_projections.TryGetValue(entity, out var group) || group.Count != 0) return;
+        RetireProjection(entity);
+    }
+
+    private void RetireProjection(Entity entity)
+    {
+        if (World.Dispatcher.IsSending) RetireAfterSend(this, entity);
+        else entity.Destroy();
+
+        static void RetireAfterSend(AggregatorBase<TId> owner, Entity pending)
+            => owner.World.Dispatcher.RunAfterSend(() => owner.RetireEmptyGroup(pending));
     }
 }
 
-public class Aggregator<TId> : AggregatorBase<TId>
-    where TId : notnull, IEquatable<TId>
-{
-    protected override Entity CreateAggregationEntity(in Aggregation<TId> aggregation)
-        => World.Create(HList.From(aggregation));
-}
+public class Aggregator<TId> : AggregatorBase<TId> where TId : notnull;

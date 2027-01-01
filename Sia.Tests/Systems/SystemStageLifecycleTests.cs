@@ -45,7 +45,13 @@ public class SystemStageLifecycleTests
     }
 
     private sealed class AddedReactiveSystem(IEntityMatcher matcher)
-        : SystemBase(matcher, EventUnion.Of<WorldEvents.Add>());
+        : SystemBase(matcher, EventUnion.Of<WorldEvents.Add>())
+    {
+        public IEntityQuery? Collected { get; private set; }
+
+        public override void Execute(WorldContext context, IEntityQuery query)
+            => Collected = query;
+    }
 
     private sealed class CountingEventUnion : IEventUnion
     {
@@ -207,6 +213,7 @@ public class SystemStageLifecycleTests
         using var world = new World();
         var matcher = Matchers.Of<ProbeComponent>();
         using var query = world.Query(matcher);
+        world.GetArrayHost<HList<ProbeComponent, EmptyHList>>();
         var error = new InvalidOperationException("host observer");
         SystemStage? stage = null;
         query.OnEntityHostAdded += _ => {
@@ -216,11 +223,15 @@ public class SystemStageLifecycleTests
             }
         };
 
-        using var createdStage = SystemChain.Empty
-            .Add(() => new AddedReactiveSystem(matcher))
-            .CreateStage(world);
+        var system = new AddedReactiveSystem(matcher);
+        using var createdStage = SystemChain.Empty.Add(() => system).CreateStage(world);
         stage = createdStage;
-        var collected = Assert.IsAssignableFrom<IEntityQuery>(Assert.Single(stage.Entries).Disposable);
+        world.Create(HList.From(new ProbeComponent()));
+        stage.Tick();
+        var collected = Assert.IsAssignableFrom<IEntityQuery>(system.Collected);
+        Assert.Single(collected.Hosts);
+        world.ClearHosts();
+        Assert.Empty(collected.Hosts);
         IReactiveEntityHost? observedHost = null;
         query.OnEntityHostAdded += host => observedHost = host;
 

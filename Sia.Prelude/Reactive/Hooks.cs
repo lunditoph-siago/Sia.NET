@@ -30,21 +30,27 @@ public ref struct Hooks
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public State<T> UseState<T>(in T initial)
         where T : struct
-    {
-        ref var cellData = ref _cell.GetUnchecked<Cell>();
-        var states = _states ??= cellData.States ??=
-            new StateCells(cellData.Expanded);
-        return new State<T>(states.NextState(initial), _reconciler, _cell, cellData.Identity);
-    }
+        => States.NextState(initial);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public HookRef<T> UseRef<T>(Func<T> factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
-        ref var cellData = ref _cell.GetUnchecked<Cell>();
-        var states = _states ??= cellData.States ??=
-            new StateCells(cellData.Expanded);
-        return states.NextRef(factory);
+        return States.NextRef(factory, static create => new HookRef<T>(create()));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T NextEffect<T>(Func<Reconciler, T> factory)
+        where T : class, IDeferredEffect
+        => States.NextRef(_reconciler, factory);
+
+    private StateCells States {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get {
+            if (_states != null) return _states;
+            ref var cell = ref _cell.GetUnchecked<Cell>();
+            return _states = cell.States ??= new StateCells(_reconciler, _cell, cell);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -56,9 +62,7 @@ public ref struct Hooks
     {
         ArgumentNullException.ThrowIfNull(setup);
         ArgumentNullException.ThrowIfNull(cleanup);
-        ref var cellData = ref _cell.GetUnchecked<Cell>();
-        var states = _states ??= cellData.States ??=
-            new StateCells(cellData.Expanded);
-        states.NextEffect(_reconciler, dependencies, setup, cleanup);
+        var effect = NextEffect(static owner => new EffectLifetime<TDependencies, TResource>(owner));
+        effect.Reconcile(new(dependencies, setup, cleanup));
     }
 }

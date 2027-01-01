@@ -2,8 +2,23 @@ using System.Collections.Immutable;
 
 namespace Sia.Reactive;
 
-public sealed class ScheduleRegistry(ScheduleLabel label) : ISystemScheduleEntry
+public sealed class ScheduleRegistry
 {
+    private sealed class ScheduleEntry(ScheduleRegistry registry) : ISystemScheduleEntry
+    {
+        public ExecutionPlan? Plan => registry.CurrentPlan;
+        public int Version => registry.Version;
+
+        public void TickSystem(int index, WorldContext context)
+            => registry.RuntimeOrder[index].Execute(context);
+    }
+
+    internal ScheduleRegistry(ScheduleLabel label)
+    {
+        Label = label;
+        Entry = new ScheduleEntry(this);
+    }
+
     internal readonly record struct Slot(
         Entity slotEntity,
         Entity ownerCell,
@@ -14,53 +29,41 @@ public sealed class ScheduleRegistry(ScheduleLabel label) : ISystemScheduleEntry
         private readonly EntityReference _slotEntity = new(slotEntity);
         private readonly EntityReference _ownerCell = new(ownerCell);
 
-        internal Entity SlotEntity => _slotEntity.GetOrDefault();
-        internal Entity OwnerCell => _ownerCell.GetOrDefault();
-        internal int SlotIndex { get; } = slotIndex;
-        internal SystemChain.Entry Entry { get; } = entry;
-        internal SystemStage? Runtime { get; init; } = runtime;
+        public Entity SlotEntity => _slotEntity.GetOrDefault();
+        public Entity OwnerCell => _ownerCell.GetOrDefault();
+        public int SlotIndex { get; } = slotIndex;
+        public SystemChain.Entry Entry { get; } = entry;
+        public SystemStage? Runtime { get; init; } = runtime;
     }
 
-    public ScheduleLabel Label { get; } = label;
-    public ExecutionPlan? CurrentPlan { get; internal set; }
-    public int Version { get; internal set; }
+    public ScheduleLabel Label { get; }
+    internal ISystemScheduleEntry Entry { get; }
+    public ExecutionPlan? CurrentPlan { get; private set; }
+    public int Version { get; private set; }
 
     internal readonly List<Slot> Slots = [];
-    internal World? World;
     internal ScheduleRegistration? Registration;
     internal bool RebuildQueued;
     internal int ScopeCount;
-    internal ImmutableArray<SystemStage> RuntimeOrder = [];
+    private ImmutableArray<SystemStage> RuntimeOrder = [];
 
-    ExecutionPlan? ISystemScheduleEntry.Plan => CurrentPlan;
-
-    void IScheduleEntry.OnAttached(Scheduler scheduler, ScheduleLabel label)
+    internal void Publish(ExecutionPlan plan, ImmutableArray<SystemStage> runtimes)
     {
-        if (World != null && scheduler.World != World) {
-            throw new ArgumentException("The schedule belongs to another world.", nameof(scheduler));
-        }
+        CurrentPlan = plan;
+        RuntimeOrder = runtimes;
+        Version++;
     }
 
-    void IScheduleEntry.Tick(WorldContext context)
+    internal ImmutableArray<SystemStage> TakeRuntimes(out bool current)
     {
-        var version = Version;
-        var count = CurrentPlan?.Entries.Length ?? 0;
-        for (var index = 0; index < count && version == Version; index++) {
-            ((ISystemScheduleEntry)this).TickSystem(index, context);
-        }
+        current = CurrentPlan != null;
+        if (current) InvalidatePlan();
+        var runtimes = RuntimeOrder;
+        RuntimeOrder = [];
+        return runtimes;
     }
 
-    void ISystemScheduleEntry.TickSystem(int index, WorldContext context)
-    {
-        if (CurrentPlan == null) return;
-        var stage = RuntimeOrder[index];
-        if (stage.World != context.World) {
-            throw new ArgumentException("The schedule belongs to another world.", nameof(context));
-        }
-        stage.Tick(context.Cancellation);
-    }
-
-    internal void InvalidatePlan()
+    private void InvalidatePlan()
     {
         CurrentPlan = null;
         Version++;

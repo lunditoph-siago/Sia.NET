@@ -1,48 +1,46 @@
 namespace Sia.Reactive;
 
-public abstract class Expander
+internal abstract class Expander
 {
     public abstract void Expand(Reconciler reconciler, Entity cell);
 }
 
-public sealed class Expander<TSpec, TState, TTree> : Expander
-    where TSpec : struct, ISpec<TSpec, TState, TTree>
-    where TState : struct
-    where TTree : struct, ITerm<TTree>
+public sealed partial class Reconciler
 {
-    public static readonly Expander<TSpec, TState, TTree> Instance = new();
-
-    public override void Expand(Reconciler reconciler, Entity cell)
+    private sealed class CellExpander<TSpec, TState, TTree> : Expander
+        where TSpec : struct, ISpec<TSpec, TState, TTree>
+        where TState : struct
+        where TTree : struct, ITerm<TTree>
     {
-        var location = cell.GetStateUnchecked();
-        var host = location.Host!;
-        ref var row = ref host.GetByteRef(location.Slot);
-        var layout = host.Descriptor;
-        var props = layout.GetOffsetUnchecked<TSpec>().Get(ref row);
-        var state = layout.GetOffsetUnchecked<TState>().Get(ref row);
-        var prevTree = layout.GetOffsetUnchecked<PrevTree<TTree>>().Get(ref row);
+        public static readonly CellExpander<TSpec, TState, TTree> Instance = new();
 
-        reconciler.BeginExpansion(cell, in layout.GetOffsetUnchecked<Cell>().Get(ref row));
-        GraphContext ctx;
-        TTree next;
-        try {
-            next = TSpec.Expand(props, state, new ExpandContext(reconciler, cell));
-            ctx = reconciler.CompleteExpansion(cell);
-        }
-        catch {
-            reconciler.AbortExpansion();
-            throw;
-        }
+        public override void Expand(Reconciler reconciler, Entity cell)
+        {
+            var location = cell.GetStateUnchecked();
+            var host = location.Host!;
+            ref var row = ref host.GetByteRef(location.Slot);
+            var layout = host.Descriptor;
+            var props = layout.GetOffsetUnchecked<TSpec>().Get(ref row);
+            var state = layout.GetOffsetUnchecked<TState>().Get(ref row);
+            var prevTree = layout.GetOffsetUnchecked<PrevTree<TTree>>().Get(ref row);
 
-        if (prevTree.Mounted) {
-            TTree.Reconcile(prevTree.Value, next, ref ctx);
+            reconciler.BeginExpansion(cell, in layout.GetOffsetUnchecked<Cell>().Get(ref row));
+            GraphContext ctx;
+            TTree next;
+            try {
+                next = TSpec.Expand(props, state, new ExpandContext(reconciler, cell));
+                ctx = reconciler.CompleteExpansion(cell);
+            }
+            catch {
+                reconciler._expandingCell = default;
+                throw;
+            }
+
+            ctx.Apply(prevTree, next);
+            cell.GetUnchecked<PrevTree<TTree>>() = new() {
+                Value = next,
+                Mounted = true,
+            };
         }
-        else {
-            TTree.Mount(next, ref ctx);
-        }
-        cell.GetUnchecked<PrevTree<TTree>>() = new() {
-            Value = next,
-            Mounted = true,
-        };
     }
 }

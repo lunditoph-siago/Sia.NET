@@ -18,15 +18,16 @@ public sealed class SubWorld : IDisposable
 
     public bool IsDisposed => World.IsDisposed;
 
+    public bool NeedsDisposal => !IsDisposed || World.HasUnfinishedDisposals;
+
     internal void PrepareDisposal()
     {
-        if (World.IsDisposed) return;
         if (World.Actor is { IsCompleted: false } actor) {
             using var lifecycle = new World.LifecycleScope(Parent);
-            World.CheckDisposal();
+            World.EnsureCanDisposeChild(prepare: false);
             actor.Drain(_actorDrainTimeout);
         }
-        World.EnsureCanDisposeChild();
+        World.EnsureCanDisposeChild(prepare: true);
     }
 
     private readonly TimeSpan _actorDrainTimeout;
@@ -61,7 +62,7 @@ public sealed class SubWorld : IDisposable
         }
 
         if (World.Actor is { } actor) {
-            if (!actor.IsCompleted) World.CheckDisposal();
+            if (!actor.IsCompleted) World.EnsureCanDisposeChild(prepare: false);
             actor.CompleteAndDispose(_actorDrainTimeout);
             return;
         }
@@ -79,7 +80,7 @@ public sealed class SubWorldAddon : IAddon, IDisposable
 
         private void Remove()
         {
-            if (addon.SubWorld.World == child) addon._parent?.RemoveSubWorld(addon);
+            if (addon.SubWorld.World == child) addon._parent?.RemoveAddon(addon);
         }
     }
 
@@ -93,7 +94,7 @@ public sealed class SubWorldAddon : IAddon, IDisposable
             throw new InvalidOperationException("The subworld already has a parent.");
         }
         try {
-            if (SubWorld is { IsDisposed: false } or { World.HasPendingDisposals: true }) {
+            if (SubWorld is { } previous && !previous.World.IsDisposalComplete) {
                 throw new InvalidOperationException("The previous subworld has not finished shutting down.");
             }
             SubWorld = new SubWorld(world);
@@ -112,11 +113,8 @@ public sealed class SubWorldAddon : IAddon, IDisposable
         try {
             SubWorld.Dispose();
         }
-        catch {
-            if (!SubWorld.IsDisposed || SubWorld.World.HasPendingDisposals) world.DeferDisposal(SubWorld);
-            throw;
-        }
         finally {
+            if (SubWorld.NeedsDisposal) world.DeferDisposal(SubWorld);
             Volatile.Write(ref _parent, null);
         }
     }
@@ -124,16 +122,18 @@ public sealed class SubWorldAddon : IAddon, IDisposable
     private void OnChildDisposed(World child)
     {
         if (_parent is not { } parent) return;
-        if (parent.Actor is { IsCompleted: false, IsOwnerThread: false } actor
-            && actor.TryPostCleanup(new Detach(this, child))) return;
-        parent.RemoveSubWorld(this);
+        if (parent.Actor is { IsOwnerThread: false } actor) {
+            actor.PostCleanup(new Detach(this, child));
+            return;
+        }
+        parent.RemoveAddon(this);
     }
 
     public void Dispose()
     {
         var child = SubWorld;
-        if (child == null || (_parent == null && child.IsDisposed && !child.World.HasPendingDisposals)) return;
-        using var cleanup = new WorldActor.DisposalScope(child.Parent.Actor);
-        if (_parent is not { } parent || !parent.RemoveSubWorld(this)) child.Dispose();
+        if (child == null || (_parent == null && !child.NeedsDisposal)) return;
+        if (child.Parent.Actor?.TryRunCleanup(this, static (in item) => item.Dispose()) == true) return;
+        if (_parent is not { } parent || !parent.RemoveAddon(this)) child.Dispose();
     }
 }

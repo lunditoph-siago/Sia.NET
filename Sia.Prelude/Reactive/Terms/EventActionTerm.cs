@@ -20,144 +20,55 @@ public readonly record struct EventActionTerm<TEvent, TCapture>(
     public static void Mount(
         in EventActionTerm<TEvent, TCapture> self,
         ref GraphContext context)
-    {
-        EnsureOutput(context.Output);
-        var state = new EventActionState<TEvent, TCapture>(
-            context.Reconciler,
-            context.Output,
-            self.Capture,
-            self.Action);
-        var reconciler = context.Reconciler;
-        var node = reconciler.CreateNode(new EffectNode(state));
-        try {
-            state.ScheduleMount();
-            context.SetSlot(node);
-        }
-        catch (Exception error) {
-            Outcome<Exception>.Failure(error)
-                .Attempt(() => reconciler.DestroySlot(node))
-                .ThrowFailure();
-        }
-    }
+        => Bind(default, self, ref context);
 
     public static void Reconcile(
         in EventActionTerm<TEvent, TCapture> previous,
         in EventActionTerm<TEvent, TCapture> next,
         ref GraphContext context)
-    {
-        EnsureOutput(context.Output);
-        var node = context.PeekSlot();
-        if (node is not { IsValid: true }) {
-            Mount(next, ref context);
-            return;
-        }
-        var state = (EventActionState<TEvent, TCapture>)
-            node.GetUnchecked<EffectNode>().Cleanup;
-        state.Reconcile(context.Output, next.Capture, next.Action);
-        context.Advance();
-    }
+        => Bind(context.PeekSlot(), next, ref context);
 
-    private static void EnsureOutput(Entity output)
+    private static void Bind(Entity node, in EventActionTerm<TEvent, TCapture> term, ref GraphContext context)
     {
-        if (!output.IsValid) {
+        var target = context.Output;
+        if (!target.IsValid) {
             throw new InvalidOperationException(
                 "Reactive.On action must be declared inside Reactive.Entity children.");
         }
-    }
-}
-
-internal sealed class EventActionState<TEvent, TCapture>
-    : IEffectCleanup, IEffectSetup, IEventListener<Entity>
-    where TEvent : IEvent
-    where TCapture : struct
-{
-    private readonly Reconciler _owner;
-    private DeferredLifecycle _lifecycle;
-    private Entity _target;
-    private TCapture _capture;
-    private ReactiveEventAction<TEvent, TCapture> _action;
-
-    public EventActionState(
-        Reconciler owner,
-        Entity target,
-        in TCapture capture,
-        ReactiveEventAction<TEvent, TCapture> action)
-    {
-        _owner = owner;
-        _target = target;
-        _capture = capture;
-        _action = action;
-    }
-
-    public void ScheduleMount()
-        => _owner.QueueEffectSetup(this, _lifecycle.NextVersion());
-
-    public void Reconcile(
-        Entity target,
-        in TCapture capture,
-        ReactiveEventAction<TEvent, TCapture> action)
-    {
-        ThrowIfDisposed();
-        _capture = capture;
-        _action = action;
-        if (_target == target) {
+        if (!node.IsValid) {
+            context.MountEffect(new Listener(context.Reconciler), (target, term));
             return;
         }
-        ScheduleCleanup();
-        _target = target;
-        ScheduleMount();
+        var listener = (Listener)node.GetUnchecked<EffectNode>().Cleanup;
+        listener.Reconcile(target, term);
+        context.Advance();
     }
 
-    public bool OnEvent<TActual>(Entity target, in TActual @event)
-        where TActual : IEvent
+    private sealed class Listener(Reconciler owner)
+        : DeferredEffect<(Entity Target, EventActionTerm<TEvent, TCapture> Term)>(owner), IEventListener<Entity>
     {
-        if (_lifecycle.Disposed
-            || !_lifecycle.Mounted
-            || target != _target
-            || typeof(TActual) != typeof(TEvent)) {
+        public void Reconcile(Entity target, in EventActionTerm<TEvent, TCapture> next)
+        {
+            if (Disposed) throw new InvalidOperationException("Cannot reconcile an unmounted reactive event action.");
+            Update((target, next), Current.Target == target ? Change.Bind : Change.Replace);
+        }
+
+        public override void Setup() => Owner.World.Dispatcher.Listen(Current.Target, this);
+
+        public override Action Detach()
+        {
+            var target = Current.Target;
+            return () => Owner.World.Dispatcher.RetireListener(target, this);
+        }
+
+        public bool OnEvent<TActual>(Entity target, in TActual @event)
+            where TActual : IEvent
+        {
+            if (!Mounted || target != Current.Target || typeof(TActual) != typeof(TEvent)) return false;
+            ref var actual = ref Unsafe.AsRef(in @event);
+            var term = Current.Term;
+            term.Action(Unsafe.As<TActual, TEvent>(ref actual), term.Capture);
             return false;
-        }
-
-        ref var actual = ref Unsafe.AsRef(in @event);
-        _action(
-            Unsafe.As<TActual, TEvent>(ref actual),
-            _capture);
-        return false;
-    }
-
-    public void Unmount()
-    {
-        if (!_lifecycle.TryBeginUnmount()) {
-            return;
-        }
-        ScheduleCleanup(prepend: true);
-    }
-
-    void IEffectSetup.RunSetup(long version)
-    {
-        if (_lifecycle.Mounted || !_lifecycle.IsCurrent(version)) {
-            return;
-        }
-        _owner.World.Dispatcher.Listen(_target, this);
-        _lifecycle.MarkMounted();
-    }
-
-    private void ScheduleCleanup(bool prepend = false)
-    {
-        if (!_lifecycle.TryBeginCleanup()) {
-            return;
-        }
-        var target = _target;
-        _owner.QueueEffectCleanup(
-            () => _owner.World.Dispatcher.RetireListener(target, this),
-            prepend);
-    }
-
-    private void ThrowIfDisposed()
-    {
-        if (_lifecycle.Disposed) {
-            throw new InvalidOperationException(
-                "Cannot reconcile an unmounted reactive event action.");
         }
     }
 }

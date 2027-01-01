@@ -21,6 +21,16 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
     private int _version;
 
     public int Count { get; private set; }
+    public uint Generation { get; private set; }
+    public bool Exposed { get; set; }
+
+    public bool TryRecycle()
+    {
+        if (Count != 0) Clear();
+        if (Exposed || Generation == uint.MaxValue) return false;
+        Generation++;
+        return true;
+    }
 
     public Entity First {
         get {
@@ -35,6 +45,7 @@ internal sealed class EntitySet : IReadOnlySet<Entity>
     private static ref int Bucket(Entry[] entries, Entity entity)
     {
         var id = (uint)entity.Id.Value;
+        if (entries.Length == 2) return ref entries[id & 1].Head;
         var length = (uint)entries.Length;
         // Keep consecutive IDs together and spread the starting buckets of successive blocks.
         var bits = BitOperations.Log2(length);

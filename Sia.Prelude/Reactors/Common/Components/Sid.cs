@@ -1,15 +1,17 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
+using Sia.Serialization.Binary;
 
 namespace Sia.Reactors;
 
 // SID: Sia Identifier
-public partial struct Sid<TId>(TId value)
+public partial struct Sid<TId>(TId value) : IBinaryComponent
     where TId : notnull
 {
     [Sia(GenerateSetCommand = false)]
     public TId Value {
         readonly get => _value;
-        set {
+        private set {
             Previous = _value;
             _value = value;
         }
@@ -19,10 +21,24 @@ public partial struct Sid<TId>(TId value)
 
     private TId _value = value;
 
+    internal void RestoreKey(TId key) => _value = key;
+
+    readonly bool IBinaryComponent.Write<TWriter>(ref MemoryPackComponentSerializer codec, ref TWriter writer, Entity entity)
+        => codec.Serialize(ref writer, KeyIndex<TId>.TryRead(entity, out var key) ? key : Value);
+
+    bool IBinaryComponent.Read(ref MemoryPackComponentSerializer codec, ref ReadOnlySequence<byte> buffer,
+        Dictionary<EntityId, Entity> entityMap)
+    {
+        TId id = default!;
+        if (!codec.Deserialize(ref buffer, ref id, entityMap)) return false;
+        this = new(id);
+        return true;
+    }
+
     public readonly ref partial struct View
     {
         public TId Value {
-            get => GetRef().Value;
+            get => KeyIndex<TId>.TryRead(_entity, out var key) ? key : GetRef().Value;
             set => _world.Execute(_entity, new SetValue(value));
         }
     }
@@ -33,7 +49,7 @@ public partial struct Sid<TId>(TId value)
         public static string PropertyName => nameof(Value);
 
         public static SetValue ReconstructFromCurrentState(Entity entity)
-            => new(entity.Get<Sid<TId>>().Value);
+            => new(KeyIndex<TId>.TryRead(entity, out var key) ? key : entity.Get<Sid<TId>>().Value);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Execute(World world, Entity target)

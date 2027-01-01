@@ -6,35 +6,26 @@ using Sia.Reactors;
 
 namespace Sia.Reactive;
 
-public sealed class Reconciler : ReactorBase, IScheduleSource
+public sealed partial class Reconciler : ReactorBase, IScheduleSource
 {
     private readonly record struct CellEntry(EntityReference Cell, NodeIdentity Identity);
-    private readonly record struct PendingCleanup(Action Callback, Entity Cell);
-    private readonly struct PendingSetup(IEffectSetup effect, long version, Entity cell)
-    {
-        public readonly IEffectSetup Effect = effect;
-        public readonly long Version = version;
-        public readonly Entity Cell = cell;
-    }
 
     public int MaxFlushPasses {
         get;
         set {
-            if (_scheduler != null) World.EnsureOwnerThread();
+            if (_scheduler != null && !World.IsOwnerThread) World.ThrowNotOwner();
             field = value;
         }
     } = 100;
 
+    internal ExpansionChanges Changes => _changes ??= new(this);
+
+    private ExpansionChanges? _changes;
     private readonly Dictionary<int, Queue<CellEntry>> _dirtyByDepth = [];
     private readonly PriorityQueue<Queue<CellEntry>, int> _dirtyDepths = new();
     private readonly List<CellEntry> _pendingWork = [];
-    private List<PendingCleanup> _effectCleanups = [];
-    private List<PendingSetup> _effectSetups = [];
-    private List<PendingCleanup>? _spareEffectCleanups;
-    private List<PendingSetup>? _spareEffectSetups;
     private readonly Dictionary<long, (EntityReference Cell, long ReleaseVersion)> _roots = [];
     private HashSet<Entity>? _nestedMounts;
-    private EffectWrites? _effectWrites;
     private readonly SparseSet<IEntityHost> _graphHosts = [];
     private Entity _expandingCell;
     private Entity _reconcilingCell;
@@ -87,7 +78,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         try {
             foreach (var registries in _schedules.Values) {
                 foreach (var registry in registries) {
-                    registry.Registration = scheduler.RegisterEntry(registry.Label, registry);
+                    registry.Registration = scheduler.RegisterEntry(registry.Label, registry.Entry);
                 }
             }
         }
@@ -109,7 +100,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     public override void OnUninitialize(World world)
     {
-        world.EnsureOwnerThread();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         if (!ReferenceEquals(world, World)) {
             throw new InvalidOperationException("The reconciler belongs to another world.");
         }
@@ -136,7 +127,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         _roots.Clear();
         _nestedMounts?.Clear();
         _pendingWork.Clear();
-        _effectSetups.Clear();
+        _effects.Clear();
         result = DrainEffectCleanups(result);
 
         foreach (var registries in _schedules.Values) {
@@ -170,10 +161,10 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private void EnsureActive()
     {
         if (_scheduler == null) throw new InvalidOperationException("The reconciler is not initialized.");
-        World.EnsureOwnerThread();
-        if (_scheduler.IsDisposed && World.TryGetAddon<Scheduler>(out var scheduler) && !scheduler.IsDisposed) {
-            BindScheduler(scheduler);
-        }
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
+        if (!_scheduler.IsDisposed) return;
+        if (!World.TryGetAddon<Scheduler>(out var replacement) || replacement.IsDisposed) return;
+        BindScheduler(replacement);
     }
 
     public MountHandle<TSpec> Mount<TSpec>(in TSpec props)
@@ -223,25 +214,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         return root.Cell;
     }
 
-    internal object StateIdentity => _roots;
-
-    internal EntityReference GetStateReference(Entity cell, NodeIdentity identity)
-    {
-        var reference = new EntityReference(cell);
-        var expanding = cell == _expandingCell;
-        if (!expanding) EnsureActive();
-        ref var data = ref ResolveCellUnchecked(cell);
-        if (!Unsafe.IsNullRef(ref data) && data.Identity == identity) {
-            if (expanding) return reference;
-            if (_graphHosts.UnsafeRawValues.Contains(cell.Host)
-                && FindRoot(cell) is { IsValid: true } root
-                && _roots.TryGetValue(root.GetUnchecked<Cell>().Identity.Value, out var entry)
-                && entry.Cell.Matches(root)) return reference;
-        }
-        else if (expanding) EnsureActive();
-        throw new ArgumentException("The state does not belong to this reconciler.", nameof(cell));
-    }
-
     internal void Unmount(Entity cell, NodeIdentity identity)
     {
         using var lifecycle = new World.LifecycleScope(World);
@@ -282,20 +254,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    internal void QueueEffectCleanup(Action cleanup, bool prepend = false)
-    {
-        var pending = new PendingCleanup(cleanup, _reconcilingCell);
-        if (prepend) {
-            _effectCleanups.Insert(0, pending);
-        }
-        else {
-            _effectCleanups.Add(pending);
-        }
-    }
-
-    internal void QueueEffectSetup(IEffectSetup effect, long version)
-        => _effectSetups.Add(new(effect, version, _reconcilingCell));
-
     private static Entity FindRoot(Entity cell)
     {
         while (cell.IsValid) {
@@ -320,15 +278,20 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
 
     private IEnumerable<Entity> PendingRoots()
     {
-        foreach (var entry in _pendingWork) {
-            if (IsCell(entry.Cell, entry.Identity)) yield return FindRoot(entry.Cell.GetUnchecked());
-        }
+        foreach (var cell in PendingCells()) yield return FindRoot(cell);
         foreach (var registry in _rebuildQueue) yield return FindRoot(ScheduleOwner(registry));
-        foreach (var setup in _effectSetups) yield return FindRoot(setup.Cell);
+        foreach (var entry in _effects) yield return FindRoot(entry.Cell);
+    }
+
+    private IEnumerable<Entity> PendingCells()
+    {
+        foreach (var entry in _pendingWork) {
+            if (IsCell(entry.Cell, entry.Identity)) yield return entry.Cell.GetUnchecked();
+        }
         foreach (var (queue, _) in _dirtyDepths.UnorderedItems) {
             foreach (var entry in queue) {
                 if (IsCell(entry.Cell, entry.Identity) && entry.Cell.GetUnchecked<Cell>().InDirty) {
-                    yield return FindRoot(entry.Cell.GetUnchecked());
+                    yield return entry.Cell.GetUnchecked();
                 }
             }
         }
@@ -337,9 +300,13 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private void ExpandCell(Entity cell, Expander expander)
     {
         _reconcilingCell = cell;
-        var mark = _pendingWork.Count;
+        var workStart = _pendingWork.Count;
+        var effectStart = _effects.Count;
+        var rendered = false;
         try {
             expander.Expand(this, cell);
+            rendered = true;
+            if (_changes is { Count: > 0 }) _changes.Finish(Outcome<Exception>.Success).ThrowIfFailed();
             ref var data = ref ResolveCell(cell);
             if (Unsafe.IsNullRef(ref data)) throw new ObjectDisposedException(nameof(Cell));
             data.Expanded = true;
@@ -347,15 +314,23 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
         catch (Exception error) {
             _reconcilingCell = default;
+            var result = Outcome<Exception>.Failure(error);
+            if (!rendered) {
+                if (_changes is { Count: > 0 }) result = _changes.Finish(result);
+                RollbackEffects(cell, effectStart);
+            }
             ref var data = ref ResolveCell(cell);
-            if (!Unsafe.IsNullRef(ref data) && data.Rebinding) EnqueueDirty(cell, ref data);
-            var result = RollbackNestedMount(cell, Outcome<Exception>.Failure(error));
+            if (!Unsafe.IsNullRef(ref data)) {
+                InvalidateEffect(cell);
+                if (data.Rebinding) EnqueueDirty(cell, ref data);
+            }
+            result = RollbackNestedMount(cell, result);
             FinishRetirement(result).ThrowFailure();
         }
         finally {
             _reconcilingCell = default;
-            if (_pendingWork.Count > mark) {
-                _pendingWork.Reverse(mark, _pendingWork.Count - mark);
+            if (_pendingWork.Count > workStart) {
+                _pendingWork.Reverse(workStart, _pendingWork.Count - workStart);
             }
         }
         if (_retirement == Retirement.Pending) {
@@ -363,7 +338,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         }
     }
 
-    internal void BeginExpansion(Entity cell, scoped in Cell data)
+    private void BeginExpansion(Entity cell, scoped in Cell data)
     {
         if (_expandingCell.IsValid) {
             throw new InvalidOperationException("Reactive expansions cannot be nested.");
@@ -373,7 +348,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         data.PendingContextDependencies?.Clear();
     }
 
-    internal GraphContext CompleteExpansion(Entity cell)
+    private GraphContext CompleteExpansion(Entity cell)
     {
         try {
             ref var data = ref cell.GetUnchecked<Cell>();
@@ -405,9 +380,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             _expandingCell = default;
         }
     }
-
-    internal void AbortExpansion()
-        => _expandingCell = default;
 
     internal void GuardStateMutation(Entity owner)
     {
@@ -455,10 +427,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     internal bool IsCell(EntityReference cell, NodeIdentity identity)
         => !Unsafe.IsNullRef(ref ResolveCell(cell, identity));
 
-    internal NodeIdentity NextIdentity()
-        => new(++_nextIdentity);
-
-    internal CellSlot[] RentCellSlots(int length)
+    private CellSlot[] RentCellSlots(int length)
     {
         if (length == 0) {
             return [];
@@ -511,9 +480,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             return host.Create(components, out output);
         }
         catch (Exception error) {
-            return Outcome<Exception>.Failure(error)
-                .Attempt(output, static (in value) => value.Host?.Release(value))
-                .ThrowFailure<Entity>();
+            return ReleaseSlot(output, Outcome<Exception>.Failure(error)).ThrowFailure<Entity>();
         }
     }
 
@@ -645,7 +612,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private bool HasPendingWork => _pendingWork.Count != 0
         || _dirtyDepths.Count != 0
         || _rebuildQueue.Count != 0
-        || _effectSetups.Count != 0
+        || _effects.Count != 0
         || _effectCleanups.Count != 0;
 
     private void FlushCore()
@@ -704,12 +671,11 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     }
                 }
                 catch (Exception error) {
-                    var result = DrainEffectCleanups(
-                        Outcome<Exception>.Failure(error));
-                    result.ThrowFailure();
+                    FinishInterruptedExpansion(error);
                 }
 
-                if (_nestedMounts is { Count: > 0 } mounts && (_effectSetups.Count != 0 || _effectCleanups.Count != 0)) {
+                if (_effects.Count != 0) CommitEffects();
+                if (_nestedMounts is { Count: > 0 } mounts && (_effects.Count != 0 || _effectCleanups.Count != 0)) {
                     (_effectWrites ??= new()).Nested.UnionWith(mounts);
                 }
                 if (_effectWrites != null) _effectWrites.Pass = pass;
@@ -750,7 +716,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             _flushing = false;
             if (_nestedMounts is { Count: > 0 } nested) {
                 if (_pendingWork.Count == 0 && _rebuildQueue.Count == 0
-                    && _effectSetups.Count == 0 && _dirtyDepths.Count == 0) {
+                    && _effects.Count == 0 && _dirtyDepths.Count == 0) {
                     nested.Clear();
                 }
                 else {
@@ -758,128 +724,6 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                 }
             }
         }
-    }
-
-    private sealed class EffectWrites
-    {
-        private readonly Dictionary<Entity, (int Pass, HashSet<Entity> Sources)> _writers = [];
-        public readonly HashSet<Entity> Nested = [];
-        public Entity Source;
-        public int Pass;
-
-        public void Record(Entity cell)
-        {
-            if (Source == default) return;
-            var target = FindRoot(cell);
-            if (!_writers.TryGetValue(target, out var entry)) {
-                _writers.Add(target, (Pass, [Source]));
-                return;
-            }
-            if (entry.Pass != Pass) {
-                entry.Sources.Clear();
-                _writers[target] = (Pass, entry.Sources);
-            }
-            entry.Sources.Add(Source);
-        }
-
-        public IEnumerable<Entity> CyclicMounts()
-        {
-            var visited = new HashSet<(Entity, bool)>();
-            var pending = new Stack<(Entity Cell, bool Current)>();
-            foreach (var target in Nested) {
-                if (!_writers.ContainsKey(target)) continue;
-                pending.Clear();
-                visited.Clear();
-                pending.Push((target, false));
-                while (pending.TryPop(out var step)) {
-                    if (!visited.Add(step) || !_writers.TryGetValue(step.Cell, out var prior)) continue;
-                    var current = step.Current || prior.Pass == Pass;
-                    if (current && prior.Sources.Contains(target)) {
-                        yield return target;
-                        break;
-                    }
-                    foreach (var source in prior.Sources) pending.Push((source, current));
-                }
-            }
-        }
-    }
-
-    private Outcome<Exception> DrainEffectCleanups(Outcome<Exception> result)
-    {
-        while (_effectCleanups.Count != 0) {
-            var cleanups = TakeEffectBatch(ref _effectCleanups, ref _spareEffectCleanups);
-            var previous = _effectWrites?.Source ?? default;
-            try {
-                var actions = CollectionsMarshal.AsSpan(cleanups);
-                for (var index = actions.Length - 1; index >= 0; index--) {
-                    ref readonly var cleanup = ref actions[index];
-                    if (_effectWrites != null) _effectWrites.Source = FindRoot(cleanup.Cell);
-                    try {
-                        cleanup.Callback();
-                    }
-                    catch (Exception error) {
-                        result = result.Combine(Outcome<Exception>.Failure(error));
-                        result = RollbackNestedMount(cleanup.Cell, result);
-                    }
-                }
-            }
-            finally {
-                if (_effectWrites != null) _effectWrites.Source = previous;
-                ReturnEffectBatch(cleanups, ref _spareEffectCleanups);
-            }
-        }
-        return result;
-    }
-
-    private void DrainEffects()
-    {
-        if (_effectCleanups.Count == 0 && _effectSetups.Count == 0) return;
-
-        var result = DrainEffectCleanups(Outcome<Exception>.Success);
-        if (_effectSetups.Count != 0) {
-            List<Entity>? failed = null;
-            var setups = TakeEffectBatch(ref _effectSetups, ref _spareEffectSetups);
-            try {
-                foreach (ref readonly var setup in CollectionsMarshal.AsSpan(setups)) {
-                    try {
-                        if (_effectWrites != null) _effectWrites.Source = FindRoot(setup.Cell);
-                        setup.Effect.RunSetup(setup.Version);
-                    }
-                    catch (Exception error) {
-                        result = result.Combine(Outcome<Exception>.Failure(error));
-                        if (_nestedMounts is { Count: > 0 }) {
-                            (failed ??= []).Add(setup.Cell);
-                        }
-                    }
-                }
-            }
-            finally {
-                if (_effectWrites != null) _effectWrites.Source = default;
-                ReturnEffectBatch(setups, ref _spareEffectSetups);
-            }
-            if (failed != null) {
-                foreach (var cell in failed) {
-                    result = RollbackNestedMount(cell, result);
-                }
-            }
-        }
-        if (!result.IsSuccess || _retirement != Retirement.None) result = DrainEffectCleanups(result);
-        result.ThrowIfFailed();
-    }
-
-    private static List<T> TakeEffectBatch<T>(ref List<T> pending, ref List<T>? spare)
-    {
-        // A callback can enqueue work or drain it recursively. Keep this batch detached.
-        var batch = pending;
-        pending = spare ?? [];
-        spare = null;
-        return batch;
-    }
-
-    private static void ReturnEffectBatch<T>(List<T> batch, ref List<T>? spare)
-    {
-        batch.Clear();
-        spare ??= batch;
     }
 
     public IReadOnlyList<ScheduleRegistry> GetSchedules<TLabel>()
@@ -905,7 +749,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             var replacement = World.AcquireAddon<Scheduler>();
             if (_scheduler is { IsDisposed: true }) BindScheduler(replacement);
         }
-        var registry = new ScheduleRegistry(label) { World = World };
+        var registry = new ScheduleRegistry(label);
         if (!_schedules.TryGetValue(labelType, out var registries)) {
             registries = [];
             _schedules.Add(labelType, registries);
@@ -914,7 +758,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         try {
             registry.Registration = (_scheduler
                 ?? throw new InvalidOperationException("The reconciler is not initialized."))
-                .RegisterEntry(label, registry);
+                .RegisterEntry(label, registry.Entry);
         }
         catch {
             registries.Remove(registry);
@@ -995,6 +839,9 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         finally {
             _destroyDepth--;
             ReturnDestroyWorklist(worklist);
+        }
+        if (!_flushing) {
+            _effects.RemoveAll(static setup => setup.Cell != default && !setup.Cell.IsValid);
         }
         if (_retirement == Retirement.Pending) result = FinishRetirement(result);
         result.ThrowIfFailed();
@@ -1115,7 +962,23 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
             result = result.Attempt(entity.GetUnchecked<EffectNode>().Cleanup,
                 static (in IEffectCleanup cleanup) => cleanup.Unmount());
         }
-        result = result.Attempt(entity, static (in value) => value.Host?.Release(value));
+        return ReleaseSlot(entity, result);
+    }
+
+    private Outcome<Exception> ReleaseSlot(Entity entity, Outcome<Exception> result)
+    {
+        if (entity.Host is not { } host) return result;
+        if (entity.GetStateUnchecked().NotifyingMigration) {
+            World.DeferRelease(entity);
+            return result;
+        }
+        try {
+            host.Release(entity);
+        }
+        catch (Exception error) {
+            if (entity.Host?.World == World) World.DeferRelease(entity);
+            return result.Combine(Outcome<Exception>.Failure(error));
+        }
         return result;
     }
 
@@ -1225,20 +1088,19 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         slots.Sort(static (a, b) => CompareTreeOrder(
             a.OwnerCell, a.SlotIndex, b.OwnerCell, b.SlotIndex));
 
-        SystemChain.Entry?[] entries = slots.Count == 0 ? [] : new SystemChain.Entry?[slots.Count];
+        SystemChain.Entry[] entries = slots.Count == 0 ? [] : new SystemChain.Entry[slots.Count];
         var sortedSlots = CollectionsMarshal.AsSpan(slots);
         for (var i = 0; i < sortedSlots.Length; i++) {
             entries[i] = sortedSlots[i].Entry;
         }
-        var order = Planner.PlanOrder(entries);
-        SystemChain.Entry[] planEntries = order.IsEmpty ? [] : new SystemChain.Entry[order.Length];
-        SystemStage[] runtimes = order.IsEmpty ? [] : new SystemStage[order.Length];
+        var plan = Planner.Plan(ImmutableCollectionsMarshal.AsImmutableArray(entries), out var order);
+        int SlotIndex(int i) => order.IsDefault ? i : order[i];
+
+        SystemStage[] runtimes = entries.Length == 0 ? [] : new SystemStage[entries.Length];
         var built = 0;
         try {
-            while (built < order.Length) {
-                var index = order[built];
-                var slot = slots[index];
-                planEntries[built] = entries[index].GetValueOrDefault();
+            while (built < runtimes.Length) {
+                var slot = slots[SlotIndex(built)];
                 runtimes[built] = slot.Runtime ??
                     new SystemStage(World, new ExecutionPlan(ImmutableArray.Create(slot.Entry)));
                 built++;
@@ -1248,20 +1110,18 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         catch (Exception error) {
             var result = Outcome<Exception>.Failure(error);
             for (var i = built - 1; i >= 0; i--) {
-                if (registry.ScopeCount == 0 || slots[order[i]].Runtime == null) {
+                if (registry.ScopeCount == 0 || slots[SlotIndex(i)].Runtime == null) {
                     result = ReleaseRuntime(runtimes[i], result);
                 }
             }
             result.ThrowFailure();
         }
-        for (var i = 0; i < order.Length; i++) {
-            var index = order[i];
+        for (var i = 0; i < runtimes.Length; i++) {
+            var index = SlotIndex(i);
             var slot = slots[index];
             if (slot.Runtime == null) slots[index] = slot with { Runtime = runtimes[i] };
         }
-        registry.CurrentPlan = new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planEntries));
-        registry.RuntimeOrder = ImmutableCollectionsMarshal.AsImmutableArray(runtimes);
-        registry.Version++;
+        registry.Publish(plan, ImmutableCollectionsMarshal.AsImmutableArray(runtimes));
     }
 
     private Outcome<Exception> ReleaseRuntime(SystemStage runtime, Outcome<Exception> result)
@@ -1279,11 +1139,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
     private void DisposeRegistry(ScheduleRegistry registry)
     {
         registry.ScopeCount = 0;
-        registry.World = null;
-        var current = registry.CurrentPlan != null;
-        if (current) registry.InvalidatePlan();
-        var runtimes = registry.RuntimeOrder;
-        registry.RuntimeOrder = [];
+        var runtimes = registry.TakeRuntimes(out var current);
         var result = Outcome<Exception>.Success.Attempt(registry,
             static (in item) => item.Registration?.Dispose());
         registry.Registration = null;
@@ -1385,7 +1241,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
         {
             ref var typedProps = ref Unsafe.As<TProps, TSpec>(ref _props);
             var state = TSpec.InitialState(typedProps);
-            var identity = _reconciler.NextIdentity();
+            var identity = new NodeIdentity(++_reconciler._nextIdentity);
             var cell = _reconciler.CreateGraphEntity(HList.From(
                 typedProps,
                 state,
@@ -1396,7 +1252,7 @@ public sealed class Reconciler : ReactorBase, IScheduleSource
                     Depth = _depth,
                     SlotInParent = _slotInParent,
                     Slots = _reconciler.RentCellSlots(TTree.SlotCount),
-                    Expander = Expander<TSpec, TState, TTree>.Instance,
+                    Expander = CellExpander<TSpec, TState, TTree>.Instance,
                     Schedule = _schedule,
                     Scope = _scope,
                     Output = _output,

@@ -13,21 +13,25 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     where TComponentSerializer : IComponentSerializer, new()
 {
     private unsafe struct EntitySerializationHandler<TBufferWriter>(
-        TComponentSerializer* serializer, TBufferWriter* writer) : IRefGenericHandler<IHList>
+        TComponentSerializer* serializer, TBufferWriter* writer, Entity entity) : IRefGenericHandler<IHList>
         where TBufferWriter : IBufferWriter<byte>
     {
         private struct HeadHandler(
-            TComponentSerializer* serializer, TBufferWriter* writer) : IRefGenericHandler
+            TComponentSerializer* serializer, TBufferWriter* writer, Entity entity) : IRefGenericHandler
         {
             public void Handle<T>(ref T component)
             {
-                if (!(*serializer).Serialize(ref *writer, component)) {
+                var written = typeof(TComponentSerializer) == typeof(MemoryPackComponentSerializer)
+                    ? Unsafe.As<TComponentSerializer, MemoryPackComponentSerializer>(ref *serializer)
+                        .Serialize(ref *writer, component, entity)
+                    : (*serializer).Serialize(ref *writer, component);
+                if (!written) {
                     throw new InvalidDataException($"Could not serialize component {typeof(T)}.");
                 }
             }
         }
 
-        private HeadHandler _headHandler = new(serializer, writer);
+        private HeadHandler _headHandler = new(serializer, writer, entity);
 
         public void Handle<T>(ref T value)
             where T : IHList
@@ -82,6 +86,14 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
     }
 
+    private struct ImportBlock(IEntityHost host, int start, int count)
+    {
+        public readonly IEntityHost Host = host;
+        public readonly int Start = start;
+        public readonly int Count = count;
+        public int Notified;
+    }
+
     [RequiresUnreferencedCode(
         "Calls THostHeaderSerializer.Serialize, which may resolve serialized types by name.")]
     [RequiresDynamicCode(
@@ -89,14 +101,20 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     public static unsafe void Serialize<TBufferWriter>(ref TBufferWriter writer, World world)
         where TBufferWriter : IBufferWriter<byte>
     {
+        var hosts = world.Hosts;
+        for (var i = 0; i < hosts.Count; i++) {
+            foreach (ref readonly var entity in hosts[i].UnsafeGetEntitySpan()) {
+                if (entity.GetStateUnchecked().Publication != EntityState.PublicationStatus.Published) {
+                    EntityState.ThrowUnpublished();
+                }
+            }
+        }
         var serializer = new TComponentSerializer();
         Span<byte> intSpan = stackalloc byte[4];
         var result = Outcome<Exception>.Success;
 
         try {
             fixed (TBufferWriter* writerPtr = &writer) {
-                var entitySerializer = new EntitySerializationHandler<TBufferWriter>(&serializer, writerPtr);
-
                 foreach (var host in world.Hosts) {
                     if (host.Count == 0) {
                         continue;
@@ -113,7 +131,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                         }
                     }
                     foreach (var entity in host) {
-                        entity.GetHList(entitySerializer);
+                        entity.GetHList(new EntitySerializationHandler<TBufferWriter>(&serializer, writerPtr, entity));
                     }
                 }
             }
@@ -131,12 +149,35 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         "Calls THostHeaderSerializer.Deserialize, which may resolve serialized types by name.")]
     [RequiresDynamicCode(
         "Calls THostHeaderSerializer.Deserialize, which may construct generic types and methods at runtime.")]
-    public static unsafe void Deserialize(ref ReadOnlySequence<byte> buffer, World world)
+    public static void Deserialize(ref ReadOnlySequence<byte> buffer, World world)
+    {
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
+        world.BeginHostCallback();
+        var previous = world.Publishing;
+        Exception? failure = null;
+        try {
+            Import(ref buffer, world);
+        }
+        catch (Exception error) {
+            failure = error;
+            throw;
+        }
+        finally {
+            world.Publishing = previous;
+            world.EndHostCallback(failure);
+        }
+    }
+
+    [RequiresUnreferencedCode("Host headers can resolve serialized types by name.")]
+    [RequiresDynamicCode("Host headers can construct generic host types at runtime.")]
+    private static unsafe void Import(ref ReadOnlySequence<byte> buffer, World world)
     {
         var blockIds = new List<EntityId>();
         var declaredIds = new HashSet<EntityId>();
         var entityMap = new DeserializingEntityMap(world);
-        var published = new List<Entity>();
+        var staged = new List<Entity>();
+        var blocks = new List<ImportBlock>();
+        var anchors = 0;
         Stack<World.HostRegistration>? registrations = null;
         var serializer = new TComponentSerializer();
         var block = buffer;
@@ -156,37 +197,63 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                     if (entityMap.HasPendingReferences) {
                         throw new InvalidDataException("An entity reference has no target in the serialized world.");
                     }
-                    buffer = block;
                     break;
                 }
 
                 ReadEntityIds(ref block, ref serializer, entityMap, declaredIds, blockIds);
                 if (blockIds.Count > 0) {
-                    var rows = entityMap.Restore(host, blockIds.AsSpan(), published);
+                    var batch = new ImportBlock(host, staged.Count, blockIds.Count);
+                    if (host.Descriptor.Components.Any(static component => typeof(IImportAnchor).IsAssignableFrom(component.Type))) {
+                        blocks.Insert(anchors++, batch);
+                    }
+                    else {
+                        blocks.Add(batch);
+                    }
+                    var rows = entityMap.Restore(host, blockIds.AsSpan(), staged);
                     DeserializeRows(host, rows, new(&serializer, &block, entityMap));
-                }
-
-                if (!entityMap.HasPendingReferences) {
-                    buffer = block;
-                    published.Clear();
-                    registrations?.Clear();
                 }
             }
         }
         catch (Exception error) {
             result = Outcome<Exception>.Failure(error);
-            for (var i = published.Count - 1; i >= 0; --i) {
-                result = result.Attempt(published[i], static (in entity) => entity.Host?.Release(entity));
-            }
-            while (registrations != null && registrations.TryPop(out var registration)) {
-                result = world.RollbackHost(registration, result);
-            }
         }
         finally {
             result = entityMap.EndRead(result);
             result = DisposeSerializer(ref serializer, result);
         }
-        result.ThrowIfFailed();
+        if (result.IsSuccess) {
+            world.Publishing = new(staged, world.Publishing);
+            try {
+                foreach (ref var batch in blocks.AsSpan()) {
+                    if (batch.Host is IDeserializingEntityHost target) {
+                        target.Publish(staged.AsSpan().Slice(batch.Start, batch.Count), ref batch.Notified);
+                    }
+                }
+                buffer = block;
+                return;
+            }
+            catch (Exception error) {
+                result = Outcome<Exception>.Failure(error);
+            }
+        }
+
+        for (var b = blocks.Count - 1; b >= 0; b--) {
+            var batch = blocks[b];
+            for (var i = batch.Notified - 1; i >= 0; i--) {
+                result = world.RollbackEntity(staged[batch.Start + i], registrations, result);
+            }
+        }
+        for (var b = blocks.Count - 1; b >= 0; b--) {
+            var batch = blocks[b];
+            var count = Math.Min(batch.Count, staged.Count - batch.Start);
+            for (var i = count - 1; i >= batch.Notified; i--) {
+                result = world.RollbackEntity(staged[batch.Start + i], registrations, result);
+            }
+        }
+        while (registrations != null && registrations.TryPop(out var registration)) {
+            result = world.RollbackHost(registration, result);
+        }
+        result.ThrowFailure();
     }
 
     private static void DeserializeRows(IEntityHost host, scoped ReadOnlySpan<Entity> entities,
@@ -199,7 +266,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
 
         foreach (ref readonly var entity in entities) {
-            DeserializingEntityMap.EnsureHost(entity, host);
+            if (entity.Host != host) DeserializingEntityMap.ThrowHostChanged();
             var row = new RowDeserializer(host, new(in entity), components);
             host.Descriptor.HandleType(ref row);
         }

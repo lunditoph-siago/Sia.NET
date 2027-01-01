@@ -83,7 +83,8 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
         var entity = ctx.PeekSlot();
         Entity output;
         if (entity is { IsValid: true } target) {
-            TList.HandleTypes(new DiffHandler(prev.Components, next.Components, target));
+            var leaf = ctx.Root == typeof(EntityTerm<TList, UnitTerm>);
+            TList.HandleTypes(new DiffHandler(prev.Components, next.Components, target, ctx.Root == null ? null : ctx.Reconciler, leaf));
             ctx.Advance();
             output = target;
         }
@@ -101,7 +102,7 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
         }
     }
 
-    private readonly struct DiffHandler(in TList prev, in TList next, Entity target)
+    private readonly struct DiffHandler(in TList prev, in TList next, Entity target, Reconciler? owner, bool leaf)
         : IGenericTypeHandler
     {
         private readonly TList _prev = prev;
@@ -113,9 +114,26 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
             ComponentOffset<T> offset = EntityIndexer<TList, T>.Offset;
             ref var prevComp = ref offset.Get(ref Unsafe.AsRef(in _prev));
             ref var nextComp = ref offset.Get(ref Unsafe.AsRef(in _next));
-            if (!EqualityComparer<T>.Default.Equals(prevComp, nextComp)) {
+            if (EqualityComparer<T>.Default.Equals(prevComp, nextComp)) return;
+            if (owner == null) {
                 _target.Set(nextComp);
+                return;
             }
+            if (leaf && typeof(TList) == typeof(HList<T, EmptyHList>)
+                && _target.Host is WorldEntityHost<TList, ArrayEntityHost<TList>> host
+                && host.TrySetUnobserved(_target, nextComp)) return;
+            ref var previous = ref _target.GetOrNullRef<T>();
+            if (Unsafe.IsNullRef(ref previous)) {
+                owner.Changes.Record(_target, static (_, entity) => {
+                    if (entity.IsValid) entity.Remove<T>();
+                });
+            }
+            else {
+                owner.Changes.Record((Target: _target, Previous: previous), static (_, saved) => {
+                    if (saved.Target.IsValid) saved.Target.Set(saved.Previous);
+                });
+            }
+            _target.Set(nextComp);
         }
     }
 }

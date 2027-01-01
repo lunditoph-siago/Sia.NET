@@ -14,7 +14,19 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
 
     private static class FormatterType<T>
     {
-        internal static Type? Unmanaged;
+        public static Type? Unmanaged;
+        public static readonly Type? Binary;
+        public static readonly bool Optional;
+        public static readonly bool CanCreate;
+
+        static FormatterType()
+        {
+            var type = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+            if (!typeof(IBinaryComponent).IsAssignableFrom(type)) return;
+            Binary = type;
+            Optional = type != typeof(T) || !type.IsValueType;
+            CanCreate = type.IsValueType || (!type.IsAbstract && type.GetConstructor(Type.EmptyTypes) != null);
+        }
     }
 
     private static class StringState
@@ -83,8 +95,25 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
     public bool Serialize<TBufferWriter, TComponent>(
         ref TBufferWriter writer, in TComponent component)
         where TBufferWriter : IBufferWriter<byte>
+        => Serialize(ref writer, component, default);
+
+    internal bool Serialize<TBufferWriter, TComponent>(
+        ref TBufferWriter writer, in TComponent component, Entity source)
+        where TBufferWriter : IBufferWriter<byte>
     {
         try {
+            if (FormatterType<TComponent>.Binary is { } binary) {
+                if (FormatterType<TComponent>.Optional) {
+                    if (component != null && (!FormatterType<TComponent>.CanCreate || component.GetType() != binary)) {
+                        return false;
+                    }
+                    writer.GetSpan(1)[0] = component == null ? (byte)0 : (byte)1;
+                    writer.Advance(1);
+                    if (component == null) return true;
+                }
+                var custom = (IBinaryComponent)(object)component!;
+                return custom.Write(ref this, ref writer, binary == typeof(TComponent) ? source : default);
+            }
             if (UsesUnmanagedFormatter<TComponent>()) {
                 var size = Unsafe.SizeOf<TComponent>();
                 var span = writer.GetSpan(size)[..size];
@@ -116,6 +145,29 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
     public bool Deserialize<TComponent>(
         ref ReadOnlySequence<byte> buffer, ref TComponent component, Dictionary<EntityId, Entity> entityMap)
     {
+        if (FormatterType<TComponent>.Binary is { } binary) {
+            var payload = buffer;
+            IBinaryComponent custom;
+            if (FormatterType<TComponent>.Optional) {
+                var reader = new SequenceReader<byte>(payload);
+                if (!reader.TryRead(out var present) || present > 1) return false;
+                if (present == 0) {
+                    component = default!;
+                    buffer = reader.UnreadSequence;
+                    return true;
+                }
+                if (!FormatterType<TComponent>.CanCreate) return false;
+                payload = reader.UnreadSequence;
+                custom = (IBinaryComponent)Activator.CreateInstance(binary)!;
+            }
+            else {
+                custom = (IBinaryComponent)(object)component!;
+            }
+            if (!custom.Read(ref this, ref payload, entityMap)) return false;
+            component = (TComponent)custom;
+            buffer = payload;
+            return true;
+        }
         if (UsesUnmanagedFormatter<TComponent>()) {
             return TryReadUnmanaged(ref buffer, ref component);
         }

@@ -14,11 +14,23 @@ public sealed class WorldActor : IDisposable
     [ThreadStatic]
     private static Stack<(WorldActor Actor, bool HoldsWorker)>? s_enclosingActors;
 
-    internal readonly ref struct DisposalScope
+    internal bool TryRunCleanup<TState>(in TState state, InAction<TState> callback)
+        where TState : notnull
+    {
+        var cleanup = new CleanupScope(this);
+        if (!cleanup.Acquired) return false;
+        var result = Outcome<Exception>.Success.Attempt(state, callback);
+        cleanup.Finish(result).ThrowIfFailed();
+        return true;
+    }
+
+    internal readonly ref struct CleanupScope
     {
         private readonly WorldActor? _actor;
 
-        public DisposalScope(WorldActor? actor)
+        public bool Acquired => _actor != null;
+
+        public CleanupScope(WorldActor? actor)
         {
             if (actor is null || actor.IsOwnerThread) return;
             if (!actor.IsCompleted ||
@@ -28,10 +40,8 @@ public sealed class WorldActor : IDisposable
             _actor = actor;
         }
 
-        public void Dispose()
-        {
-            if (_actor is not null) Volatile.Write(ref _actor._ownerThreadId, 0);
-        }
+        public Outcome<Exception> Finish(Outcome<Exception> result)
+            => _actor?.FinishCleanup(result) ?? result;
     }
 
     private readonly ref struct ExecutionScope
@@ -198,13 +208,30 @@ public sealed class WorldActor : IDisposable
         }
     }
 
-    internal bool TryPostCleanup(IWorldMessage cleanup)
+    internal void PostCleanup(IWorldMessage cleanup)
     {
         lock (_gate) {
-            if (IsCompleted) return false;
             _mailbox.Enqueue(cleanup);
-            if (Failure == null) TryScheduleUnderLock();
-            return true;
+            if (!IsCompleted) {
+                if (Failure == null) TryScheduleUnderLock();
+                return;
+            }
+            if (Interlocked.CompareExchange(ref _ownerThreadId, Environment.CurrentManagedThreadId, 0) != 0) return;
+        }
+        FinishCleanup(Outcome<Exception>.Success).ThrowIfFailed();
+    }
+
+    private Outcome<Exception> FinishCleanup(Outcome<Exception> result)
+    {
+        while (true) {
+            IWorldMessage? message;
+            lock (_gate) {
+                if (!_mailbox.TryDequeue(out message)) {
+                    Volatile.Write(ref _ownerThreadId, 0);
+                    return result;
+                }
+            }
+            result = result.Attempt((message, World), static (in item) => item.message.Execute(new WorldContext(item.World)));
         }
     }
 
