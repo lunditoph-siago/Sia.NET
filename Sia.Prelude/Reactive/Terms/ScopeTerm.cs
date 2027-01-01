@@ -52,7 +52,7 @@ public readonly record struct ScopeTerm<TCtx, TChildren>(TCtx Value, TChildren C
                     static (_, saved) => saved.scope.ProviderSlot.GetUnchecked<ContextNode<TCtx>>().Value = saved.Value,
                     commit: static (owner, saved) => saved.scope.InvalidateConsumers(owner));
                 node.Value = next.Value;
-                if (ctx.Root == null) scope.InvalidateConsumers(ctx.Reconciler);
+                if (!ctx.IsUpdating) scope.InvalidateConsumers(ctx.Reconciler);
             }
         }
 

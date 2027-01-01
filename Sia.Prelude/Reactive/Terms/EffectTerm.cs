@@ -69,8 +69,10 @@ public readonly record struct EffectTerm<TEffect>(TEffect Effect)
 
         static void Start(Reconciler owner, (EffectState<TEffect> state, Entity node) item)
         {
+            if (owner.IsRetired) return;
             try {
                 item.state.Mount();
+                ObjectDisposedException.ThrowIf(owner.IsRetired, owner);
             }
             catch (Exception error) {
                 Outcome<Exception>.Failure(error)
@@ -92,8 +94,9 @@ public readonly record struct EffectTerm<TEffect>(TEffect Effect)
         }
         var state = (EffectState<TEffect>)effectNode.GetUnchecked<EffectNode>().Cleanup;
         if (context.Changes is { } changes) {
-            changes.Record((state, next.Effect),
-                commit: static (_, update) => update.state.Reconcile(update.Effect));
+            changes.Record((state, next.Effect), commit: static (owner, update) => {
+                if (!owner.IsRetired) update.state.Reconcile(update.Effect);
+            });
         }
         else state.Reconcile(next.Effect);
         context.Advance();

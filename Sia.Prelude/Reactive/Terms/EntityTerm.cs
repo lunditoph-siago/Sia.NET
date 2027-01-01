@@ -66,7 +66,7 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
     {
         var index = ctx.GetMountSlot();
         var output = ctx.Reconciler.CreateOutput(self.Components);
-        ctx.AttachSlot(index, output);
+        ctx.AttachSlot(index, output, isOutput: true);
         var previousOutput = ctx.Output;
         ctx.Output = output;
         try {
@@ -85,13 +85,13 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
         Entity output;
         if (entity is { IsValid: true } target) {
             var leaf = ctx.Root == typeof(EntityTerm<TList, UnitTerm>);
-            TList.HandleTypes(new DiffHandler(prev.Components, next.Components, target, ctx.Root == null ? null : ctx.Reconciler, leaf));
+            TList.HandleTypes(new DiffHandler(prev.Components, next.Components, target, ctx.IsUpdating ? ctx.Reconciler : null, leaf));
             ctx.Advance();
             output = target;
         }
         else {
             output = ctx.Reconciler.CreateOutput(next.Components);
-            ctx.AttachSlot(ctx.NextSlotIndex, output);
+            ctx.AttachSlot(ctx.NextSlotIndex, output, isOutput: true);
         }
         var previousOutput = ctx.Output;
         ctx.Output = output;

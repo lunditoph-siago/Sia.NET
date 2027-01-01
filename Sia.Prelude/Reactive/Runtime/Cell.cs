@@ -2,15 +2,24 @@ namespace Sia.Reactive;
 
 public readonly record struct NodeIdentity(long Value);
 
-public struct CellSlot(Entity entity = default)
+public struct CellSlot
 {
-    private Entity _entity = entity.IsValid ? entity : default;
+    private readonly EntityState? _state;
+    private readonly uint _generation;
+    internal bool IsOutput { readonly get; init; }
 
-    public readonly bool Expired => _entity != default && !_entity.IsValid;
+    public CellSlot(Entity entity = default)
+    {
+        if (!entity.IsValid) return;
+        _state = entity.GetStateUnchecked();
+        _generation = _state.Generation;
+    }
+
+    public readonly bool Expired => _state != null && (_state.Owner == null || _state.Generation != _generation);
 
     public Entity Entity {
-        readonly get => _entity.IsValid ? _entity : default;
-        set => _entity = value.IsValid ? value : default;
+        readonly get => _state is { Owner: not null } state && state.Generation == _generation ? new(state) : default;
+        set => this = new(value) { IsOutput = IsOutput };
     }
 }
 

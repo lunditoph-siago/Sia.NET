@@ -97,7 +97,7 @@ public sealed partial class Reconciler
         if (!parent.IsValid) return default;
         foreach (ref readonly var slot in parent.GetUnchecked<Cell>().Slots.AsSpan()) {
             var output = slot.Entity;
-            if (output != default && (output.Host.World != null || !output.ContainsUnchecked<Cell>())) return default;
+            if (output != default && (slot.IsOutput || !IsGraphCell(output))) return default;
         }
         return parent;
     }

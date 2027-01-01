@@ -3,27 +3,47 @@ using System.Runtime.CompilerServices;
 
 namespace Sia.Reactive;
 
-public ref struct GraphContext(
-    Reconciler reconciler,
-    Entity cell,
-    CellSlot[] slots,
-    int depth,
-    ScheduleRegistry? schedule,
-    ContextScope? scope)
+public ref struct GraphContext
 {
-    public readonly Reconciler Reconciler = reconciler;
+    public readonly Reconciler Reconciler;
     public readonly World World => Reconciler.World;
-    public readonly Entity Cell = cell;
-    public readonly int Depth = depth;
+    public readonly Entity Cell;
+    public readonly int Depth;
 
-    public ScheduleRegistry? Schedule = schedule;
-    public ContextScope? Scope = scope;
+    public ScheduleRegistry? Schedule;
+    public ContextScope? Scope;
     public Entity Output { readonly get; internal set; }
 
-    private readonly CellSlot[] _slots = slots;
+    private readonly CellSlot[] _slots;
     private int _cursor;
     internal Type? Root { readonly get; private set; }
-    internal readonly ExpansionChanges? Changes => Root == null ? null : Reconciler.Changes;
+    internal readonly bool IsUpdating => Reconciler.Applying == Reconciler.Expansion.Update;
+    internal readonly ExpansionChanges? Changes => IsUpdating ? Reconciler.Changes : null;
+
+    public GraphContext(Reconciler reconciler, Entity cell, CellSlot[] slots, int depth,
+        ScheduleRegistry? schedule, ContextScope? scope)
+    {
+        if (!reconciler.IsApplying(cell, slots)) {
+            throw new InvalidOperationException("A graph context must belong to the tree being applied.");
+        }
+        Reconciler = reconciler;
+        Cell = cell;
+        _slots = slots;
+        Depth = depth;
+        Schedule = schedule;
+        Scope = scope;
+    }
+
+    internal GraphContext(Reconciler reconciler, Entity cell, in Cell data)
+    {
+        Reconciler = reconciler;
+        Cell = cell;
+        _slots = data.Slots;
+        Depth = data.Depth;
+        Schedule = data.Schedule;
+        Scope = data.Scope;
+        Output = data.Output;
+    }
 
     public readonly int NextSlotIndex {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -33,6 +53,7 @@ public ref struct GraphContext(
     internal void MountRoot<TTerm>(in TTerm term) where TTerm : struct, ITerm<TTerm>
     {
         Root = null;
+        Reconciler.Applying = Reconciler.Expansion.Mount;
         TTerm.Mount(term, ref this);
     }
 
@@ -49,6 +70,7 @@ public ref struct GraphContext(
         try {
             if (previous.Mounted) {
                 Root = typeof(TTree);
+                Reconciler.Applying = Reconciler.Expansion.Update;
                 TTree.Reconcile(previous.Value, next, ref this);
             }
             else {
@@ -56,43 +78,61 @@ public ref struct GraphContext(
             }
         }
         catch (Exception error) {
+            var mounting = !IsUpdating;
+            Reconciler.Applying = Reconciler.Expansion.None;
             var result = Reconciler.Changes.Finish(Outcome<Exception>.Failure(error));
-            if (Root == null) result = ReleaseSlots(Reconciler, _slots, 0, _slots.Length, result);
+            if (mounting) result = ReleaseSlots(Reconciler, _slots, 0, _slots.Length, result);
             result.ThrowFailure();
         }
+        Reconciler.Applying = Reconciler.Expansion.None;
     }
 
-    public void SetSlot(Entity entity) => WriteSlot(GetMountSlot(), entity);
+    public void SetSlot(Entity entity)
+    {
+        var index = GetMountSlot();
+        if (entity.IsValid) {
+            for (var i = 0; i < _slots.Length; ++i) {
+                if (i != index && _slots[i].Entity == entity) {
+                    throw new InvalidOperationException("The entity already belongs to another slot.");
+                }
+            }
+            if (Changes?.IsRetiring(entity) == true) {
+                throw new InvalidOperationException("The entity is already scheduled for release.");
+            }
+        }
+        WriteSlot(index, new CellSlot(entity));
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal readonly int GetMountSlot()
     {
         ref var slot = ref _slots[_cursor];
-        if (Root == null && slot.Entity != default) {
+        if (!IsUpdating && slot.Entity != default) {
             throw new InvalidOperationException("The reactive slot is already occupied.");
         }
         return _cursor;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void AttachSlot(int index, Entity entity)
+    internal void AttachSlot(int index, Entity entity, bool isOutput = false)
     {
-        if (Root == null && _slots[index].Entity != default) ThrowSlotClaimed(entity);
-        WriteSlot(index, entity);
+        var slot = new CellSlot(entity) { IsOutput = isOutput };
+        if (!IsUpdating && _slots[index].Entity != default) ThrowSlotClaimed(slot);
+        WriteSlot(index, slot);
     }
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private readonly void ThrowSlotClaimed(Entity entity)
+    private readonly void ThrowSlotClaimed(CellSlot slot)
         => Outcome<Exception>.Failure(new InvalidOperationException("The reactive slot was claimed during mounting."))
-            .Attempt((owner: Reconciler, entity), static (in item) => item.owner.DestroySlot(item.entity))
+            .Attempt((owner: Reconciler, slot), static (in item) => item.owner.DestroySlot(item.slot))
             .ThrowFailure();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void WriteSlot(int index, Entity entity)
+    private void WriteSlot(int index, CellSlot slot)
     {
-        if (Root == null) _slots[index].Entity = entity;
-        else ReplaceSlot(index, entity);
+        if (IsUpdating) Reconciler.Changes.ReplaceSlot(_slots, index, slot);
+        else _slots[index] = slot;
         _cursor = index + 1;
     }
 
@@ -102,19 +142,6 @@ public ref struct GraphContext(
         var index = GetMountSlot();
         var child = Reconciler.MountSub(props, Cell, Depth + 1, index, Schedule, Scope, Output);
         AttachSlot(index, child);
-    }
-
-    private readonly void ReplaceSlot(int index, Entity next)
-    {
-        var previous = _slots[index];
-        if (previous.Entity == next && !previous.Expired) return;
-        Reconciler.Changes.Record((Slots: _slots, index, previous, next),
-            static (owner, saved) => {
-                saved.Slots[saved.index] = saved.previous;
-                if (saved.next.IsValid) owner.DestroySlot(saved.next);
-            },
-            static (owner, saved) => owner.DestroySlot(saved.previous));
-        _slots[index].Entity = next;
     }
 
     internal void MountEffect<T>(DeferredEffect<T> effect, in T binding)
@@ -190,10 +217,10 @@ public ref struct GraphContext(
     {
         var start = _cursor;
         _cursor += count;
-        if (Root == null) {
+        if (!IsUpdating) {
             ReleaseSlots(Reconciler, _slots, start, _cursor, Outcome<Exception>.Success).ThrowIfFailed();
             return;
         }
-        for (var i = _cursor - 1; i >= start; i--) ReplaceSlot(i, default);
+        for (var i = _cursor - 1; i >= start; i--) Reconciler.Changes.ReplaceSlot(_slots, i, default);
     }
 }

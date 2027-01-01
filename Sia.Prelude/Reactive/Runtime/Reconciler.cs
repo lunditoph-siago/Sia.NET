@@ -29,6 +29,8 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private readonly SparseSet<IEntityHost> _graphHosts = [];
     private Entity _expandingCell;
     private Entity _reconcilingCell;
+    internal enum Expansion : byte { None, Mount, Update }
+    internal Expansion Applying;
     private bool _flushing;
     private long _nextIdentity;
 
@@ -44,6 +46,8 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private enum Retirement { None, Pending, Complete }
     private Retirement _retirement;
     private int _destroyDepth;
+
+    internal bool IsRetired => _retirement != Retirement.None;
 
     internal override bool IsInitializing => base.IsInitializing || (_scheduler == null && _retirement == Retirement.None);
 
@@ -189,6 +193,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         }
         try {
             FlushCore();
+            if (!IsCell(reference, identity)) throw new ObjectDisposedException(nameof(Reconciler));
             return new(this, reference, identity);
         }
         catch (Exception error) {
@@ -321,7 +326,10 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             }
             ref var data = ref ResolveCell(cell);
             if (!Unsafe.IsNullRef(ref data)) {
-                data.PendingContextDependencies?.Clear();
+                if (!rendered && !data.Expanded && data.PendingContextDependencies is { Count: > 0 }) {
+                    CommitDependencies(cell);
+                }
+                else data.PendingContextDependencies?.Clear();
                 InvalidateEffect(cell);
                 if (data.Rebinding) EnqueueDirty(cell, ref data);
             }
@@ -338,6 +346,9 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             FinishRetirement(Outcome<Exception>.Failure(new ObjectDisposedException(nameof(Reconciler)))).ThrowFailure();
         }
     }
+
+    internal bool IsApplying(Entity cell, CellSlot[] slots)
+        => Applying != Expansion.None && _reconcilingCell == cell && cell.GetUnchecked<Cell>().Slots == slots;
 
     private void BeginExpansion(Entity cell, scoped in Cell data)
     {
@@ -468,7 +479,9 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         var host = World.GetArrayHost<TList>();
         Entity output = default;
         try {
-            return host.Create(components, out output);
+            var created = host.Create(components, out output);
+            ObjectDisposedException.ThrowIf(IsRetired, this);
+            return created;
         }
         catch (Exception error) {
             return ReleaseSlot(output, Outcome<Exception>.Failure(error)).ThrowFailure<Entity>();
@@ -547,8 +560,8 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                         continue;
                     }
                     var child = slot.Entity;
-                    if (!child.IsValid || child.Host.World != null) continue;
-                    if (child.ContainsUnchecked<Cell>()) {
+                    if (slot.IsOutput || !child.IsValid) continue;
+                    if (IsGraphCell(child)) {
                         pending.Add(child);
                     }
                     else if (child.ContainsUnchecked<EachNode>()
@@ -782,13 +795,12 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         return slotEntity;
     }
 
+    private static bool IsGraphCell(Entity entity)
+        => entity.ContainsUnchecked<Cell>() && entity.GetUnchecked<Cell>().Matches(entity);
+
     internal void DestroySlot(Entity slot)
     {
-        if (slot.Host.World != null) {
-            ReleaseSlot(slot, Outcome<Exception>.Success).ThrowIfFailed();
-            return;
-        }
-        if (slot.ContainsUnchecked<Cell>()) {
+        if (IsGraphCell(slot)) {
             DestroyCell(slot, slot.GetUnchecked<Cell>().Identity);
             return;
         }
@@ -809,9 +821,10 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
     internal void DestroySlot(in CellSlot slot)
     {
-        if (slot.Entity is { IsValid: true } entity) {
-            DestroySlot(entity);
-        }
+        var entity = slot.Entity;
+        if (entity == default) return;
+        if (slot.IsOutput) ReleaseSlot(entity, Outcome<Exception>.Success).ThrowIfFailed();
+        else DestroySlot(entity);
     }
 
     private void DestroyCell(Entity cell, NodeIdentity identity)
@@ -987,7 +1000,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private Outcome<Exception> FinalizeEachNodeFrame(
         in DestroyFrame frame, Outcome<Exception> result)
     {
-        result = result.Attempt(frame.Owner, static (in value) => value.Host?.Release(value));
+        result = ReleaseSlot(frame.Owner, result);
         if (result.IsSuccess && frame.Recyclable != null) {
             ReturnEachIndex(frame.Recyclable);
         }
@@ -1006,13 +1019,16 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
             if (hasNext) {
                 Entity entity;
+                var isOutput = false;
                 if (frame.Children is { } children) {
                     entity = children[frame.Cursor];
                     children[frame.Cursor] = default;
                 }
                 else {
-                    entity = frame.Slots[frame.Cursor].Entity;
-                    frame.Slots[frame.Cursor] = default;
+                    ref var slot = ref frame.Slots[frame.Cursor];
+                    entity = slot.Entity;
+                    isOutput = slot.IsOutput;
+                    slot = default;
                 }
                 frame.Cursor += frame.IsEachNode ? 1 : -1;
 
@@ -1020,11 +1036,11 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                 if (!entity.IsValid) {
                     continue;
                 }
-                if (entity.Host.World != null) {
+                if (isOutput) {
                     result = ReleaseSlot(entity, result);
                     continue;
                 }
-                if (entity.ContainsUnchecked<Cell>()) {
+                if (IsGraphCell(entity)) {
                     ref var data = ref entity.GetUnchecked<Cell>();
                     if (!data.IsDestroying) {
                         PushCellFrame(worklist, entity, ref data);

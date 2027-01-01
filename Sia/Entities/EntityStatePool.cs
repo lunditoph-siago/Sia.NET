@@ -21,6 +21,7 @@ internal sealed class EntityState
     public PublicationStatus Publication;
     private Flags _flags;
     public ulong Token;
+    public uint Generation => (uint)(Token >> 32);
 
     public bool Releasing => Release != ReleaseStatus.None;
     public bool NotifyingMigration {
@@ -152,8 +153,7 @@ internal sealed class EntityStatePool
         else {
             state = new EntityState();
         }
-        var generation = (uint)(state.Token >> 32) + 1;
-        return new Entity(state, generation, NextId());
+        return new Entity(state, state.Generation + 1, NextId());
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -174,7 +174,7 @@ internal sealed class EntityStatePool
         state.EventSink = null;
         state.Publication = EntityState.PublicationStatus.Published;
         state.Publish(null, -1);
-        if ((uint)(state.Token >> 32) == uint.MaxValue || _retired) {
+        if (state.Generation == uint.MaxValue || _retired) {
             return;
         }
         if (_count == _states.Length) {
