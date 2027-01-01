@@ -1,6 +1,6 @@
 namespace Sia;
 
-internal static class EventTypeIndexerShared
+static file class EventTypeIndexerShared
 {
     private static int _index = -1;
     public static int GetNext() => Interlocked.Increment(ref _index);

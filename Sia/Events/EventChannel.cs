@@ -8,8 +8,8 @@ public class EventChannel<TTarget, TEvent> : IEventSender<TTarget, TEvent>
 {
     private interface ISender
     {
-        TTarget Target { get; }
-        void Send(IEventSender<TTarget, TEvent> receiver);
+        public TTarget Target { get; }
+        public void Send(IEventSender<TTarget, TEvent> receiver);
     }
 
     private sealed class Sender<UEvent>(TTarget target, in UEvent e) : ISender

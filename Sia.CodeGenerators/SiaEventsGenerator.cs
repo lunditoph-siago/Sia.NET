@@ -12,7 +12,7 @@ using static Sia.CodeGenerators.Common;
 namespace Sia.CodeGenerators;
 
 [Generator]
-internal partial class SiaEventsGenerator : IIncrementalGenerator
+public sealed partial class SiaEventsGenerator : IIncrementalGenerator
 {
     private record CodeGenerationInfo(
         INamespaceSymbol Namespace,
@@ -91,7 +91,7 @@ internal partial class SiaEventsGenerator : IIncrementalGenerator
         return new EnclosingDisposable(source, 1);
     }
 
-    public static void GenerateEventTypesProperty(
+    private static void GenerateEventTypesProperty(
         IndentedTextWriter source, ImmutableArray<INamedTypeSymbol> eventTypes)
     {
         source.WriteLine("public static global::Sia.ITypeUnion StaticEventTypes { get; }");
@@ -105,7 +105,7 @@ internal partial class SiaEventsGenerator : IIncrementalGenerator
         source.WriteLine("public global::Sia.ITypeUnion EventTypes => StaticEventTypes;");
     }
 
-    public static void GenerateHandleEventTypesMethod(
+    private static void GenerateHandleEventTypesMethod(
         IndentedTextWriter source, ImmutableArray<INamedTypeSymbol> eventTypes)
     {
         source.WriteLine("public static void HandleEventTypes(global::Sia.IGenericTypeHandler<global::Sia.IEvent> handler)");

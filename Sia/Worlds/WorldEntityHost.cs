@@ -6,43 +6,43 @@ namespace Sia;
 
 using static Sia.WorldHostUtils;
 
-internal interface IWorldEntityHost : IReactiveEntityHost
+public interface IWorldEntityHost : IReactiveEntityHost
 {
-    new World World { get; }
-    int RegistrationIndex { get; set; }
-    bool IsDisposed { get; }
-    bool HasForeignStorage { get; }
-    bool HasMigrationObservers { get; }
-    void AfterRelease(Entity entity, Action callback);
-    bool HasCreationObserversExcept(IEntityIndex index);
-    void Publish(Entity entity);
+    public new World World { get; }
+    internal int RegistrationIndex { get; set; }
+    public bool IsDisposed { get; }
+    public bool HasForeignStorage { get; }
+    public bool HasMigrationObservers { get; }
+    internal void AfterRelease(Entity entity, Action callback);
+    internal bool HasCreationObserversExcept(IEntityIndex index);
+    internal void Publish(Entity entity);
 }
 
 internal interface IWorldEntityHost<TEntity> : IWorldEntityHost where TEntity : struct, IHList
 {
-    bool CreatingRow { get; }
-    void AcceptRow(Entity entity);
-    Entity CreateFromStorage(in TEntity initial);
-    void ReleaseFromStorage(Entity entity);
-    void MoveOutFromStorage(Entity entity, IEntityHost destination);
-    void MoveInFromStorage(Entity entity, in TEntity data, IEntityHost source);
+    public bool CreatingRow { get; }
+    public void AcceptRow(Entity entity);
+    public Entity CreateFromStorage(in TEntity initial);
+    public void ReleaseFromStorage(Entity entity);
+    public void MoveOutFromStorage(Entity entity, IEntityHost destination);
+    public void MoveInFromStorage(Entity entity, in TEntity data, IEntityHost source);
 }
 
 internal interface IEntityRowSource
 {
-    IEntityRows? FixedRows { get; }
-    IEntityRows? BatchRows { get; }
+    public IEntityRows? FixedRows { get; }
+    public IEntityRows? BatchRows { get; }
 }
 
 internal interface IDeserializingEntityHost
 {
-    void Restore<TBlock>(scoped ref TBlock block) where TBlock : struct, IBlock, allows ref struct;
-    void Publish(ReadOnlySpan<Entity> entities, ref int notified);
-    void Discard(Entity entity);
+    public void Restore<TBlock>(scoped ref TBlock block) where TBlock : struct, IBlock, allows ref struct;
+    public void Publish(ReadOnlySpan<Entity> entities, ref int notified);
+    public void Discard(Entity entity);
 
-    interface IBlock
+    public interface IBlock
     {
-        void Create<TEntity, TInnerHost>(WorldEntityHost<TEntity, TInnerHost> host)
+        public void Create<TEntity, TInnerHost>(WorldEntityHost<TEntity, TInnerHost> host)
             where TEntity : struct, IHList
             where TInnerHost : notnull, IEntityHost<TEntity>, new();
     }
@@ -81,8 +81,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     private bool _creatingRow;
     private Entity _acceptedRow;
 
-    private bool IsDisposed { get; set; }
-    bool IWorldEntityHost.IsDisposed => IsDisposed;
+    public bool IsDisposed { get; private set; }
     bool IWorldEntityHost<TEntity>.CreatingRow => _creatingRow;
     void IWorldEntityHost<TEntity>.AcceptRow(Entity entity)
     {
@@ -91,7 +90,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     }
     int IWorldEntityHost.RegistrationIndex { get; set; } = -1;
 
-    private bool HasForeignStorage
+    public bool HasForeignStorage
         => (ManagedHost?.World ?? NativeHost?.World) is { } owner
             ? !ReferenceEquals(owner, World)
             : HasForeignOwner(InnerHost, World);
@@ -99,8 +98,6 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     private static bool HasForeignOwner(TInnerHost innerHost, World world)
         => (innerHost is IEntityRows { World: { } storage } && !ReferenceEquals(storage, world))
             || (innerHost.World is { } owner && !ReferenceEquals(owner, world));
-
-    bool IWorldEntityHost.HasForeignStorage => HasForeignStorage;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ValidateDestination(World source, bool storageClosed)
@@ -112,15 +109,14 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     }
 
     internal WorldEntityOwner Owner { get; }
-    internal ArrayEntityHost<TEntity>? ManagedHost { get; }
-    internal UnmanagedArrayEntityHost<TEntity>? NativeHost { get; }
+    public ArrayEntityHost<TEntity>? ManagedHost { get; }
+    public UnmanagedArrayEntityHost<TEntity>? NativeHost { get; }
 
     private bool HasCreationObservers
         => OnEntityCreated is not null || World.Dispatcher.MayHaveReferenceListeners || World.Actor is not null;
 
-    internal bool HasMigrationObservers => Owner.HasMoveOutObservers || Volatile.Read(ref Owner.MovedIn) is not null;
+    public bool HasMigrationObservers => Owner.HasMoveOutObservers || Volatile.Read(ref Owner.MovedIn) is not null;
 
-    bool IWorldEntityHost.HasMigrationObservers => HasMigrationObservers;
     IEntityRows? IEntityRowSource.FixedRows => (IEntityRows?)ManagedHost ?? NativeHost;
     IEntityRows? IEntityRowSource.BatchRows => ManagedHost;
 

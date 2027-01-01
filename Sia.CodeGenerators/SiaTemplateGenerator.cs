@@ -7,11 +7,12 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 using static Sia.CodeGenerators.Common;
+using static Sia.CodeGenerators.SiaPropertyGenerator;
 
 namespace Sia.CodeGenerators;
 
 [Generator]
-internal partial class SiaTemplateGenerator : IIncrementalGenerator
+public sealed partial class SiaTemplateGenerator : IIncrementalGenerator
 {
     private record CodeGenerationInfo(
         INamespaceSymbol Namespace,
@@ -152,7 +153,7 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
         return new EnclosingDisposable(source, 1);
     }
 
-    public static void GenerateConstructor(
+    private static void GenerateConstructor(
         IndentedTextWriter source, TypeDeclarationSyntax templateType, string componentName, ImmutableArray<PropertyInfo> properties)
     {
         source.Write("public ");
@@ -182,7 +183,7 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
         source.Indent -= 2;
     }
 
-    public static void GenerateConstructMethod(
+    private static void GenerateConstructMethod(
         IndentedTextWriter source, TypeDeclarationSyntax templateType, string compName, ImmutableArray<PropertyInfo> properties)
     {
         source.Write("public static void Construct(");
@@ -196,7 +197,7 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
         source.Indent--;
     }
 
-    public static void GenerateResetCommand(
+    private static void GenerateResetCommand(
         IndentedTextWriter source, TypeDeclarationSyntax templateType, string componentName)
     {
         source.Write("public readonly record struct Reset(");
@@ -217,7 +218,7 @@ internal partial class SiaTemplateGenerator : IIncrementalGenerator
         source.WriteLine("}");
     }
 
-    public static void GenerateHandleCommandTypesMethod(
+    private static void GenerateHandleCommandTypesMethod(
         IndentedTextWriter source, TypeDeclarationSyntax templateType, string componentName, List<string> commands)
     {
         source.Write("public static void HandleCommandTypes(global::Sia.IGenericTypeHandler<global::Sia.ICommand<");

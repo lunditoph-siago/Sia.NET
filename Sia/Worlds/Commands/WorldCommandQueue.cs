@@ -36,10 +36,10 @@ public readonly record struct CommandRequest
 
 public interface IWorldCommandQueue
 {
-    int Count { get; }
+    public int Count { get; }
 
-    void Enqueue(in CommandRequest request);
-    int Apply(World world);
+    public void Enqueue(in CommandRequest request);
+    public int Apply(World world);
 }
 
 public sealed class WorldCommandQueue : IWorldCommandQueue
@@ -52,7 +52,7 @@ public sealed class WorldCommandQueue : IWorldCommandQueue
     internal WorldCommandQueue(World owner) => _owner = owner;
 
     public int Count => _requests.Count;
-    internal bool IsEmpty => _requests.IsEmpty;
+    public bool IsEmpty => _requests.IsEmpty;
 
     public void Enqueue(in CommandRequest request)
         => _requests.Enqueue(request);

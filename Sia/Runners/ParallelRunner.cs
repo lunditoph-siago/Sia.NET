@@ -138,7 +138,7 @@ public class ParallelRunner : IRunner
     public static readonly ParallelRunner Default = new(Environment.ProcessorCount);
 
     public int DegreeOfParallelism { get; }
-    internal bool IsCurrentWorker => ReferenceEquals(s_currentWorkerRunner, this);
+    public bool IsCurrentWorker => ReferenceEquals(s_currentWorkerRunner, this);
 
     [ThreadStatic]
     private static ParallelRunner? s_currentWorkerRunner;

@@ -11,8 +11,37 @@ using static Sia.CodeGenerators.Common;
 namespace Sia.CodeGenerators;
 
 [Generator]
-internal partial class SiaPropertyGenerator : IIncrementalGenerator
+public sealed partial class SiaPropertyGenerator : IIncrementalGenerator
 {
+    public record PropertyInfo(
+        string Name, ITypeSymbol Type, string DisplayType,
+        ImmutableArray<string> TypeArguments, ImmutableDictionary<string, TypedConstant> Arguments)
+    {
+        public string? ImmutableContainerType =>
+            DisplayType.StartsWith(ImmutableContainerHead)
+                ? DisplayType.Substring(
+                    ImmutableContainerHead.Length,
+                    DisplayType.IndexOf('<', ImmutableContainerHead.Length) - ImmutableContainerHead.Length)
+                : null;
+
+        private const string ImmutableContainerHead = "global::System.Collections.Immutable.Immutable";
+
+        public PropertyInfo(string name, ITypeSymbol symbol, IEnumerable<AttributeData> attributes)
+            : this(name, symbol, GetDisplayType(symbol),
+                symbol is INamedTypeSymbol namedSymbol
+                    ? [..namedSymbol.TypeArguments.Select(a => a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))]
+                    : ImmutableArray<string>.Empty,
+                attributes
+                    .FirstOrDefault(data =>
+                        data!.AttributeClass!.ToDisplayString() == "Sia.SiaAttribute")
+                    ?.NamedArguments.ToImmutableDictionary()
+                        ?? ImmutableDictionary<string, TypedConstant>.Empty) {}
+
+        public T GetArgument<T>(string name, in T defaultValue)
+            => Arguments.TryGetValue(name, out var value)
+                ? (T)value.Value! : defaultValue;
+    }
+
     private record CodeGenerationInfo(
         INamedTypeSymbol Component,
         TypeDeclarationSyntax Declaration,
@@ -246,7 +275,7 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
         }
     }
 
-    public static void GenerateSetCommand(
+    private static void GenerateSetCommand(
         IndentedTextWriter source, PropertyInfo info, string component)
     {
         var member = Identifier(info.Name);
@@ -297,7 +326,7 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
         source.WriteLine("}");
     }
 
-    public static void GenerateImmutableContainerCommand(
+    private static void GenerateImmutableContainerCommand(
         IndentedTextWriter source, PropertyInfo info,
         string component, string commandName, string arguments, string call)
     {
@@ -359,7 +388,7 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
         source.WriteLine("}");
     }
 
-    public static void GenerateViewProperty(
+    private static void GenerateViewProperty(
         IndentedTextWriter source, PropertyInfo info, string component)
     {
         var member = Identifier(info.Name);
@@ -392,7 +421,7 @@ internal partial class SiaPropertyGenerator : IIncrementalGenerator
         source.WriteLine("}");
     }
 
-    public static void GenerateImmutableContainerViewMethods(
+    private static void GenerateImmutableContainerViewMethods(
         IndentedTextWriter source, string component,
         string commandName, string arguments, string parameters)
     {

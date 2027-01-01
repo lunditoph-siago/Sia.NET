@@ -26,7 +26,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     public bool IsSending => _sendDepth != 0;
 
     public int PendingAfterSendActionCount => (_afterSendActions?.Count ?? 0) - _afterSendActionIndex;
-    internal bool IsFlushingAfterSendActions => _flushingAfterSendActions;
+    public bool IsFlushingAfterSendActions => _flushingAfterSendActions;
 
     private readonly ListenerList _globalListeners = [];
     private ListenerList?[] _valueListeners = [];
@@ -101,7 +101,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         return RetireListener(target, listener);
     }
 
-    internal bool RetireListener(IEventListener<TTarget> listener)
+    public bool RetireListener(IEventListener<TTarget> listener)
     {
         if (!IsSending) return _globalListeners.Remove(listener);
         var index = _globalListeners.IndexOf(listener);
@@ -110,12 +110,12 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         return true;
     }
 
-    internal bool RetireListener<UEvent>(Listener<UEvent> listener)
+    public bool RetireListener<UEvent>(Listener<UEvent> listener)
         where UEvent : TEvent
         => FindEventListeners<UEvent>() is { } listeners
             && RetireListener(listeners, listener);
 
-    internal bool RetireListener(TTarget target, IEventListener<TTarget> listener)
+    public bool RetireListener(TTarget target, IEventListener<TTarget> listener)
     {
         var key = GetKey(target);
         if (!_targetListeners.TryGetValue(key, out var listeners)) {
@@ -150,7 +150,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         RetireTargetListeners(target);
     }
 
-    internal void RetireTargetListeners(TTarget target)
+    private protected void RetireTargetListeners(TTarget target)
     {
         var key = GetKey(target);
         if (IsSending) {
@@ -177,8 +177,8 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
     }
 
     internal bool HasNoUntypedListeners => _globalListeners.Count == 0 && _targetListeners.Count == 0;
-    internal bool MayHaveReferenceListeners => _referenceListeners.Length != 0 || !HasNoUntypedListeners;
-    internal bool MayHaveListeners => _valueListeners.Length != 0 || MayHaveReferenceListeners;
+    public bool MayHaveReferenceListeners => _referenceListeners.Length != 0 || !HasNoUntypedListeners;
+    public bool MayHaveListeners => _valueListeners.Length != 0 || MayHaveReferenceListeners;
 
     internal bool HasNoTypedListeners<UEvent>() where UEvent : TEvent
         => FindEventListeners<UEvent>() is not { Count: > 0 };

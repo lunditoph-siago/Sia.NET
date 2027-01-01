@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace Sia.Reactive;
 
 [AttributeUsage(AttributeTargets.Parameter, Inherited = false, AllowMultiple = false)]
-internal sealed class NestedCallbackAttribute : Attribute;
+public sealed class NestedCallbackAttribute : Attribute;
 
 public delegate ReactiveNode<TTerm> ReactiveItemRenderer<TItem, TTerm>(
     scoped in TItem item)

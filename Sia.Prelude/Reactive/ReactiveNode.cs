@@ -36,7 +36,7 @@ public readonly struct ReactiveNode : IEquatable<ReactiveNode>
         ref GraphContext context)
         => CurrentBox.Reconcile(previous.CurrentBox, ref context);
 
-    internal bool HasSameShape(scoped in ReactiveNode other)
+    public bool HasSameShape(scoped in ReactiveNode other)
         => CurrentBox.GetType() == other.CurrentBox.GetType();
 
     public bool Equals(ReactiveNode other)
@@ -56,10 +56,10 @@ public readonly struct ReactiveNode : IEquatable<ReactiveNode>
 
     private interface IBox
     {
-        void Mount(ref GraphContext context);
+        public void Mount(ref GraphContext context);
         void Reconcile(IBox previous, ref GraphContext context);
-        bool EqualsNode(IBox other);
-        int GetNodeHashCode();
+        public bool EqualsNode(IBox other);
+        public int GetNodeHashCode();
     }
 
     private sealed class Box<TTerm>(TTerm term) : IBox

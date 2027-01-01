@@ -34,9 +34,9 @@ public partial class World
     internal sealed class HostActivity : BufferGrowth
     {
         private WeakReference<World>? _world;
-        internal int CallbackDepth;
+        public int CallbackDepth;
 
-        internal void AttachWorld(World world)
+        public void AttachWorld(World world)
         {
             if (Volatile.Read(ref _world) is null) {
                 Interlocked.CompareExchange(ref _world, new(world), null);
@@ -58,13 +58,13 @@ public partial class World
             ((World)owner).FlushHostReleases(failure);
         }
 
-        internal void BeginStorageGrowth()
+        public void BeginStorageGrowth()
         {
             IsGrowingStorage = true;
             CallbackDepth++;
         }
 
-        internal void EndStorageGrowth()
+        public void EndStorageGrowth()
         {
             CallbackDepth--;
             IsGrowingStorage = false;
@@ -85,8 +85,8 @@ public partial class World
         }
     }
 
-    internal bool IsGrowingEntityStorage => HostState.IsGrowingStorage;
-    internal int HostCallbackDepth => HostState.CallbackDepth;
+    public bool IsGrowingEntityStorage => HostState.IsGrowingStorage;
+    public int HostCallbackDepth => HostState.CallbackDepth;
 
     private const int HostPageSize = 8;
 

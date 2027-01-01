@@ -23,7 +23,7 @@ internal interface IEntityRows<TEntity> : IEntityRows where TEntity : struct, IH
 public static class BufferEntityHost<TEntity>
     where TEntity : struct, IHList
 {
-    internal readonly struct ComponentChecker : IGenericTypeHandler
+    public readonly struct ComponentChecker : IGenericTypeHandler
     {
         public readonly void Handle<T>()
         {

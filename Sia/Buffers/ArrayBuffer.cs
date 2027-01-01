@@ -221,7 +221,7 @@ public sealed class ArrayBuffer<T> : IBuffer<T>
         }
     }
 
-    internal int BackingLength => _array.Length;
+    public int BackingLength => _array.Length;
 
     private static int CalculateArraySize(int requiredCapacity)
     {

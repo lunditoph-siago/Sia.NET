@@ -2,19 +2,19 @@ namespace Sia;
 
 public interface IWorldMessage
 {
-    void Execute(in WorldContext context);
+    public void Execute(in WorldContext context);
 
-    void Reject(Exception error) { }
+    public void Reject(Exception error) { }
 }
 
 public interface IAsyncWorldMessage : IWorldMessage
 {
-    Task ExecuteAsync(in WorldContext context);
+    public Task ExecuteAsync(in WorldContext context);
 }
 
 public interface IBlockingWorldMessage : IWorldMessage
 {
-    void ExecuteBlocking(in WorldContext context);
+    public void ExecuteBlocking(in WorldContext context);
 }
 
 public readonly record struct CommandMessage(CommandRequest Request) : IWorldMessage

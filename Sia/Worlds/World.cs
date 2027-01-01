@@ -12,7 +12,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     private ClosePhase _closePhase;
     public bool IsDisposed => _closePhase != ClosePhase.Open;
     public bool IsDisposalComplete => _closePhase == ClosePhase.Closed && !HasUnfinishedDisposals;
-    public int Version { get; internal set; }
+    public int Version { get; private set; }
 
     public WorldDispatcher Dispatcher { get; }
     public IWorldCommandQueue Commands {
