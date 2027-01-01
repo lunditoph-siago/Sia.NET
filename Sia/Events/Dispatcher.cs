@@ -101,7 +101,7 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         return RetireListener(target, listener);
     }
 
-    public bool RetireListener(IEventListener<TTarget> listener)
+    internal bool RetireListener(IEventListener<TTarget> listener)
     {
         if (!IsSending) return _globalListeners.Remove(listener);
         var index = _globalListeners.IndexOf(listener);
@@ -110,12 +110,12 @@ public abstract class Dispatcher<TTarget, TKey, TEvent> : IEventSender<TTarget, 
         return true;
     }
 
-    public bool RetireListener<UEvent>(Listener<UEvent> listener)
+    internal bool RetireListener<UEvent>(Listener<UEvent> listener)
         where UEvent : TEvent
         => FindEventListeners<UEvent>() is { } listeners
             && RetireListener(listeners, listener);
 
-    public bool RetireListener(TTarget target, IEventListener<TTarget> listener)
+    internal bool RetireListener(TTarget target, IEventListener<TTarget> listener)
     {
         var key = GetKey(target);
         if (!_targetListeners.TryGetValue(key, out var listeners)) {

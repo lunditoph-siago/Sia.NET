@@ -136,7 +136,7 @@ public sealed class RunnerBarrier
 
     internal RunnerBarrier(bool isOwned = false) => IsOwned = isOwned;
 
-    public static void Run<TData>(in TData data, Action<TData, RunnerBarrier> submit)
+    internal static void Run<TData>(in TData data, Action<TData, RunnerBarrier> submit)
     {
         var barrier = s_ownedBarrierPool.Get();
         var result = Outcome<Exception>.Success;
