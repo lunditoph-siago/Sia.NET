@@ -321,6 +321,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             }
             ref var data = ref ResolveCell(cell);
             if (!Unsafe.IsNullRef(ref data)) {
+                data.PendingContextDependencies?.Clear();
                 InvalidateEffect(cell);
                 if (data.Rebinding) EnqueueDirty(cell, ref data);
             }
@@ -345,40 +346,30 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         }
         _expandingCell = cell;
         data.States?.BeginExpansion();
-        data.PendingContextDependencies?.Clear();
     }
 
-    private GraphContext CompleteExpansion(Entity cell)
+    private static void CommitDependencies(Entity cell)
     {
-        try {
-            ref var data = ref cell.GetUnchecked<Cell>();
-            data.States?.CompleteExpansion();
-            var previous = data.ContextDependencies;
-            var current = data.PendingContextDependencies;
-            var identity = data.Identity.Value;
-            if (previous != null) {
-                foreach (var scope in previous) {
-                    if (current == null || !current.Contains(scope)) {
-                        scope.RemoveConsumer(identity);
-                    }
+        ref var data = ref cell.GetUnchecked<Cell>();
+        var previous = data.ContextDependencies;
+        var current = data.PendingContextDependencies;
+        var identity = data.Identity.Value;
+        if (previous != null) {
+            foreach (var scope in previous) {
+                if (current == null || !current.Contains(scope)) {
+                    scope.RemoveConsumer(identity);
                 }
             }
-            if (current != null) {
-                foreach (var scope in current) {
-                    if (previous == null || !previous.Contains(scope)) {
-                        scope.AddConsumer(identity, cell);
-                    }
+        }
+        if (current != null) {
+            foreach (var scope in current) {
+                if (previous == null || !previous.Contains(scope)) {
+                    scope.AddConsumer(identity, cell);
                 }
             }
-            (data.ContextDependencies, data.PendingContextDependencies) =
-                (current, previous);
-            return new GraphContext(this, cell, data.Slots, data.Depth, data.Schedule, data.Scope) {
-                Output = data.Output,
-            };
         }
-        finally {
-            _expandingCell = default;
-        }
+        previous?.Clear();
+        (data.ContextDependencies, data.PendingContextDependencies) = (current, previous);
     }
 
     internal void GuardStateMutation(Entity owner)

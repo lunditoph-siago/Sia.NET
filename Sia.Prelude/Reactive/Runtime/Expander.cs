@@ -26,17 +26,23 @@ public sealed partial class Reconciler
 
             reconciler.BeginExpansion(cell, in layout.GetOffsetUnchecked<Cell>().Get(ref row));
             GraphContext ctx;
+            bool hasDependencies;
             TTree next;
             try {
                 next = TSpec.Expand(props, state, new ExpandContext(reconciler, cell));
-                ctx = reconciler.CompleteExpansion(cell);
+                ref var data = ref cell.GetUnchecked<Cell>();
+                data.States?.CompleteExpansion();
+                hasDependencies = data.ContextDependencies != null || data.PendingContextDependencies != null;
+                ctx = new GraphContext(reconciler, cell, data.Slots, data.Depth, data.Schedule, data.Scope) {
+                    Output = data.Output,
+                };
             }
-            catch {
+            finally {
                 reconciler._expandingCell = default;
-                throw;
             }
 
             ctx.Apply(prevTree, next);
+            if (hasDependencies) CommitDependencies(cell);
             cell.GetUnchecked<PrevTree<TTree>>() = new() {
                 Value = next,
                 Mounted = true,
