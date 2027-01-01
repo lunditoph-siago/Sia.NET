@@ -116,7 +116,7 @@ public partial class World
     public IReadOnlyDictionary<IEntityMatcher, EntityQuery> Queries => _queries;
 
     private AnyQuery? _anyQuery;
-    internal readonly Dictionary<IEntityMatcher, EntityQuery> _queries = [];
+    private readonly Dictionary<IEntityMatcher, EntityQuery> _queries = [];
     private readonly HashSet<IEntityMatcher> _initializingQueries = [];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
