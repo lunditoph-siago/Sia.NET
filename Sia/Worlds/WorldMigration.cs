@@ -89,7 +89,7 @@ internal static class WorldMigration<TEntity, TBuffer>
         where T : struct, IHList
     {
         var state = rows.ValidateRow(entity);
-        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
         var owner = state.Owner!;
         var host = owner.Host;
         var world = host.World;

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -43,13 +44,24 @@ internal sealed class EntityState
         Move = MoveStatus.MovedOut;
     }
 
-    public const string UnpublishedMessage = "The imported entity has not been published.";
-    public const string CannotMigrateMessage = "Cannot migrate an entity during import, release or a migration callback.";
-    public const string MigrationChangedMessage = "The entity changed during migration.";
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    public static void ThrowUnpublished()
+        => throw new InvalidOperationException("The imported entity has not been published.");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    public static void ThrowCannotMigrate()
+        => throw new InvalidOperationException("Cannot migrate an entity during import, release or a migration callback.");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    public static void ThrowMigrationChanged()
+        => throw new InvalidOperationException("The entity changed during migration.");
 
     public void ValidateMoveIn()
     {
-        if (Move != MoveStatus.Pending || IsTransitioning) throw new InvalidOperationException(MigrationChangedMessage);
+        if (Move != MoveStatus.Pending || IsTransitioning) ThrowMigrationChanged();
     }
 
     public void ValidateDestination(Entity entity, IEntityHost destination, World? world)
@@ -59,7 +71,7 @@ internal sealed class EntityState
             throw new InvalidOperationException("Migration destination belongs to another world.");
         }
         ObjectDisposedException.ThrowIf(destination.IsClosed, destination);
-        if (!move.IsPending) throw new InvalidOperationException(MigrationChangedMessage);
+        if (!move.IsPending) ThrowMigrationChanged();
     }
 
     public Migration BeginMove(Entity entity) => new(this, entity);
@@ -92,7 +104,7 @@ internal sealed class EntityState
                 using var check = State.BeginMove(_entity);
                 if (destination.InnerHost.Contains(_entity) && check.IsPending) return;
             }
-            throw new InvalidOperationException(MigrationChangedMessage);
+            ThrowMigrationChanged();
         }
 
         public void Dispose()

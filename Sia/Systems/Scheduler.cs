@@ -202,7 +202,7 @@ public sealed class Scheduler : IAddon, IDisposable
     private void EnsureCanConfigure()
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (_world is { IsOwnerThread: false }) World.ThrowNotOwner();
         if (_lifecycleCallbackDepth != 0
             || _phase is SchedulerPhase.BeforeSchedule or SchedulerPhase.Executing) {
             throw new InvalidOperationException(
@@ -251,7 +251,7 @@ public sealed class Scheduler : IAddon, IDisposable
     public ScheduleRegistration Borrow(ScheduleLabel label, SystemStage stage)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (_world is { IsOwnerThread: false }) World.ThrowNotOwner();
         if (_world is not null && stage.World != _world) {
             throw new ArgumentException("The stage belongs to another world.", nameof(stage));
         }
@@ -262,7 +262,7 @@ public sealed class Scheduler : IAddon, IDisposable
     public ScheduleRegistration RegisterEntry(ScheduleLabel label, IScheduleEntry entry)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (_world is { IsOwnerThread: false }) World.ThrowNotOwner();
         return AttachEntry(label, entry);
     }
 
@@ -295,7 +295,7 @@ public sealed class Scheduler : IAddon, IDisposable
     public ScheduleRegistration RegisterSource(IScheduleSource source)
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (_world is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (_world is { IsOwnerThread: false }) World.ThrowNotOwner();
         foreach (var registration in _sourceRegistrations) {
             if (ReferenceEquals(registration.Source, source)) {
                 throw new InvalidOperationException(
@@ -519,7 +519,7 @@ public sealed class Scheduler : IAddon, IDisposable
     private bool ShouldTick()
     {
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (!_world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!_world.IsOwnerThread) World.ThrowNotOwner();
         if (!IsIdle) {
             throw new InvalidOperationException(
                 "Scheduler ticks cannot be nested or started from a lifecycle callback.");

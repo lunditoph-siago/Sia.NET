@@ -179,8 +179,6 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         return true;
     }
 
-    private const string ForeignStorageMessage = "The inner host belongs to another world.";
-
     public Entity Create() => Create(default);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -196,10 +194,10 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Entity Create(in TEntity initial, out Entity acquired, bool fromStorage, bool notify = true)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var value = initial;
         ObjectDisposedException.ThrowIf(IsClosed, this);
-        if (HasForeignStorage) throw new InvalidOperationException(ForeignStorageMessage);
+        if (HasForeignStorage) ThrowForeignStorage();
         if (ManagedHost is { } managed && TEntity.IsStandard && (!notify || !HasCreationObservers)
             && managed.TryReserveRowWithinCapacity(out var slot)) {
             acquired = managed.AddRowWithinCapacity(World.EntityStates.Rent(), value, slot, Owner);
@@ -266,9 +264,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     public void CreateMany(scoped ReadOnlySpan<TEntity> rows)
     {
         if (rows.IsEmpty) return;
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsClosed, this);
-        if (HasForeignStorage) throw new InvalidOperationException(ForeignStorageMessage);
+        if (HasForeignStorage) ThrowForeignStorage();
         if (ManagedHost is { } managed && TEntity.IsStandard && !HasCreationObservers) {
             World.BeginHostOperation();
             Exception? failure = null;
@@ -305,9 +303,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
 
     internal bool TryCreateReserved(Entity reserved, out Entity entity)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsClosed, this);
-        if (HasForeignStorage) throw new InvalidOperationException(ForeignStorageMessage);
+        if (HasForeignStorage) ThrowForeignStorage();
         World.BeginHostOperation();
         Exception? failure = null;
         try {
@@ -399,9 +397,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RequestRelease(Entity entity, bool fromStorage)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = GetEntityState(entity);
-        if (state.Move == EntityState.MoveStatus.Staged) throw new InvalidOperationException(EntityState.UnpublishedMessage);
+        if (state.Move == EntityState.MoveStatus.Staged) EntityState.ThrowUnpublished();
         if (state.NotifyingMigration) {
             throw new InvalidOperationException("Cannot release an entity during a migration callback.");
         }
@@ -576,9 +574,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
 
     private void MoveOut(Entity entity, IEntityHost destination, bool fromStorage)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = GetEntityState(entity);
-        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
         destination = ResolveOwner(destination);
         state.ValidateDestination(entity, destination, World);
         IndexChanges changes = default;
@@ -625,20 +623,20 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     private void MoveIn(Entity entity, in TEntity data, IEntityHost source, bool fromStorage)
     {
         var value = data;
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = entity.GetCurrentState();
-        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
         World.BeginHostOperation();
         Exception? operationFailure = null;
         try {
             using var move = state.BeginMove(entity);
             ObjectDisposedException.ThrowIf(IsClosed, this);
-            if (HasForeignStorage) throw new InvalidOperationException(ForeignStorageMessage);
+            if (HasForeignStorage) ThrowForeignStorage();
             source = ResolveOwner(source);
             if (!ReferenceEquals(state.Host, source) || !ReferenceEquals(source.World, World)) {
                 throw new InvalidOperationException("Migration source does not own the entity or belongs to another world.");
             }
-            if (!move.IsPending) throw new InvalidOperationException(EntityState.MigrationChangedMessage);
+            if (!move.IsPending) EntityState.ThrowMigrationChanged();
             Exception? admissionFailure = null;
             try {
                 if (fromStorage) ((IEntityRows<TEntity>)InnerHost).AdoptRow(entity, value, source);
@@ -688,7 +686,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     private bool CanBatch(ReadOnlySpan<Entity> entities)
     {
         if (entities.IsEmpty) return false;
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         if (!World.Dispatcher.HasNoUntypedListeners) return false;
         if (IsClosed || !World.HasNoBatchObservers()) return false;
         foreach (var entity in entities) {
@@ -702,9 +700,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add<TComponent>(Entity entity, in TComponent initial)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = GetEntityState(entity);
-        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
         if (ManagedHost is { } managed) {
             managed.AddDefault(entity, state, initial);
         }
@@ -720,9 +718,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddMany<TList>(Entity entity, in TList list) where TList : struct, IHList
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = GetEntityState(entity);
-        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
         if (!TList.IsStandard || (ManagedHost is null && NativeHost is null)) {
             InnerHost.AddMany(entity, list);
         }
@@ -752,9 +750,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set<TComponent>(Entity entity, in TComponent value)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = GetEntityState(entity);
-        if (state.Move == EntityState.MoveStatus.Staged) throw new InvalidOperationException(EntityState.UnpublishedMessage);
+        if (state.Move == EntityState.MoveStatus.Staged) EntityState.ThrowUnpublished();
         ComponentOffset<TComponent> offset = EntityIndexer<TEntity, TComponent>.Offset;
         if (offset.Value != -1 && ManagedHost is { } managed) {
             ref var row = ref managed.Storage.GetOwnedRef(state.Slot);
@@ -765,7 +763,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             if (!World.TrySet(entity, ref offset.Get(ref row), value)) return;
         }
         else {
-            if (state.IsTransitioning && !Descriptor.Contains<TComponent>()) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+            if (state.IsTransitioning && !Descriptor.Contains<TComponent>()) EntityState.ThrowCannotMigrate();
             if (state.IsLeaving) return;
             if (World.FindComponentIndex<TComponent>() is { } update && Descriptor.Contains<TComponent>()) {
                 var previous = entity.Get<TComponent>();
@@ -783,9 +781,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Remove<TComponent>(Entity entity, out bool success)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = GetEntityState(entity);
-        if (state.IsTransitioning && Descriptor.Contains<TComponent>()) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning && Descriptor.Contains<TComponent>()) EntityState.ThrowCannotMigrate();
         if (ManagedHost is null && NativeHost is null) {
             InnerHost.Remove<TComponent>(entity, out success);
         }
@@ -803,11 +801,11 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RemoveMany<TList>(Entity entity) where TList : struct, IHList
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = GetEntityState(entity);
         if (state.IsTransitioning) {
             foreach (var component in EntityDescriptor<TList>.Components) {
-                if (Descriptor.Offsets.ContainsKey(component.Type)) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+                if (Descriptor.Offsets.ContainsKey(component.Type)) EntityState.ThrowCannotMigrate();
             }
             return;
         }
@@ -852,7 +850,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TEntity GetOwnedRef(Entity entity)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         var state = entity.GetState();
         if (!ReferenceEquals(state.Host, this)) ThrowOwnedHostChanged();
         return ref InnerHost.GetRef(state.Slot);
@@ -861,7 +859,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void NotifyOwnedSet<T>(Entity entity)
     {
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         if (!ReferenceEquals(entity.Host, this)) ThrowOwnedHostChanged();
         World.Dispatcher.Send<WorldEvents.Set<T>>(entity);
     }

@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 
 namespace Sia.Reactors;
 
@@ -17,9 +18,14 @@ public abstract class ReactorBase : IAddon
 
     public bool IsAttachedTo(World world) => _registration == world;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    private protected static void ThrowNotRegistered()
+        => throw new InvalidOperationException("The reactor is not registered with this world.");
+
     private void Claim(World world)
     {
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         if (Interlocked.CompareExchange(ref _registration, world, null) != null) {
             throw new InvalidOperationException("The reactor is already attached.");
         }
@@ -42,8 +48,8 @@ public abstract class ReactorBase : IAddon
 
     void IAddon.OnUninitialize(World world)
     {
-        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         if (IsInitializing) throw new InvalidOperationException("The reactor is initializing.");
         if (_attachment == Attachment.Detaching) throw new InvalidOperationException("The reactor is detaching.");
         _attachment = Attachment.Detaching;
@@ -105,8 +111,8 @@ public abstract class ReactorBase : IAddon
 
     public virtual void OnUninitialize(World world)
     {
-        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         var result = RetireListeners(Outcome<Exception>.Success);
         if (_attachment == Attachment.Manual) Volatile.Write(ref _registration, null);
         result.ThrowIfFailed();
@@ -150,8 +156,8 @@ public abstract class ReactorBase<TTypeUnion> : ReactorBase
 
     public override void OnUninitialize(World world)
     {
-        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         var subscription = _subscription;
         _subscription = null;
         Query = null;

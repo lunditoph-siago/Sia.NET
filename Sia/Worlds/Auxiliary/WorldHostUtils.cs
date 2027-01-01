@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -5,6 +6,11 @@ namespace Sia;
 internal static class WorldHostUtils
 {
     private static readonly ConditionalWeakTable<IEntityHost, object> s_externalOwners = new();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    public static void ThrowForeignStorage()
+        => throw new InvalidOperationException("The inner host belongs to another world.");
 
     public static void Claim<THost>(THost host, object owner, string parameter)
         where THost : notnull, IEntityHost

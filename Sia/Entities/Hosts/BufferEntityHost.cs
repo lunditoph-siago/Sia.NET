@@ -117,8 +117,8 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     void IEntityHost.OnInitialize(World world)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (World != world && World is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (World != world && World is { IsOwnerThread: false }) World.ThrowNotOwner();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         ThrowIfGrowingRows();
         if (_hostOwner is World owner && !ReferenceEquals(world, owner)) {
@@ -152,9 +152,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             return wrapper.CreateFromStorage(initial);
         }
         if (wrapper is not null && !ReferenceEquals(wrapper.World, World)) {
-            throw new InvalidOperationException("The inner host belongs to another world.");
+            WorldHostUtils.ThrowForeignStorage();
         }
-        if (_hostOwner is World { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (_hostOwner is World { IsOwnerThread: false }) World.ThrowNotOwner();
         var entity = CreateRow(initial);
         wrapper?.AcceptRow(entity);
         return entity;
@@ -185,7 +185,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
                 owner.ReleaseFromStorage(entity);
                 return;
             }
-            if (_hostOwner is World { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+            if (_hostOwner is World { IsOwnerThread: false }) World.ThrowNotOwner();
         }
         if (state.NotifyingMigration) {
             throw new InvalidOperationException("Cannot release an entity during a migration callback.");
@@ -232,9 +232,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
 
     private void WithdrawRow(Entity entity, IEntityHost destination)
     {
-        if ((_hostOwner as World ?? World) is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+        if ((_hostOwner as World ?? World) is { IsOwnerThread: false }) World.ThrowNotOwner();
         var state = GetEntityState(entity, out _);
-        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
         destination = WorldHostUtils.ResolveOwner(destination);
         if (ReferenceEquals(state.Host, this) && destination is IWorldEntityHost) {
             throw new NotSupportedException("Cannot move a standalone entity into a world host.");
@@ -341,9 +341,9 @@ public partial class BufferEntityHost<TEntity, TBuffer>
     private void AdoptRow(Entity entity, in TEntity data, IEntityHost source)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if ((_hostOwner as World ?? World) is { IsOwnerThread: false }) throw new InvalidOperationException(World.NotOwnerMessage);
+        if ((_hostOwner as World ?? World) is { IsOwnerThread: false }) World.ThrowNotOwner();
         var state = entity.GetCurrentState();
-        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
         var value = data;
         var world = World;
         world?.BeginHostOperation();
@@ -536,7 +536,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             EntityExceptionHelper.ThrowComponentExisted<TComponent>();
         }
         var state = GetEntityState(entity, out var slot);
-        if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+        if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
         Move(entity, state, HList.Cons(initial, GetOwnedRef(slot)));
     }
 
@@ -602,7 +602,7 @@ public partial class BufferEntityHost<TEntity, TBuffer>
             where T : struct, IHList
         {
             var state = source.GetEntityState(e, out _);
-            if (state.IsTransitioning) throw new InvalidOperationException(EntityState.CannotMigrateMessage);
+            if (state.IsTransitioning) EntityState.ThrowCannotMigrate();
             if (TEntity.IsStandard) source.Move(e, state, data);
             else {
                 var row = data;

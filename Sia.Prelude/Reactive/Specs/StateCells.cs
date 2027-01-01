@@ -42,7 +42,7 @@ internal sealed class StateCells
     public Entity Resolve(out Reconciler reconciler)
     {
         reconciler = _reconciler ?? throw new ObjectDisposedException(nameof(StateCells));
-        if (!reconciler.World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!reconciler.World.IsOwnerThread) World.ThrowNotOwner();
         if (_owner.Host == _host && _owner.GetStateUnchecked().Slot is >= 0 and var slot) {
             ref var cell = ref _offset.Get(ref _host!.GetByteRef(slot));
             if (!cell.IsDestroying && cell.States == this) return _owner;

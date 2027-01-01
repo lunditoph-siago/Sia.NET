@@ -53,8 +53,8 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
     public void Assign(Entity member, in TId id)
     {
         var world = EntityWorldOwner.Require(member);
-        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         if (member.GetStateUnchecked().IsLeaving) throw new InvalidOperationException("The member is leaving its host.");
         if (member.Contains<Sid<TId>>()) member.SetSid(id);
         else member.Add(Sid.From(id));
@@ -63,8 +63,8 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
     public bool TryAssignUnique(Entity member, in TId id)
     {
         var world = EntityWorldOwner.Require(member);
-        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         if (member.GetStateUnchecked().IsLeaving) return false;
         return _index!.TryAssignUnique(member, id);
     }
@@ -106,8 +106,8 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
 
     public override void OnUninitialize(World world)
     {
-        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         var index = _index;
         _index = null;
         var subscription = _subscription;

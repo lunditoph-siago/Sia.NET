@@ -49,7 +49,7 @@ public readonly struct MountHandle<TProps>
     private Entity GetCell(out Reconciler owner)
     {
         owner = Owner;
-        if (!owner.World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!owner.World.IsOwnerThread) World.ThrowNotOwner();
         return owner.IsCell(_cell, _identity)
             ? _cell.GetUnchecked()
             : throw new ObjectDisposedException(nameof(MountHandle<TProps>));

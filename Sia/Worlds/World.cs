@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Sia;
@@ -22,10 +23,6 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             return Interlocked.CompareExchange(ref _commands, created, null) ?? created;
         }
     }
-
-    internal const string NotOwnerMessage =
-        "World operations must run on the actor owner thread. " +
-        "Post a message to the WorldActor instead.";
 
     private WorldCommandQueue? _commands;
     private int _tickThread;
@@ -64,7 +61,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         {
             var thread = Environment.CurrentManagedThreadId;
             if (Volatile.Read(ref world._tickThread) == thread) {
-                if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+                if (!world.IsOwnerThread) World.ThrowNotOwner();
                 return;
             }
             if (Interlocked.CompareExchange(ref world._tickThread, thread, 0) != 0) {
@@ -74,7 +71,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             if (disposed || world.Actor is { IsOwnerThread: false }) {
                 Volatile.Write(ref world._tickThread, 0);
                 ObjectDisposedException.ThrowIf(disposed, world);
-                throw new InvalidOperationException(NotOwnerMessage);
+                ThrowNotOwner();
             }
             Owner = world;
         }
@@ -102,7 +99,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
 
         public TickScope(World world)
         {
-            if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+            if (!world.IsOwnerThread) World.ThrowNotOwner();
             ObjectDisposedException.ThrowIf(world.IsDisposed, world);
             _tick = new Tick(world);
             _generation = world._tickGeneration;
@@ -242,14 +239,14 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private LifecycleScope BeginCommand(Entity target, bool owned)
     {
-        if (!IsOwnerThread) throw new InvalidOperationException(NotOwnerMessage);
+        if (!IsOwnerThread) ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         if ((owned ? this : EntityWorldOwner.TryGet(target)) is { } owner) {
             if (owner != this) {
                 throw new ArgumentException("The entity belongs to a different world.", nameof(target));
             }
             if (target.GetStateUnchecked().Move == EntityState.MoveStatus.Staged) {
-                throw new InvalidOperationException(EntityState.UnpublishedMessage);
+                EntityState.ThrowUnpublished();
             }
         }
         return new LifecycleScope(this);
@@ -311,6 +308,12 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         => BoundActor.Post(target, e);
 
     public bool IsOwnerThread => Actor is not { IsOwnerThread: false };
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    internal static void ThrowNotOwner()
+        => throw new InvalidOperationException(
+            "World operations must run on the actor owner thread. Post a message to the WorldActor instead.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public WorldEntity Spawn()

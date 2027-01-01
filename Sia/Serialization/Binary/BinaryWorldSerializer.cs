@@ -105,7 +105,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             foreach (var host in world.Hosts) {
                 foreach (var entity in host) {
                     if (entity.GetStateUnchecked().Move == EntityState.MoveStatus.Staged) {
-                        throw new InvalidOperationException(EntityState.UnpublishedMessage);
+                        EntityState.ThrowUnpublished();
                     }
                 }
             }
@@ -152,7 +152,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         "Calls THostHeaderSerializer.Deserialize, which may construct generic types and methods at runtime.")]
     public static void Deserialize(ref ReadOnlySequence<byte> buffer, World world)
     {
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         world.BeginHostCallback();
         var previous = world.Publishing;
         Exception? failure = null;
@@ -267,7 +267,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         }
 
         foreach (ref readonly var entity in entities) {
-            if (entity.Host != host) throw new InvalidOperationException(DeserializingEntityMap.HostChangedMessage);
+            if (entity.Host != host) DeserializingEntityMap.ThrowHostChanged();
             var row = new RowDeserializer(host, new(in entity), components);
             host.Descriptor.HandleType(ref row);
         }

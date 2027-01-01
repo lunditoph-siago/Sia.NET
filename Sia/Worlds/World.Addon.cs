@@ -89,7 +89,7 @@ public partial class World
     public TAddon AddAddon<TAddon>(Func<TAddon> create, AddonOwner? owner)
         where TAddon : class, IAddon
     {
-        if (!IsOwnerThread) throw new InvalidOperationException(NotOwnerMessage);
+        if (!IsOwnerThread) ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         var index = WorldAddonIndexer<TAddon>.Index;
         var addons = _addons;

@@ -54,8 +54,8 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
     private ref readonly Relation Get(Entity entity)
     {
         var world = EntityWorldOwner.Require(entity);
-        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         ref var record = ref CollectionsMarshal.GetValueRefOrNullRef(_nodes, entity);
         if (Unsafe.IsNullRef(ref record)) {
             throw new InvalidOperationException("The entity has no node in this hierarchy.");
@@ -265,7 +265,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         var state = target.GetStateUnchecked();
         if ((World.Publishing != null || state.Move == EntityState.MoveStatus.Staged)
             && !World.IsImportParentAllowed(entity, target, entering)) {
-            throw new InvalidOperationException(EntityState.UnpublishedMessage);
+            EntityState.ThrowUnpublished();
         }
         if (state.IsLeaving || !target.Contains<Node<TTag>>()
             || host is IReactiveEntityHost reactive && World.IsClosingHost(reactive)) return null;
@@ -442,8 +442,8 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
 
     public override void OnUninitialize(World world)
     {
-        if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!IsAttachedTo(world)) ThrowNotRegistered();
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         world.ComponentIndex<Node<TTag>>() -= ReplaceNode;
         DetachedCascade? pending = null;
         if (_cascade != null) {

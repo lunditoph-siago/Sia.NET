@@ -13,7 +13,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     public int MaxFlushPasses {
         get;
         set {
-            if (_scheduler != null && !World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+            if (_scheduler != null && !World.IsOwnerThread) World.ThrowNotOwner();
             field = value;
         }
     } = 100;
@@ -100,7 +100,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
     public override void OnUninitialize(World world)
     {
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         if (!ReferenceEquals(world, World)) {
             throw new InvalidOperationException("The reconciler belongs to another world.");
         }
@@ -161,7 +161,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private void EnsureActive()
     {
         if (_scheduler == null) throw new InvalidOperationException("The reconciler is not initialized.");
-        if (!World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!World.IsOwnerThread) World.ThrowNotOwner();
         if (!_scheduler.IsDisposed) return;
         if (!World.TryGetAddon<Scheduler>(out var replacement) || replacement.IsDisposed) return;
         BindScheduler(replacement);

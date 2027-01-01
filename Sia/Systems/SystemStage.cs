@@ -517,7 +517,7 @@ public sealed class SystemStage : IDisposable
 
     public SystemStage(World world, ExecutionPlan plan)
     {
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         using var lifecycle = new World.LifecycleScope(world);
         if (world.HasPendingDisposals) world.RetryDisposals();
@@ -607,7 +607,7 @@ public sealed class SystemStage : IDisposable
     private void Execute(WorldContext context, Action<WorldContext>? action, bool applyCommands = false)
     {
         var world = World;
-        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (!world.IsOwnerThread) World.ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsDisposed, this);
         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
         if (_state != StageState.Idle) {
@@ -709,7 +709,7 @@ public sealed class SystemStage : IDisposable
                 _ => context => {
                     actions[0](context);
                     for (var i = 1; i < actions.Length; i++) {
-                        if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+                        if (!world.IsOwnerThread) World.ThrowNotOwner();
                         ObjectDisposedException.ThrowIf(world.IsDisposed, world);
                         actions[i](context);
                     }
