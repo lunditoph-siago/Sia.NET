@@ -31,17 +31,17 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
     private Action<Entity, Entity>? _drain;
     private long _version;
 
-    public IReadOnlySet<Entity> Root => Query is null
-        ? ImmutableHashSet<Entity>.Empty
-        : _rootView ??= CollectRoots();
+    public IReadOnlySet<Entity> Root {
+        get {
+            if (Query is null) return ImmutableHashSet<Entity>.Empty;
+            if (_rootView != null) return _rootView;
 
-    private IReadOnlySet<Entity> CollectRoots()
-    {
-        _root = [];
-        foreach (var (entity, node) in _nodes) {
-            if (node.EdgeVersion != 0 && node.Parent == null) _root.Add(entity);
+            _root = [];
+            foreach (var (entity, node) in _nodes) {
+                if (node.EdgeVersion != 0 && node.Parent == null) _root.Add(entity);
+            }
+            return _rootView = _root.AsReadOnly();
         }
-        return _root.AsReadOnly();
     }
 
     public Entity? ParentOf(Entity child) => Get(child).Parent;
