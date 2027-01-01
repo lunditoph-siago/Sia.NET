@@ -151,7 +151,7 @@ public readonly partial struct Entity : IEquatable<Entity>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ref byte GetRowRef(IEntityHost host)
+    public ref byte GetRowRef(IEntityHost host)
     {
         var owner = GetState().Owner!;
         if (!ReferenceEquals(owner.Host, host)) {

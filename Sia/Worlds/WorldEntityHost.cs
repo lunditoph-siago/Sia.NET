@@ -109,8 +109,8 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     }
 
     internal WorldEntityOwner Owner { get; }
-    internal ArrayEntityHost<TEntity>? ManagedHost { get; }
-    internal UnmanagedArrayEntityHost<TEntity>? NativeHost { get; }
+    public ArrayEntityHost<TEntity>? ManagedHost { get; }
+    public UnmanagedArrayEntityHost<TEntity>? NativeHost { get; }
 
     private bool HasCreationObservers
         => OnEntityCreated is not null || World.Dispatcher.MayHaveReferenceListeners || World.Actor is not null;
