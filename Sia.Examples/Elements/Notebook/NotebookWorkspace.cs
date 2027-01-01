@@ -29,6 +29,7 @@ public sealed partial class NotebookWorkspace : IAsyncDisposable
     private string? _renameReturnBinding;
     private string? _referenceReturnBinding;
     private readonly ReactiveMount<NotebookViewProps> _mount;
+    private State<NotebookCellState> _layout;
     private NotebookSessionSnapshot _previousSnapshot;
     private NotebookDocument _previousDocument;
     private bool _disposed;
@@ -75,7 +76,7 @@ public sealed partial class NotebookWorkspace : IAsyncDisposable
         _view.Editors.ReferencesReady += HandleEditorReferences;
         _mount = world.Mount(
             NotebookViewComponent.Definition,
-            new(_view, _session.Snapshot, cellState));
+            new(_view, _session.Snapshot, cellState, state => _layout = state));
         _previousSnapshot = _session.Snapshot;
         _previousDocument = document;
         world.FlushReactive();
@@ -501,6 +502,7 @@ public sealed partial class NotebookWorkspace : IAsyncDisposable
         if (_mount.IsMounted) {
             _mount.Unmount();
         }
+        _layout = default;
         _session.Dispose();
         try { await _view.Editors.DisposeAsync(); }
         finally {
@@ -541,7 +543,7 @@ public sealed partial class NotebookWorkspace : IAsyncDisposable
         bool acknowledge = false)
     {
         ThrowIfDisposed();
-        var state = _mount.GetState<NotebookCellState>();
+        var state = _layout;
         if (expectedRevision is { } expected && expected != state.Value.Revision) {
             return;
         }
@@ -601,7 +603,7 @@ public sealed partial class NotebookWorkspace : IAsyncDisposable
     private void ReconcileDocument()
     {
         var document = _session.ToDocument();
-        var layout = _mount.GetState<NotebookCellState>();
+        var layout = _layout;
         var nextLayout = NotebookCellLayout.ReconcileDocument(layout.Value, _previousDocument, document);
         if (!NotebookCellLayout.IsValid(nextLayout)) {
             throw new InvalidOperationException(
@@ -615,7 +617,7 @@ public sealed partial class NotebookWorkspace : IAsyncDisposable
 
     private void SynchronizeSurfaceWindows(NotebookSessionSnapshot snapshot)
     {
-        var layout = _mount.GetState<NotebookCellState>();
+        var layout = _layout;
         var next = NotebookCellLayout.SynchronizeSurfaces(layout.Value, _previousSnapshot, snapshot);
         if (next == layout.Value) return;
         if (!NotebookCellLayout.IsValid(next)) {

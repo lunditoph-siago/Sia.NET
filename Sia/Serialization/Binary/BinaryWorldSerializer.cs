@@ -146,6 +146,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     {
         if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         world.BeginHostCallback();
+        var previous = world.Publishing;
         Exception? failure = null;
         try {
             Import(ref buffer, world);
@@ -155,6 +156,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             throw;
         }
         finally {
+            world.Publishing = previous;
             world.EndHostCallback(failure);
         }
     }
@@ -213,6 +215,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
             result = DisposeSerializer(ref serializer, result);
         }
         if (result.IsSuccess) {
+            world.Publishing = new(staged, world.Publishing);
             try {
                 foreach (ref var batch in blocks.AsSpan()) {
                     if (batch.Host is IDeserializingEntityHost target) {

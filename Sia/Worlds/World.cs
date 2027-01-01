@@ -246,29 +246,23 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         return new LifecycleScope(this);
     }
 
-    internal void CheckDisposal()
-    {
-        if (IsDisposed) return;
-        if (Actor is { IsCompleted: false } actor) {
-            actor.EnsureCanDrain();
-        }
-        else {
-            if (Actor?.TryRunCleanup(this, static (in item) => item.CheckDisposal()) == true) return;
-            using var tick = new Tick(this);
-            EnsureLifecycleIdle();
-        }
-        foreach (var child in _subWorlds) child.World.CheckDisposal();
-    }
-
-    internal void EnsureCanDisposeChild()
+    internal void EnsureCanDisposeChild(bool prepare)
     {
         if (_closePhase == ClosePhase.Clearing) {
             throw new InvalidOperationException("The child world is clearing its resources.");
         }
         if (IsDisposed) return;
-        if (Actor?.TryRunCleanup(this, static (in item) => item.EnsureCanDisposeChild()) == true) return;
-        using var tick = new Tick(this);
-        EnsureLifecycleIdle(disposing: true);
+        if (!prepare && Actor is { IsCompleted: false } actor) {
+            actor.EnsureCanDrain();
+        }
+        else {
+            if (Actor?.TryRunCleanup((World: this, prepare),
+                static (in item) => item.World.EnsureCanDisposeChild(item.prepare)) == true) return;
+            using var tick = new Tick(this);
+            EnsureLifecycleIdle(disposing: prepare);
+            if (prepare) return;
+        }
+        foreach (var child in _subWorlds) child.World.EnsureCanDisposeChild(prepare: false);
     }
 
     private void EnsureLifecycleIdle(bool disposing = false)

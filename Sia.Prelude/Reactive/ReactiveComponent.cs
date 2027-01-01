@@ -69,7 +69,7 @@ public readonly record struct ComponentTerm<TProps>(
         }
         if (!EqualityComparer<TProps>.Default.Equals(
                 current.Props, next.Props)) {
-            context.Reconciler.UpdateMount(
+            context.UpdateChild(
                 child,
                 new ComponentSpec<TProps>(next.Render, next.Props));
         }

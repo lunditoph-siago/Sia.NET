@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Sia.Reactive;
 
@@ -34,6 +36,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
 
     private readonly List<TKey> _staleKeys = [];
     private readonly HashSet<TKey> _seenKeys = [];
+    private object? _updates;
     private Entity _patchOutput;
 
     public void ValidateKeys<TSpec>(ReadOnlySpan<Keyed<TKey, TSpec>> items)
@@ -61,9 +64,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
     {
         ValidateKeys(items);
         var stamp = ++Stamp;
-        foreach (ref readonly var item in items) {
-            UpsertItem(item, stamp, slotIndex, ref context, changes);
-        }
+        UpsertItems(items, stamp, slotIndex, ref context, changes);
         return stamp;
     }
 
@@ -80,14 +81,14 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             Remove(context.Reconciler, key, changes);
         }
         if (_patchOutput != context.Output) {
+            changes?.Record((Index: this, Previous: _patchOutput),
+                static (_, saved) => saved.Index._patchOutput = saved.Previous);
             foreach (var entry in ByKey.Values) {
                 if (entry.Cell.IsValid) context.TryReuseCell(entry.Cell);
             }
             _patchOutput = context.Output;
         }
-        foreach (ref readonly var item in upserts) {
-            UpsertItem(item, Stamp, slotIndex, ref context, changes);
-        }
+        UpsertItems(upserts, Stamp, slotIndex, ref context, changes);
     }
 
     public void CollectChildren(List<Entity> destination)
@@ -175,7 +176,53 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         Stamp = 0;
     }
 
-    private void UpsertItem<TSpec>(
+    private void UpsertItems<TSpec>(
+        ReadOnlySpan<Keyed<TKey, TSpec>> items,
+        int stamp,
+        int slotIndex,
+        ref GraphContext context,
+        ExpansionChanges? changes)
+        where TSpec : struct, ISpec, IEquatable<TSpec>
+    {
+        List<(Entity Cell, TSpec Props)>? pending = null;
+        foreach (ref readonly var item in items) {
+            ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(ByKey, item.Key);
+            if (!Unsafe.IsNullRef(ref entry) && entry.Cell is { IsValid: true } cell) {
+                if (context.TryReuseCell(cell)) {
+                    entry.Stamp = stamp;
+                    if (!cell.GetUnchecked<TSpec>().Equals(item.Props)) {
+                        if (changes == null) context.Reconciler.UpdateMount(cell, item.Props);
+                        else {
+                            pending ??= BeginUpdates<TSpec>(changes);
+                            pending.Add((cell, item.Props));
+                        }
+                    }
+                    continue;
+                }
+                Remove(context.Reconciler, item.Key, changes);
+            }
+            MountItem(item, stamp, slotIndex, ref context, changes);
+        }
+    }
+
+    private List<(Entity Cell, TSpec Props)> BeginUpdates<TSpec>(ExpansionChanges changes)
+        where TSpec : struct, ISpec
+    {
+        if (_updates is not List<(Entity Cell, TSpec Props)> pending) _updates = pending = [];
+        changes.Record(pending, static (_, items) => items.Clear(), static (owner, items) => {
+            try {
+                foreach (ref readonly var update in CollectionsMarshal.AsSpan(items)) {
+                    owner.UpdateMount(update.Cell, update.Props);
+                }
+            }
+            finally {
+                items.Clear();
+            }
+        });
+        return pending;
+    }
+
+    private void MountItem<TSpec>(
         in Keyed<TKey, TSpec> item,
         int stamp,
         int slotIndex,
@@ -183,27 +230,6 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         ExpansionChanges? changes)
         where TSpec : struct, ISpec, IEquatable<TSpec>
     {
-        if (ByKey.TryGetValue(item.Key, out var entry)
-            && entry.Cell is { IsValid: true } cell) {
-            if (context.TryReuseCell(cell)) {
-                ref var previous = ref cell.GetUnchecked<TSpec>();
-                if (!previous.Equals(item.Props)) {
-                    if (changes != null) {
-                        changes.Record((cell, previous, cell.GetUnchecked<Cell>().InDirty),
-                            static (_, saved) => {
-                                saved.cell.GetUnchecked<TSpec>() = saved.previous;
-                                saved.cell.GetUnchecked<Cell>().InDirty = saved.InDirty;
-                            });
-                    }
-                    context.Reconciler.UpdateMount(cell, item.Props);
-                }
-                entry.Stamp = stamp;
-                ByKey[item.Key] = entry;
-                return;
-            }
-            context.Reconciler.DestroySlot(cell);
-        }
-
         var created = context.Reconciler.MountSub(
             item.Props,
             context.Cell,
@@ -212,15 +238,22 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             context.Schedule,
             context.Scope,
             context.Output);
-        entry.Cell = created;
-        entry.Stamp = stamp;
-        if (changes != null) {
-            changes.Record((ByKey, item.Key, created), static (owner, saved) => {
-                saved.ByKey.Remove(saved.Key);
-                owner.DestroySlot(saved.created);
-            });
+        try {
+            ByKey[item.Key] = new Entry { Cell = created, Stamp = stamp };
         }
-        ByKey[item.Key] = entry;
+        catch (Exception error) {
+            Outcome<Exception>.Failure(error)
+                .Attempt((context.Reconciler, created), static (in saved) => saved.Reconciler.DestroySlot(saved.created))
+                .ThrowFailure();
+        }
+        changes?.Record((ByKey, item.Key, created), static (owner, saved) => {
+            try {
+                saved.ByKey.Remove(saved.Key);
+            }
+            finally {
+                owner.DestroySlot(saved.created);
+            }
+        });
     }
 }
 
@@ -251,7 +284,7 @@ public readonly record struct ForEachTerm<TKey, TSpec>(ReadOnlyMemory<Keyed<TKey
 
         var slotIndex = ctx.NextSlotIndex;
         var index = (EachIndex<TKey>)eachNode.GetUnchecked<EachNode>().Cleanup;
-        var changes = ctx.ChangesFor<ForEachTerm<TKey, TSpec>>();
+        var changes = ctx.Changes;
         var stamp = index.Upsert(next.Items.Span, slotIndex, ref ctx, changes);
         if (index.ByKey.Count != next.Items.Length) {
             index.RemoveStale(ctx.Reconciler, stamp, changes);

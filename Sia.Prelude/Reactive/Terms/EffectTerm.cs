@@ -57,14 +57,25 @@ public readonly record struct EffectTerm<TEffect>(TEffect Effect)
         var state = new EffectState<TEffect>(self.Effect);
         var reconciler = context.Reconciler;
         var node = reconciler.CreateNode(new EffectNode(state));
-        try {
-            state.Mount();
+        if (context.Changes is { } changes) {
+            context.SetSlot(node);
+            changes.Record((state, node), commit: Start);
+        }
+        else {
+            Start(reconciler, (state, node));
             context.SetSlot(node);
         }
-        catch (Exception error) {
-            Outcome<Exception>.Failure(error)
-                .Attempt(() => reconciler.DestroySlot(node))
-                .ThrowFailure();
+
+        static void Start(Reconciler owner, (EffectState<TEffect> state, Entity node) item)
+        {
+            try {
+                item.state.Mount();
+            }
+            catch (Exception error) {
+                Outcome<Exception>.Failure(error)
+                    .Attempt((owner, item.node), static (in saved) => saved.owner.DestroySlot(saved.node))
+                    .ThrowFailure();
+            }
         }
     }
 

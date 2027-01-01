@@ -84,6 +84,10 @@ internal class WorldEntityOwner(IWorldEntityHost host, EntityDescriptor? descrip
     public void PublishMove(Entity entity, IReactiveEntityHost source, scoped in IndexChanges changes)
     {
         var observers = Volatile.Read(ref MovedIn);
+        if (observers == null) {
+            changes.PublishMove(entity, Indexes, source);
+            return;
+        }
         var result = Outcome<Exception>.Success;
         try {
             changes.PublishMove(entity, Indexes, source);

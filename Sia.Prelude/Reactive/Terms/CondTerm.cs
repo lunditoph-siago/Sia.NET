@@ -20,13 +20,15 @@ public readonly record struct CondTerm<TTerm>(bool Condition, TTerm Term)
         in CondTerm<TTerm> prev, in CondTerm<TTerm> next, ref GraphContext ctx)
     {
         if (!prev.Condition) {
-            Mount(next, ref ctx);
+            if (next.Condition && ctx.Root == typeof(CondTerm<TTerm>)) ctx.MountRoot(next.Term);
+            else Mount(next, ref ctx);
         }
         else if (next.Condition) {
             TTerm.Reconcile(prev.Term, next.Term, ref ctx);
         }
         else {
-            ctx.DestroyRange(TTerm.SlotCount);
+            if (ctx.Root == typeof(CondTerm<TTerm>)) ctx.RetireRoot();
+            else ctx.DestroyRange(TTerm.SlotCount);
         }
     }
 }

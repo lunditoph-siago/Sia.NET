@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Sia.Reactors;
@@ -17,7 +18,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
 
     private readonly Dictionary<Entity, Relation> _nodes = [];
     private readonly Stack<Node<TTag>.ChildSet> _childrenPool = new();
-    private HashSet<Entity> _root = [];
+    private HashSet<Entity>? _root;
     private IReadOnlySet<Entity>? _rootView;
     private List<(Entity Entity, long Version)>? _changes;
     private Queue<Branch>? _cascade;
@@ -28,7 +29,16 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
 
     public IReadOnlySet<Entity> Root => Query is null
         ? ImmutableHashSet<Entity>.Empty
-        : _rootView ??= _root.AsReadOnly();
+        : _rootView ??= CollectRoots();
+
+    private IReadOnlySet<Entity> CollectRoots()
+    {
+        _root = [];
+        foreach (var (entity, node) in _nodes) {
+            if (node.EdgeVersion != 0 && node.Parent == null) _root.Add(entity);
+        }
+        return _root.AsReadOnly();
+    }
 
     public Entity? ParentOf(Entity child) => Get(child).Parent;
 
@@ -45,7 +55,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         if (!IsAttachedTo(world)) throw new InvalidOperationException("The reactor is not registered with this world.");
         if (!world.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
         ref var record = ref CollectionsMarshal.GetValueRefOrNullRef(_nodes, entity);
-        if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref record)) {
+        if (Unsafe.IsNullRef(ref record)) {
             throw new InvalidOperationException("The entity has no node in this hierarchy.");
         }
         return ref record;
@@ -115,16 +125,40 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
 
     private void Register(Entity entity)
     {
-        if (_nodes.TryGetValue(entity, out var current) && current.EdgeVersion != 0) {
+        ref var node = ref entity.Get<Node<TTag>>();
+        if (node.PendingCascade && node.Parent is { IsValid: true } parent && parent.GetStateUnchecked().Releasing) return;
+        ref var current = ref CollectionsMarshal.GetValueRefOrAddDefault(_nodes, entity, out var exists);
+        if (exists && current.EdgeVersion != 0) {
             Project(entity, current);
             return;
         }
-        var node = entity.Get<Node<TTag>>();
-        if (node.PendingCascade && node.Parent is { IsValid: true } parent && parent.GetStateUnchecked().Releasing) return;
         current.Enabled = node.IsEnabled;
         current.SelfEnabled = node.IsSelfEnabled;
+        if (!exists && node.IsEnabled == node.IsSelfEnabled) {
+            node.PendingCascade = false;
+            node.ChildIndex = null;
+            if (node.Parent is not { } target) {
+                current.EdgeVersion = ++_version;
+                _root?.Add(entity);
+                return;
+            }
+            ref var ancestor = ref CollectionsMarshal.GetValueRefOrNullRef(_nodes, target);
+            if (World.Publishing == null && !Unsafe.IsNullRef(ref ancestor) && ancestor.EdgeVersion != 0 && ancestor.Enabled
+                && !target.GetStateUnchecked().IsLeaving && target.Host is IReactiveEntityHost host && !World.IsClosingHost(host)) {
+                current.Parent = target;
+                current.EdgeVersion = ++_version;
+                if (Link(entity, target, ref ancestor) && HasListeners<Node<TTag>.ChildAdded>(target)) {
+                    World.Send(target, new Node<TTag>.ChildAdded(entity));
+                }
+                return;
+            }
+        }
         Change(entity, current, node.Parent, node.IsSelfEnabled);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool HasListeners<TEvent>(Entity target) where TEvent : IEvent
+        => target.GetStateUnchecked().EventSink != null || !World.Dispatcher.HasNoListeners<TEvent>();
 
     private static void Project(Entity entity, in Relation record)
     {
@@ -146,14 +180,14 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         var parent = requested;
         if (requested is { } proposed && proposed != previous) {
             try {
-                parent = ResolveParent(entity, proposed, current.Children != null);
+                parent = ResolveParent(entity, proposed, current.Children != null, entering);
             }
             catch {
                 if (entering) {
                     current.EdgeVersion = ++_version;
                     current.Enabled = current.SelfEnabled;
                     _nodes[entity] = current;
-                    _root.Add(entity);
+                    _root?.Add(entity);
                 }
                 Project(entity, current);
                 throw;
@@ -166,9 +200,9 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         if (changed) {
             if (parent is { } next) {
                 added = Link(entity, next);
-                if (!entering && previous == null) _root.Remove(entity);
+                if (!entering && previous == null) _root?.Remove(entity);
             }
-            else _root.Add(entity);
+            else _root?.Add(entity);
             if (previous is { } prior) removed = Unlink(entity, prior);
             current.Parent = parent;
             current.EdgeVersion = ++_version;
@@ -206,12 +240,17 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         result.ThrowIfFailed();
     }
 
-    private Entity? ResolveParent(Entity entity, Entity target, bool hasChildren)
+    private Entity? ResolveParent(Entity entity, Entity target, bool hasChildren, bool entering)
     {
         var host = target.Host;
         if (host == null) return null;
         if (host.World != World) throw new ArgumentException("The entity belongs to a different world.", nameof(target));
-        if (target.GetStateUnchecked().IsLeaving || !target.Contains<Node<TTag>>()
+        var state = target.GetStateUnchecked();
+        if ((World.Publishing != null || state.Move == EntityState.MoveStatus.Staged)
+            && !World.IsImportParentAllowed(entity, target, entering)) {
+            throw new InvalidOperationException(EntityState.UnpublishedMessage);
+        }
+        if (state.IsLeaving || !target.Contains<Node<TTag>>()
             || host is IReactiveEntityHost reactive && World.IsClosingHost(reactive)) return null;
         var cursor = target;
         while (true) {
@@ -230,6 +269,11 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
             record.Enabled = node.IsEnabled;
             record.SelfEnabled = node.IsSelfEnabled;
         }
+        return Link(child, parent, ref record);
+    }
+
+    private bool Link(Entity child, Entity parent, ref Relation record)
+    {
         var children = record.Children ??= _childrenPool.TryPop(out var pooled) ? pooled : new();
         if (children.Count == 0) parent.Get<Node<TTag>>().ChildIndex = children;
         return children.Add(child);
@@ -238,7 +282,7 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
     private bool Unlink(Entity child, Entity parent)
     {
         ref var record = ref CollectionsMarshal.GetValueRefOrNullRef(_nodes, parent);
-        if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref record)) {
+        if (Unsafe.IsNullRef(ref record)) {
             if (_cascade != null) {
                 foreach (var branch in _cascade) {
                     if (branch.Parent == parent) return branch.Children.Remove(child);
@@ -251,16 +295,23 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
         record.Children = null;
         if (record.EdgeVersion == 0) _nodes.Remove(parent);
         if (children.TryRecycle()) _childrenPool.Push(children);
-        if (parent.IsValid && parent.Contains<Node<TTag>>()) parent.Get<Node<TTag>>().ChildIndex = null;
+        if (parent.IsValid) {
+            ref var node = ref parent.GetOrNullRef<Node<TTag>>();
+            if (!Unsafe.IsNullRef(ref node)) node.ChildIndex = null;
+        }
         return true;
     }
 
     private Outcome<Exception> NotifyRemoved(Entity parent, Entity child, Outcome<Exception> result)
     {
-        if (World.IsDisposed || !parent.IsValid || !parent.Contains<Node<TTag>>()) return result;
+        if (!CanNotifyRemoved(parent)) return result;
         return result.Attempt((World, parent, child), static (in item) =>
             item.World.Send(item.parent, new Node<TTag>.ChildRemoved(item.child)));
     }
+
+    private bool CanNotifyRemoved(Entity parent)
+        => !World.IsDisposed && HasListeners<Node<TTag>.ChildRemoved>(parent)
+            && parent.IsValid && parent.Contains<Node<TTag>>();
 
     private void ApplyEnabled(Entity entity, Relation record, bool enabled)
     {
@@ -290,32 +341,42 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
     private bool CommitRemoval(Entity entity, Entity unused)
     {
         if (!_nodes.Remove(entity, out var state)) return false;
-        var removed = state.Parent is { } parent ? Unlink(entity, parent) : _root.Remove(entity);
-
-        var run = false;
-        Node<TTag>.ChildSet? pending = null;
-        if (state.Children is { } children) {
-            var queue = _cascade ??= new();
-            run = queue.Count == 0;
-            var closing = entity.Host is IReactiveEntityHost host && World.IsClosingHost(host) ? host : null;
-            if (!run && !World.IsDisposed && entity.IsValid && entity.Contains<Node<TTag>>()
-                && (!World.Dispatcher.HasNoListeners<Node<TTag>.ChildRemoved>() || entity.GetStateUnchecked().EventSink != null)) {
-                pending = _childrenPool.TryPop(out var pooled) ? pooled : new();
-                pending.UnionWith(children);
-            }
-            queue.Enqueue(new(entity, children, closing, pending));
+        var previous = state.Parent;
+        if (previous is { } parent) {
+            if (!Unlink(entity, parent)) previous = null;
         }
+        else _root?.Remove(entity);
+
+        if (state.Children is { } children) {
+            Cascade(entity, previous, children);
+        }
+        else if (previous is { } target && CanNotifyRemoved(target)) {
+            World.Send(target, new Node<TTag>.ChildRemoved(entity));
+        }
+        return false;
+    }
+
+    private void Cascade(Entity entity, Entity? previous, Node<TTag>.ChildSet children)
+    {
+        var queue = _cascade ??= new();
+        var run = queue.Count == 0;
+        var closing = entity.Host is IReactiveEntityHost host && World.IsClosingHost(host) ? host : null;
+        Node<TTag>.ChildSet? pending = null;
+        if (!run && CanNotifyRemoved(entity)) {
+            pending = _childrenPool.TryPop(out var pooled) ? pooled : new();
+            pending.UnionWith(children);
+        }
+        queue.Enqueue(new(entity, children, closing, pending));
 
         var result = Outcome<Exception>.Success;
-        if (removed && state.Parent is { } previous) result = NotifyRemoved(previous, entity, result);
+        if (previous is { } parent) result = NotifyRemoved(parent, entity, result);
         if (pending != null) {
             foreach (var child in pending) {
-                if (state.Children!.Remove(child)) result = NotifyRemoved(entity, child, result);
+                if (children.Remove(child)) result = NotifyRemoved(entity, child, result);
             }
         }
-        if (run && _cascade != null) result = DrainCascade(_cascade, result);
+        if (run && _cascade == queue) result = DrainCascade(queue, result);
         result.ThrowIfFailed();
-        return false;
     }
 
     private Outcome<Exception> DrainCascade(Queue<Branch> queue, Outcome<Exception> result)
@@ -372,11 +433,9 @@ public class Hierarchy<TTag> : ReactorBase<TypeUnion<Node<TTag>>>
 
         _changes?.Clear();
         _changes = null;
-        _root.Clear();
-        if (_rootView != null) {
-            _root = [];
-            _rootView = null;
-        }
+        _root?.Clear();
+        _root = null;
+        _rootView = null;
         foreach (var (entity, record) in _nodes) {
             record.Children?.Clear();
             if (!entity.IsValid || !entity.Contains<Node<TTag>>()) continue;

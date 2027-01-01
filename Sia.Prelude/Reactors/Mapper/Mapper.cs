@@ -1,5 +1,7 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Sia.Reactors;
 
@@ -11,7 +13,18 @@ public class Mapper<TId> : ReactorBase, IReadOnlyDictionary<TId, Entity>
     public IEnumerable<TId> Keys => this.Select(static entry => entry.Key);
     public IEnumerable<Entity> Values => this.Select(static entry => entry.Value);
     public int Count => _index?.SingleCount ?? 0;
-    public Entity this[TId key] => TryGetValue(key, out var member) ? member : throw new KeyNotFoundException();
+
+    public Entity this[TId key] {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get {
+            var index = _index ?? throw new KeyNotFoundException();
+            if (typeof(TId).IsPrimitive) {
+                ref var member = ref CollectionsMarshal.GetValueRefOrNullRef(index.Singles, key);
+                if (!Unsafe.IsNullRef(ref member)) return member;
+            }
+            return index.FindGroup(key) is { Count: 1 } group ? group.First : throw new KeyNotFoundException();
+        }
+    }
 
     public override void OnInitialize(World world)
     {
@@ -41,6 +54,7 @@ public class Mapper<TId> : ReactorBase, IReadOnlyDictionary<TId, Entity>
 
     public bool ContainsKey(TId key) => TryGetValue(key, out _);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(TId key, [MaybeNullWhen(false)] out Entity value)
     {
         if (_index != null) return _index.TryGetSingle(key, out value);
@@ -51,9 +65,9 @@ public class Mapper<TId> : ReactorBase, IReadOnlyDictionary<TId, Entity>
     public IEnumerator<KeyValuePair<TId, Entity>> GetEnumerator()
     {
         if (_index is not { } index) yield break;
-        foreach (var (id, entry) in index.Groups) {
-            var member = entry.Unique;
-            if (member != default) yield return new(id, member);
+        foreach (var pair in index.Singles) yield return pair;
+        foreach (var (id, group) in index.Groups) {
+            if (group.Count == 1) yield return new(id, group.First);
         }
     }
 

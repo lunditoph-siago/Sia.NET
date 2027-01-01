@@ -33,7 +33,8 @@ internal static class DomApplication
             using var keyboard = new EditorKeyboardSettings();
             using var commands = new EditorCommandPanel(keyboard);
             var lineWrapping = backend.ReadEditorLineWrapping();
-            var app = world.Mount(ExampleApp.Definition, new(library, view));
+            State<ExampleAppState> selection = default;
+            var app = world.Mount(ExampleApp.Definition, new(library, view, state => selection = state));
             world.FlushReactive();
             DomRuntime.Flush();
 
@@ -109,7 +110,7 @@ internal static class DomApplication
                 var selected = workspace is null
                     ? -1
                     : IndexOf(library.Notebooks, workspace.Info);
-                app.GetState<ExampleAppState>().Set(new(selected));
+                selection.Set(new(selected));
                 app.Invalidate();
                 world.FlushReactive();
             }

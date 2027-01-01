@@ -8,7 +8,7 @@ internal sealed class StateCell<T>(StateCells states, in T value) : IEffectClean
     private StateCells? _states = states;
 
     public T Value = value;
-    public StateOwner Owner => (_states ?? throw new ObjectDisposedException(nameof(State<T>))).Owner;
+    public StateCells Owner => _states ?? throw new ObjectDisposedException(nameof(State<T>));
 
     public void Unmount()
     {
@@ -19,17 +19,42 @@ internal sealed class StateCell<T>(StateCells states, in T value) : IEffectClean
 
 internal sealed class StateCells
 {
-    public StateOwner Owner { get; private set; }
-
-    private object[] _cells = [];
+    private Reconciler? _reconciler;
+    private Entity _owner;
+    private IEntityHost? _host;
+    private readonly ComponentOffset<Cell> _offset;
+    private object? _first;
+    private object[] _additional = [];
     private int _count;
     private int _cursor;
     private bool _initialized;
 
     public StateCells(Reconciler reconciler, Entity owner, in Cell cell)
     {
-        Owner = new(reconciler, owner, cell.Identity);
+        _reconciler = reconciler;
+        _owner = owner;
+        _host = owner.Host;
+        _offset = _host.Descriptor.GetOffsetUnchecked<Cell>();
         _initialized = cell.Expanded;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Entity Resolve(out Reconciler reconciler)
+    {
+        reconciler = _reconciler ?? throw new ObjectDisposedException(nameof(StateCells));
+        if (!reconciler.World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
+        if (_owner.Host == _host && _owner.GetStateUnchecked().Slot is >= 0 and var slot) {
+            ref var cell = ref _offset.Get(ref _host!.GetByteRef(slot));
+            if (!cell.IsDestroying && cell.States == this) return _owner;
+        }
+        throw new ObjectDisposedException(nameof(StateCells));
+    }
+
+    public void Notify()
+    {
+        var owner = Resolve(out var reconciler);
+        reconciler.GuardStateMutation(owner);
+        reconciler.EnqueueDirty(owner);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -58,7 +83,7 @@ internal sealed class StateCells
     {
         var index = _cursor++;
         if (index < _count) {
-            return _cells[index] as T
+            return (index == 0 ? _first : _additional[index - 1]) as T
                 ?? throw HookTypeChanged(index);
         }
         if (_initialized) throw HookCountChanged();
@@ -67,25 +92,34 @@ internal sealed class StateCells
 
     private T Append<T>(T cell) where T : class
     {
-        if (_count == _cells.Length) {
-            if (_count == 0) _cells = new object[4];
-            else Array.Resize(ref _cells, _count * 2);
+        if (_count == 0) {
+            _first = cell;
         }
-        _cells[_count++] = cell;
+        else {
+            var index = _count - 1;
+            if (index == _additional.Length) {
+                Array.Resize(ref _additional, index == 0 ? 3 : index * 2);
+            }
+            _additional[index] = cell;
+        }
+        _count++;
         return cell;
     }
 
     public void Unmount()
     {
-        Owner = default;
+        _reconciler = null;
+        _host = null;
+        _owner = default;
         var result = Outcome<Exception>.Success;
         for (var index = _count - 1; index >= 0; index--) {
-            if (_cells[index] is IEffectCleanup cleanup) {
+            var cell = index == 0 ? _first : _additional[index - 1];
+            if (cell is IEffectCleanup cleanup) {
                 result = result.Attempt(cleanup, static (in IEffectCleanup item) => item.Unmount());
             }
-            _cells[index] = null!;
         }
-        _cells = [];
+        _first = null;
+        _additional = [];
         _count = 0;
         _cursor = 0;
         _initialized = false;

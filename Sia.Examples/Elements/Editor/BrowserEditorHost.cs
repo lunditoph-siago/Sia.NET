@@ -14,7 +14,8 @@ public sealed partial class BrowserEditorHost : IDisposable
 
     private readonly EditorViewState _viewState;
 
-    private State<EditorState>? _state;
+    private State<EditorState> State { get; set; }
+    private State<EditorViewport> Viewport { get; set; }
     private bool _disposed;
 
     public BrowserEditorHost(
@@ -39,7 +40,7 @@ public sealed partial class BrowserEditorHost : IDisposable
         _view.BeginUpdate();
         try {
             _view.SetDocumentRevision(0);
-            _mount = _world.Mount(EditorViewComponent.Definition, new(_view, initialState));
+            _mount = _world.Mount(EditorViewComponent.Definition, new(_view, initialState, Bind));
         }
         finally {
             _view.EndUpdate();
@@ -125,6 +126,8 @@ public sealed partial class BrowserEditorHost : IDisposable
         if (_mount.IsMounted) {
             _mount.Unmount();
         }
+        State = default;
+        Viewport = default;
         _view.Dispose();
         _domDocuments.Clear();
         ClearHistory();
@@ -196,8 +199,8 @@ public sealed partial class BrowserEditorHost : IDisposable
         if (documentChanges is not null || !state.Selection.Eq(before.Selection, true)) ScheduleSignature(state);
     }
 
-    private State<EditorState> State
-        => _state ??= _mount.GetState<EditorState>();
+    private void Bind(State<EditorState> state, State<EditorViewport> viewport)
+        => (State, Viewport) = (state, viewport);
 
     private string CompletionScheduleKey => $"completion:{_cellId}";
 }

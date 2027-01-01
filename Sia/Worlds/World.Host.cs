@@ -9,6 +9,24 @@ using HostSlot = (IReactiveEntityHost? Host, int Position);
 
 public partial class World
 {
+    internal sealed class ImportBatch(List<Entity> entities, ImportBatch? outer)
+    {
+        private HashSet<Entity>? _members;
+        public readonly ImportBatch? Outer = outer;
+
+        public bool Contains(Entity entity) => (_members ??= new(entities)).Contains(entity);
+    }
+
+    internal ImportBatch? Publishing;
+
+    internal bool IsImportParentAllowed(Entity child, Entity parent, bool entering)
+    {
+        for (var batch = Publishing; batch != null; batch = batch.Outer) {
+            if (batch.Contains(parent)) return entering && batch.Contains(child);
+        }
+        return parent.GetStateUnchecked().Move != EntityState.MoveStatus.Staged;
+    }
+
     internal readonly record struct HostRegistration(int Index, IReactiveEntityHost Host);
 
     internal sealed class HostActivity : BufferGrowth

@@ -166,6 +166,17 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     private bool HasEntityEvents(EntityState state)
         => state.EventSink is not null || World.Dispatcher.MayHaveReferenceListeners || World.Actor is not null;
 
+    internal bool TrySetUnobserved<T>(Entity entity, in T value)
+    {
+        var state = GetEntityState(entity);
+        if (ManagedHost is not { } managed || state.IsTransitioning || state.Move != EntityState.MoveStatus.None
+            || HasEntityEvents(state) || World.FindComponentIndex<T>() != null) return false;
+        ComponentOffset<T> offset = EntityIndexer<TEntity, T>.Offset;
+        if (offset.Value == -1) return false;
+        offset.Get(ref managed.Storage.GetOwnedRef(state.Slot)) = value;
+        return true;
+    }
+
     private const string ForeignStorageMessage = "The inner host belongs to another world.";
 
     public Entity Create() => Create(default);
@@ -351,7 +362,10 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         }
         finally {
             if (entity.References(state)) state.Release = EntityState.ReleaseStatus.None;
-            if (!entity.IsValid) World.Count--;
+            if (!entity.IsValid) {
+                World.Count--;
+                World.Dispatcher.DetachEntityListeners(entity);
+            }
         }
     }
 

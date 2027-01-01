@@ -15,7 +15,6 @@ internal sealed class KeyGroup<TId> where TId : notnull
     public long Generation;
     public int Reservations;
     public int Count => _members?.Count ?? (First == default ? 0 : 1);
-    public bool IsPrivateSingleton => _members == null && First != default && Reservations == 0;
 
     public void Add(Entity member)
     {

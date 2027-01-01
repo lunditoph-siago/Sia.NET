@@ -233,6 +233,7 @@ public sealed class RunnerBarrier
         var phase = Raw.AddParticipant();
         try {
             Raw.SignalAndWait();
+            Thread.Sleep(0);
         }
         catch (ThreadInterruptedException interrupted) {
             pending = pending.Combine(Outcome<Exception>.Failure(interrupted));

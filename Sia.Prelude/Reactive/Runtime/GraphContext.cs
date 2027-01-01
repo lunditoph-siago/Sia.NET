@@ -21,13 +21,25 @@ public ref struct GraphContext(
 
     private readonly CellSlot[] _slots = slots;
     private int _cursor;
-    private ulong _created;
-    private List<int>? _overflow;
-    private Type? _reconciliationRoot;
+    internal Type? Root { readonly get; private set; }
+    internal readonly ExpansionChanges? Changes => Root == null ? null : Reconciler.Changes;
 
     public readonly int NextSlotIndex {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => _cursor;
+    }
+
+    internal void MountRoot<TTerm>(in TTerm term) where TTerm : struct, ITerm<TTerm>
+    {
+        Root = null;
+        TTerm.Mount(term, ref this);
+    }
+
+    internal void RetireRoot()
+    {
+        Reconciler.Changes.Record(_slots, commit: static (owner, slots) =>
+            ReleaseSlots(owner, slots, 0, slots.Length, Outcome<Exception>.Success).ThrowIfFailed());
+        _cursor = _slots.Length;
     }
 
     internal void Apply<TTree>(in PrevTree<TTree> previous, in TTree next)
@@ -35,11 +47,11 @@ public ref struct GraphContext(
     {
         try {
             if (previous.Mounted) {
-                _reconciliationRoot = typeof(TTree);
+                Root = typeof(TTree);
                 TTree.Reconcile(previous.Value, next, ref this);
             }
             else {
-                TTree.Mount(next, ref this);
+                MountRoot(next);
             }
         }
         catch (Exception error) {
@@ -47,16 +59,25 @@ public ref struct GraphContext(
         }
     }
 
-    internal readonly ExpansionChanges? ChangesFor<TStandalone>()
-        => _reconciliationRoot == null || _reconciliationRoot == typeof(TStandalone) ? null : Reconciler.Changes;
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetSlot(Entity entity)
     {
-        _slots[_cursor].Entity = entity;
-        if (_cursor < 64) _created |= 1UL << _cursor;
-        else (_overflow ??= []).Add(_cursor);
+        if (Root == null) _slots[_cursor].Entity = entity;
+        else ReplaceSlot(_cursor, entity);
         _cursor++;
+    }
+
+    private readonly void ReplaceSlot(int index, Entity next)
+    {
+        var previous = _slots[index];
+        if (previous.Entity == next && !previous.Expired) return;
+        Reconciler.Changes.Record((Slots: _slots, index, previous, next),
+            static (owner, saved) => {
+                saved.Slots[saved.index] = saved.previous;
+                if (saved.next.IsValid) owner.DestroySlot(saved.next);
+            },
+            static (owner, saved) => owner.DestroySlot(saved.previous));
+        _slots[index].Entity = next;
     }
 
     internal void MountEffect<T>(DeferredEffect<T> effect, in T binding)
@@ -77,24 +98,19 @@ public ref struct GraphContext(
     private readonly void Rollback(Exception error)
     {
         var result = Reconciler.Changes.Finish(Outcome<Exception>.Failure(error));
-        var slots = _slots;
-        var owner = Reconciler;
-        if (_overflow is { } indices) {
-            for (var i = indices.Count - 1; i >= 0; i--) Release(indices[i]);
-        }
-        for (var bits = _created; bits != 0;) {
-            var index = System.Numerics.BitOperations.Log2(bits);
-            bits ^= 1UL << index;
-            Release(index);
-        }
+        if (Root == null) result = ReleaseSlots(Reconciler, _slots, 0, _slots.Length, result);
         result.ThrowFailure();
+    }
 
-        void Release(int index)
-        {
-            var slot = slots[index];
-            slots[index] = default;
+    private static Outcome<Exception> ReleaseSlots(Reconciler owner, CellSlot[] slots, int start, int end,
+        Outcome<Exception> result)
+    {
+        for (var i = end - 1; i >= start; i--) {
+            var slot = slots[i];
+            slots[i] = default;
             result = result.Attempt((owner, slot), static (in item) => item.owner.DestroySlot(item.slot));
         }
+        return result;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -115,11 +131,29 @@ public ref struct GraphContext(
 
         // The inherited event target can change even when the child's props are equal.
         if (data.Output != Output) {
-            data.Output = Output;
-            data.Rebinding = true;
+            if (Changes is { } changes) changes.Record((child, Output), commit: Rebind);
+            else Rebind(Reconciler, (child, Output));
         }
-        if (data.Rebinding || data.Invalidated) Reconciler.EnqueueDirty(child, ref data);
+        else if (data.Rebinding || data.Invalidated) Reconciler.EnqueueDirty(child, ref data);
         return true;
+
+        static void Rebind(Reconciler owner, (Entity child, Entity Output) update)
+        {
+            ref var data = ref Reconciler.ResolveCell(update.child);
+            if (Unsafe.IsNullRef(ref data)) return;
+            data.Output = update.Output;
+            data.Rebinding = true;
+            owner.EnqueueDirty(update.child, ref data);
+        }
+    }
+
+    internal readonly void UpdateChild<TSpec>(Entity child, in TSpec props)
+        where TSpec : struct, ISpec
+    {
+        if (Changes is { } changes) {
+            changes.Record((child, props), commit: static (owner, update) => owner.UpdateMount(update.child, update.props));
+        }
+        else Reconciler.UpdateMount(child, props);
     }
 
     public void RemountRange(int count)
@@ -131,21 +165,12 @@ public ref struct GraphContext(
 
     public void DestroyRange(int count)
     {
-        var slots = _slots;
         var start = _cursor;
-        var end = start + count;
-        var result = Outcome<Exception>.Success;
-        var reconciler = Reconciler;
-        for (var i = end - 1; i >= start; i--) {
-            var slot = slots[i];
-            slots[i] = default;
-            var operation = (Owner: reconciler, Slot: slot);
-            result = result.Attempt(
-                operation,
-                static (in (Reconciler Owner, CellSlot Slot) value)
-                    => value.Owner.DestroySlot(value.Slot));
+        _cursor += count;
+        if (Root == null) {
+            ReleaseSlots(Reconciler, _slots, start, _cursor, Outcome<Exception>.Success).ThrowIfFailed();
+            return;
         }
-        _cursor = end;
-        result.ThrowIfFailed();
+        for (var i = _cursor - 1; i >= start; i--) ReplaceSlot(i, default);
     }
 }

@@ -8,6 +8,7 @@ public static partial class NotebookViewComponent
     public static ReactiveNode Render(in NotebookViewProps props, ref Hooks hooks)
     {
         var cellState = hooks.UseState(props.InitialCellState);
+        props.Bind(cellState);
         return Reactive.Reactive.Group(
             Reactive.Reactive.Component<NotebookCellsProps>(
                 NotebookCellsComponent.Render,

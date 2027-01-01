@@ -405,7 +405,7 @@ public partial class World
         if (!disposing) return;
         var children = _subWorlds;
         if (children.Length > 1) {
-            foreach (var child in children) child.World.CheckDisposal();
+            foreach (var child in children) child.World.EnsureCanDisposeChild(prepare: false);
         }
         foreach (var child in children) child.PrepareDisposal();
     }

@@ -24,10 +24,10 @@ public sealed class SubWorld : IDisposable
     {
         if (World.Actor is { IsCompleted: false } actor) {
             using var lifecycle = new World.LifecycleScope(Parent);
-            World.CheckDisposal();
+            World.EnsureCanDisposeChild(prepare: false);
             actor.Drain(_actorDrainTimeout);
         }
-        World.EnsureCanDisposeChild();
+        World.EnsureCanDisposeChild(prepare: true);
     }
 
     private readonly TimeSpan _actorDrainTimeout;
@@ -62,7 +62,7 @@ public sealed class SubWorld : IDisposable
         }
 
         if (World.Actor is { } actor) {
-            if (!actor.IsCompleted) World.CheckDisposal();
+            if (!actor.IsCompleted) World.EnsureCanDisposeChild(prepare: false);
             actor.CompleteAndDispose(_actorDrainTimeout);
             return;
         }

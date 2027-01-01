@@ -8,6 +8,7 @@ public static partial class ExampleApp
     public static ReactiveNode Render(in ExampleAppProps props, ref Hooks hooks)
     {
         var state = hooks.UseState(ExampleAppState.Initial);
+        props.Bind(state);
         return Reactive.Reactive.ForEach(
             RenderItem,
             BuildItems(props, state.Value.SelectedIndex));

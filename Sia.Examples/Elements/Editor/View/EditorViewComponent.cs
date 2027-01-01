@@ -17,6 +17,7 @@ public static partial class EditorViewComponent
             ? 0
             : props.InitialState.Doc.Line(initialLines).To;
         var viewport = hooks.UseState(new EditorViewport(0, initialViewportTo));
+        props.Bind(state, viewport);
 
         var selection = state.Value.Selection.Main;
         var anchorLine = state.Value.Doc.LineAt(selection.Anchor);

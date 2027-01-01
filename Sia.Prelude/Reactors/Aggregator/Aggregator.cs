@@ -21,16 +21,13 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
     }
 
     public Aggregation<TId> this[in TId id]
-        => TryGet(id, out var group) ? group.Get<Aggregation<TId>>() : throw new KeyNotFoundException();
+        => _index?.FindGroup(id) is { } group && group.Projection != default
+            ? new(group) : throw new KeyNotFoundException();
 
     public bool TryGet(in TId id, out Entity aggrEntity)
     {
-        if (_index != null && _index.Groups.TryGetValue(id, out var entry)) {
-            aggrEntity = entry.Group.Projection;
-            return aggrEntity != default;
-        }
-        aggrEntity = default;
-        return false;
+        aggrEntity = _index?.FindGroup(id)?.Projection ?? default;
+        return aggrEntity != default;
     }
 
     public bool TryGetSingle(in TId id, out Entity member)
@@ -48,8 +45,7 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
     }
 
     public IReadOnlySet<Entity> Members(in TId id)
-        => _index != null && _index.Groups.TryGetValue(id, out var entry)
-            ? entry.Group.Members : ImmutableHashSet<Entity>.Empty;
+        => _index?.FindGroup(id)?.Members ?? ImmutableHashSet<Entity>.Empty;
 
     public void Assign(Entity member, in TId id)
     {
@@ -77,8 +73,8 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
         base.OnInitialize(world);
         try {
             var index = _index = KeyIndex<TId>.Acquire(world);
-            if (index.Aggregator != null) throw new InvalidOperationException("This world already has an aggregator for this key.");
-            index.Aggregator = this;
+            index.Attach(this);
+            world.ComponentIndex<Aggregation<TId>>() += ReplaceProjection;
             _subscription = QuerySubscription.Index(world.Query<TypeUnion<Aggregation<TId>>>(), new Projections(this));
             if (index.Groups.Count != 0) _initialProjections = [];
             foreach (var (member, binding) in index.Snapshot()) {
@@ -114,7 +110,10 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
         var subscription = _subscription;
         _subscription = null;
         _pendingAdditions = null;
-        if (index?.Aggregator == this) index.Aggregator = null;
+        if (index?.Aggregator == this) {
+            world.ComponentIndex<Aggregation<TId>>() -= ReplaceProjection;
+            index.Aggregator = null;
+        }
         var result = Outcome<Exception>.Success;
         if (subscription != null) result = result.Attempt(subscription.Dispose);
         foreach (var group in _projections.Values) {
@@ -142,17 +141,29 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
         }
     }
 
+    private void ReplaceProjection(Entity entity, Aggregation<TId> previous, Aggregation<TId> current)
+    {
+        if (!_projections.TryGetValue(entity, out var group) || current.IsBoundTo(group)) return;
+        entity.Get<Aggregation<TId>>() = new(group);
+        throw new InvalidOperationException("Cannot replace the identity of a registered aggregation.");
+    }
+
     private void BindProjection(Entity entity)
     {
-        ref var aggregation = ref entity.Get<Aggregation<TId>>();
-        var group = _index!.GetGroup(aggregation.Id);
+        var id = entity.Get<Aggregation<TId>>().Id;
+        var index = _index!;
+        var group = index.GetGroup(id);
+        if (!typeof(TId).IsPrimitive && (_index != index || !entity.IsValid || !entity.ContainsUnchecked<Aggregation<TId>>())) {
+            index.Retire(group);
+            return;
+        }
         if (group.Projection == entity) return;
         if (group.Projection != default) throw new InvalidOperationException("This key already has a group entity.");
         group.Projection = entity;
         group.Owner = this;
         _projections.Add(entity, group);
         _initialProjections?.Add(entity);
-        aggregation = new(group);
+        entity.Get<Aggregation<TId>>() = new(group);
     }
 
     private bool ReleaseProjection(Entity entity, Entity _)
@@ -170,7 +181,7 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
 
     internal IndexChange Added(Entity member, KeyIndex<TId>.Binding binding)
     {
-        var group = binding.Group;
+        var group = binding.Group!;
         var projection = group.Projection;
         if (member.GetStateUnchecked().Releasing) {
             WaitForRelease(member, member, binding);
@@ -200,7 +211,7 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
 
     internal bool ShouldNotifyRemoval(KeyIndex<TId>.Binding binding)
         => _pendingAdditions?.Contains(binding.Revision) != true
-            && (binding.Group.Count == 0 || Observes<Aggregation<TId>.EntityRemoved>(binding.Group.Projection));
+            && (binding.Group!.Count == 0 || Observes<Aggregation<TId>.EntityRemoved>(binding.Group.Projection));
 
     private void WaitForRelease(Entity releasing, Entity member, KeyIndex<TId>.Binding binding)
     {
@@ -217,7 +228,7 @@ public abstract class AggregatorBase<TId> : ReactorBase where TId : notnull
 
     private Entity CreateProjection(Entity member, KeyIndex<TId>.Binding binding)
     {
-        var group = binding.Group;
+        var group = binding.Group!;
         var registration = _subscription;
         var created = CreateAggregationEntity(new Aggregation<TId>(group));
         if (_subscription != registration || !_index!.IsCurrent(member, binding.Revision)) return default;

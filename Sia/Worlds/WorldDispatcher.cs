@@ -119,6 +119,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     public override void UnlistenAll(Entity target)
     {
+        GuardNotSending();
         if (World.Actor?.TryRunCleanup((Dispatcher: this, target),
             static (in item) => item.Dispatcher.DetachEntityListeners(item.target)) == true) return;
         DetachEntityListeners(target);
@@ -126,7 +127,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
 
     internal void DetachEntityListeners(Entity target)
     {
-        if (IsSending || !HasNoUntypedListeners) base.UnlistenAll(target);
+        if (!HasNoUntypedListeners) RetireTargetListeners(target);
         if (_eventSinks is { } sinks && target.GetStateUnchecked() is { } state
             && (state.EventSink != null ? target.References(state) : !target.IsValid)
             && sinks.Remove(state, out var token) && token.Value == state.Token) {

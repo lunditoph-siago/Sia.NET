@@ -92,13 +92,14 @@ internal sealed class DeserializingEntityMap(World world) : Dictionary<EntityId,
 
     public Outcome<Exception> EndRead(Outcome<Exception> result)
     {
-        var states = _world!.EntityStates;
+        var owner = _world!;
         _world = null;
         if (_reserved is { } reserved) {
             foreach (var (id, entity) in reserved) {
                 Remove(id);
-                result = result.Attempt((states, entity),
-                    static (in item) => item.states.Return(item.entity.GetStateUnchecked()));
+                result = result.Attempt((owner, entity), static (in item) =>
+                    item.owner.Dispatcher.DetachEntityListeners(item.entity));
+                owner.EntityStates.Return(entity.GetStateUnchecked());
             }
             _reserved = null;
         }

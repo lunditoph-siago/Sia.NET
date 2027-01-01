@@ -27,6 +27,8 @@ public struct Aggregation<TId> : IBinaryComponent, IImportAnchor
         _generation = group.Generation;
     }
 
+    internal readonly bool IsBoundTo(KeyGroup<TId> group) => Current == group;
+
     readonly bool IBinaryComponent.Write<TWriter>(ref MemoryPackComponentSerializer codec, ref TWriter writer, Entity entity)
         => codec.Serialize(ref writer, Id);
 

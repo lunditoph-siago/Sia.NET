@@ -5,7 +5,6 @@ namespace Sia.Examples.Editor;
 
 public sealed partial class BrowserEditorHost
 {
-    private State<EditorViewport>? _viewport;
     private double _lastClientHeight = 400;
     private double _lastScrollTop;
     private int _scrollGeneration;
@@ -217,7 +216,4 @@ public sealed partial class BrowserEditorHost
 
         return viewport;
     }
-
-    private State<EditorViewport> Viewport
-        => _viewport ??= _mount.GetState<EditorViewport>(1);
 }

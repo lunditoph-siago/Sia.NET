@@ -10,7 +10,7 @@ internal sealed class ExpansionChanges(Reconciler owner)
     private sealed class Change<T> : IChange
     {
         public T State = default!;
-        public Action<Reconciler, T> Rollback = null!;
+        public Action<Reconciler, T>? Rollback;
         public Action<Reconciler, T>? Commit;
 
         public void Finish(Reconciler owner, bool commit)
@@ -23,17 +23,30 @@ internal sealed class ExpansionChanges(Reconciler owner)
     }
 
     private readonly List<IChange> _entries = [];
+    private readonly Dictionary<Type, Stack<IChange>> _spares = [];
 
     public int Count { get; private set; }
 
-    public void Record<T>(in T state, Action<Reconciler, T> rollback, Action<Reconciler, T>? commit = null)
+    public void Record<T>(in T state, Action<Reconciler, T>? rollback = null, Action<Reconciler, T>? commit = null)
     {
         if (Count == _entries.Count) _entries.Add(new Change<T>());
-        if (_entries[Count] is not Change<T> entry) _entries[Count] = entry = new();
+        if (_entries[Count] is not Change<T> entry) entry = Replace<T>(Count);
         entry.State = state;
         entry.Rollback = rollback;
         entry.Commit = commit;
         Count++;
+    }
+
+    private Change<T> Replace<T>(int index)
+    {
+        var previous = _entries[index];
+        var type = previous.GetType();
+        if (!_spares.TryGetValue(type, out var pool)) _spares.Add(type, pool = []);
+        pool.Push(previous);
+        var entry = _spares.TryGetValue(typeof(Change<T>), out pool) && pool.TryPop(out var spare)
+            ? (Change<T>)spare : new Change<T>();
+        _entries[index] = entry;
+        return entry;
     }
 
     public Outcome<Exception> Finish(Outcome<Exception> result)
@@ -41,8 +54,12 @@ internal sealed class ExpansionChanges(Reconciler owner)
         var commit = result.IsSuccess;
         for (var i = 0; i < Count; i++) {
             var entry = _entries[commit ? i : Count - 1 - i];
-            result = result.Attempt((owner, entry, commit),
-                static (in item) => item.entry.Finish(item.owner, item.commit));
+            try {
+                entry.Finish(owner, commit);
+            }
+            catch (Exception error) {
+                result = result.Combine(Outcome<Exception>.Failure(error));
+            }
         }
         Count = 0;
         return result;

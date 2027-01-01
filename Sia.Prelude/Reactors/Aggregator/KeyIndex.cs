@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Sia.Reactors;
 
@@ -7,24 +8,21 @@ internal sealed class KeyIndex<TId> where TId : notnull
 {
     private static readonly ConditionalWeakTable<World, KeyIndex<TId>> Tables = new();
 
-    public readonly record struct Binding(KeyGroup<TId> Group, long Revision);
-
-    public readonly record struct Entry(KeyGroup<TId> Group, Entity Single = default)
-    {
-        public Entity Unique => Single != default ? Single : Group.Count == 1 ? Group.First : default;
-    }
+    public readonly record struct Binding(TId Id, KeyGroup<TId>? Group = null, long Revision = 0);
 
     private readonly Dictionary<Entity, Binding> _keys = [];
     private readonly Stack<KeyGroup<TId>> _spare = new();
     private readonly Func<Entity, Entity, bool> _commitRemoval;
     private QuerySubscription? _subscription;
     private int _leases;
+    private int _singleGroups;
     private long _revision;
     private UniqueWrite? _write;
 
-    public readonly Dictionary<TId, Entry> Groups = [];
+    public readonly Dictionary<TId, Entity> Singles = [];
+    public readonly Dictionary<TId, KeyGroup<TId>> Groups = [];
     public AggregatorBase<TId>? Aggregator;
-    public int SingleCount { get; private set; }
+    public int SingleCount => Singles.Count + _singleGroups;
 
     private KeyIndex() => _commitRemoval = CommitRemoval;
 
@@ -62,17 +60,18 @@ internal sealed class KeyIndex<TId> where TId : notnull
                 if (!member.IsValid) continue;
                 try {
                     ref var sid = ref member.GetOrNullRef<Sid<TId>>();
-                    if (!Unsafe.IsNullRef(ref sid)) sid.RestoreKey(binding.Group.Id);
+                    if (!Unsafe.IsNullRef(ref sid)) sid.RestoreKey(binding.Id);
                 }
                 catch (Exception error) {
                     result = result.Combine(Outcome<Exception>.Failure(error));
                 }
             }
         }
-        foreach (var entry in Groups.Values) entry.Group.Clear();
+        foreach (var group in Groups.Values) group.Clear();
+        Singles.Clear();
         Groups.Clear();
         _keys.Clear();
-        SingleCount = 0;
+        _singleGroups = 0;
         result.ThrowIfFailed();
     }
 
@@ -88,7 +87,7 @@ internal sealed class KeyIndex<TId> where TId : notnull
     public bool TryGetKey(Entity member, [MaybeNullWhen(false)] out TId id)
     {
         if (_keys.TryGetValue(member, out var binding)) {
-            id = binding.Group.Id;
+            id = binding.Id;
             return true;
         }
         id = default;
@@ -98,8 +97,13 @@ internal sealed class KeyIndex<TId> where TId : notnull
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetSingle(in TId id, out Entity member)
     {
-        member = Groups.TryGetValue(id, out var entry) ? entry.Unique : default;
-        return member != default;
+        if (typeof(TId).IsPrimitive && Singles.TryGetValue(id, out member)) return true;
+        if (FindGroup(id) is { Count: 1 } group) {
+            member = group.First;
+            return true;
+        }
+        member = default;
+        return false;
     }
 
     public bool IsCurrent(Entity member, long revision)
@@ -149,41 +153,61 @@ internal sealed class KeyIndex<TId> where TId : notnull
 
     public KeyValuePair<Entity, Binding>[] Snapshot() => [.. _keys];
 
-    public KeyGroup<TId> GetGroup(in TId id, Entity joining = default)
+    public void Attach(AggregatorBase<TId> owner)
     {
-        Entry entry;
-        long revision;
-        do {
-            revision = _revision;
-            Groups.TryGetValue(id, out entry);
-        } while (!typeof(TId).IsPrimitive && revision != _revision);
-        if (entry.Group != null) {
-            if (entry.Single != default && entry.Single != joining) Groups[id] = new(entry.Group);
-            return entry.Group;
+        if (Aggregator != null) throw new InvalidOperationException("This world already has an aggregator for this key.");
+        if (Singles.Count != 0) {
+            foreach (var id in Singles.Keys) GetGroup(id);
+            Singles.TrimExcess();
         }
-        return CreateGroup(id, joining);
+        Aggregator = owner;
     }
 
-    private KeyGroup<TId> CreateGroup(in TId id, Entity joining)
+    public KeyGroup<TId>? FindGroup(in TId id)
     {
-        if (!_spare.TryPop(out var group)) group = new();
-        group.Id = id;
-        var single = Aggregator == null && typeof(TId).IsPrimitive ? joining : default;
-        if (!Groups.TryAdd(id, new(group, single))) {
+        while (true) {
+            var revision = _revision;
+            Groups.TryGetValue(id, out var group);
+            if (typeof(TId).IsPrimitive || revision == _revision) return group;
+        }
+    }
+
+    public KeyGroup<TId> GetGroup(in TId id)
+    {
+        KeyGroup<TId> group;
+        while (true) {
+            if (FindGroup(id) is { } existing) return existing;
+            group = _spare.TryPop(out var spare) ? spare : new();
+            group.Id = id;
+            if (Groups.TryAdd(id, group)) break;
             group.Id = default!;
             _spare.Push(group);
-            return Groups[id].Group;
+        }
+        if (typeof(TId).IsPrimitive && Singles.Remove(id, out var member)) {
+            Join(member, group);
+            _keys[member] = new(id, group, ++_revision);
         }
         return group;
     }
 
     public void Retire(KeyGroup<TId> group)
     {
-        if (group.Count != 0 || group.Projection != default || group.Reservations != 0) return;
-        Groups.Remove(group.Id);
-        if (!typeof(TId).IsPrimitive && (group.Count != 0 || group.Projection != default)) {
-            Groups.Add(group.Id, new(group));
-            return;
+        if (_leases == 0 || group.Count != 0 || group.Projection != default || group.Reservations != 0) return;
+        if (typeof(TId).IsPrimitive) {
+            Groups.Remove(group.Id);
+        }
+        else {
+            group.Reservations++;
+            try {
+                if (!Groups.Remove(group.Id)) return;
+                if (group.Count != 0 || group.Projection != default) {
+                    Groups.Add(group.Id, group);
+                    return;
+                }
+            }
+            finally {
+                group.Reservations--;
+            }
         }
         _revision++;
         group.Clear();
@@ -204,11 +228,12 @@ internal sealed class KeyIndex<TId> where TId : notnull
         public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
         {
             if (defer) {
+                if (owner.Aggregator == null) return new(default, null, owner._commitRemoval);
                 return owner._keys.TryGetValue(entity, out var prepared)
-                    ? new(prepared.Group.Projection, owner.Aggregator?.Removed, owner._commitRemoval) : default;
+                    ? new(prepared.Group!.Projection, owner.Aggregator.Removed, owner._commitRemoval) : default;
             }
             if (!owner._keys.Remove(entity, out var binding)) return default;
-            var projection = binding.Group.Projection;
+            var projection = binding.Group?.Projection ?? default;
             return owner.CompleteRemoval(entity, binding, projection)
                 ? new(projection, owner.Aggregator!.Removed) : default;
         }
@@ -223,20 +248,41 @@ internal sealed class KeyIndex<TId> where TId : notnull
 
     private IndexChange Register(Entity entity)
     {
-        var group = Destination(entity, entity.Get<Sid<TId>>().Value);
-        if (group == null) return default;
-        var binding = new Binding(group, ++_revision);
-        if (!_keys.TryAdd(entity, binding)) {
-            Retire(group);
+        var id = entity.Get<Sid<TId>>().Value;
+        if (TryAddSingle(id, entity)) {
+            if (!_keys.TryAdd(entity, new(id))) Singles.Remove(id);
             return default;
         }
-        Join(entity, group);
-        return Aggregator == null ? default : Aggregator.Added(entity, binding);
+
+        while (true) {
+            var revision = _revision;
+            var group = Destination(entity, id);
+            if (group == null || _leases == 0) return default;
+            if (!typeof(TId).IsPrimitive && (revision != _revision || !entity.IsValid
+                || !entity.ContainsUnchecked<Sid<TId>>())) {
+                Retire(group);
+                if (_leases == 0 || !entity.IsValid || !entity.ContainsUnchecked<Sid<TId>>() || _keys.ContainsKey(entity)) return default;
+                id = entity.Get<Sid<TId>>().Value;
+                continue;
+            }
+            var binding = new Binding(group.Id, group, ++_revision);
+            if (!_keys.TryAdd(entity, binding)) {
+                Retire(group);
+                return default;
+            }
+            Join(entity, group);
+            return Aggregator == null ? default : Aggregator.Added(entity, binding);
+        }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryAddSingle(in TId id, Entity member)
+        => typeof(TId).IsPrimitive && Aggregator == null && _write == null
+            && (Groups.Count == 0 || !Groups.ContainsKey(id)) && Singles.TryAdd(id, member);
 
     private KeyGroup<TId>? Destination(Entity member, in TId id)
     {
-        if (_write is not { Accepted: null } write || write.Member != member) return GetGroup(id, member);
+        if (_write is not { Accepted: null } write || write.Member != member) return GetGroup(id);
         write.Accepted = write.Target.Count == 0;
         return write.Accepted.Value ? write.Target : null;
     }
@@ -244,13 +290,17 @@ internal sealed class KeyIndex<TId> where TId : notnull
     private void Join(Entity member, KeyGroup<TId> group)
     {
         group.Add(member);
-        SingleCount += group.Count switch { 1 => 1, 2 => -1, _ => 0 };
+        _singleGroups += group.Count switch { 1 => 1, 2 => -1, _ => 0 };
     }
 
-    private void Leave(Entity member, KeyGroup<TId> group)
+    private void Leave(Entity member, Binding binding)
     {
+        if (binding.Group is not { } group) {
+            Singles.Remove(binding.Id);
+            return;
+        }
         group.Remove(member);
-        SingleCount += group.Count switch { 0 => -1, 1 => 1, _ => 0 };
+        _singleGroups += group.Count switch { 0 => -1, 1 => 1, _ => 0 };
         if (group.Count == 0 && group.Projection == default) Retire(group);
     }
 
@@ -259,26 +309,27 @@ internal sealed class KeyIndex<TId> where TId : notnull
 
     private bool CompleteRemoval(Entity member, Binding binding, Entity projection)
     {
-        var group = binding.Group;
-        Leave(member, group);
-        return projection != default && group.Projection == projection && Aggregator?.ShouldNotifyRemoval(binding) == true;
+        Leave(member, binding);
+        return projection != default && binding.Group!.Projection == projection && Aggregator?.ShouldNotifyRemoval(binding) == true;
     }
 
     private void Change(Entity entity, Sid<TId> previous, Sid<TId> current)
     {
-        if (!_keys.TryGetValue(entity, out var prior)) {
+        ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(_keys, entity);
+        if (Unsafe.IsNullRef(ref entry)) {
+            _revision++;
             if (_write is { Accepted: false } failed && failed.Member == entity) Register(entity).Publish(entity);
             return;
         }
-        var old = prior.Group;
-        var oldId = old.Id;
-        if (typeof(TId).IsPrimitive && Aggregator == null && _write == null && old.IsPrivateSingleton
-            && Groups.TryAdd(current.Value, new(old, entity))) {
-            Groups.Remove(oldId);
-            old.Id = current.Value;
+        var prior = entry;
+        var oldId = prior.Id;
+        if (typeof(TId).IsPrimitive && EqualityComparer<TId>.Default.Equals(oldId, current.Value)) return;
+        if (TryAddSingle(current.Value, entity)) {
+            entry = new(current.Value);
+            Leave(entity, prior);
             return;
         }
-        var previousProjection = old.Projection;
+        var previousProjection = prior.Group?.Projection ?? default;
         Binding binding;
         try {
             var next = Destination(entity, current.Value);
@@ -286,19 +337,19 @@ internal sealed class KeyIndex<TId> where TId : notnull
                 entity.Get<Sid<TId>>().RestoreKey(oldId);
                 return;
             }
-            if (next == old) return;
+            if (next == prior.Group) return;
             if (!typeof(TId).IsPrimitive && !IsCurrent(entity, prior.Revision)) {
                 Retire(next);
                 return;
             }
             Join(entity, next);
-            binding = _keys[entity] = new(next, ++_revision);
+            binding = _keys[entity] = new(next.Id, next, ++_revision);
         }
         catch {
             if (IsCurrent(entity, prior.Revision)) entity.Get<Sid<TId>>().RestoreKey(oldId);
             throw;
         }
-        Leave(entity, old);
+        Leave(entity, prior);
         Aggregator?.Changed(entity, previousProjection, prior.Revision, binding);
     }
 }

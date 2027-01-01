@@ -2,42 +2,11 @@ using System.Runtime.CompilerServices;
 
 namespace Sia.Reactive;
 
-internal readonly struct StateOwner
-{
-    private readonly Reconciler? _reconciler;
-    private readonly EntityReference _owner;
-    private readonly NodeIdentity _identity;
-
-    public StateOwner(Reconciler reconciler, Entity owner, NodeIdentity identity)
-    {
-        _reconciler = reconciler;
-        _owner = new(owner);
-        _identity = identity;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Entity Resolve(out Reconciler reconciler)
-    {
-        reconciler = _reconciler ?? throw new ObjectDisposedException(nameof(StateOwner));
-        if (!reconciler.World.IsOwnerThread) throw new InvalidOperationException(World.NotOwnerMessage);
-        return reconciler.IsCell(_owner, _identity)
-            ? _owner.GetUnchecked()
-            : throw new ObjectDisposedException(nameof(StateOwner));
-    }
-
-    public void Notify()
-    {
-        var owner = Resolve(out var reconciler);
-        reconciler.GuardStateMutation(owner);
-        reconciler.EnqueueDirty(owner);
-    }
-}
-
 public readonly struct StateRef<TState> : IEquatable<StateRef<TState>>
     where TState : struct
 {
     private readonly StateCells? _states;
-    private StateOwner Binding => (_states ?? throw new ObjectDisposedException(nameof(StateRef<TState>))).Owner;
+    private StateCells Binding => _states ?? throw new ObjectDisposedException(nameof(StateRef<TState>));
 
     internal StateRef(Reconciler reconciler, Entity owner)
     {

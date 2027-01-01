@@ -88,9 +88,10 @@
       <Script Id="advanced-reactive" Name="Reconcile"><![CDATA[
     using Sia.Reactive;
 
+    State<int> counter = default;
     var mount = world.Mount(
         CounterComponent.Definition,
-        new CounterProps("downloads", 1));
+        new CounterProps("downloads", 1, state => counter = state));
     world.FlushReactive();
 
     var firstEntity = default(Entity);
@@ -100,7 +101,7 @@
     }
     Console.WriteLine(firstEntity.Get<CounterValue>());
 
-    mount.GetState<int>().Update(static value => value + 4);
+    counter.Update(static value => value + 4);
     world.FlushReactive();
 
     var reconciledEntity = default(Entity);
@@ -119,7 +120,7 @@
     }
     Console.WriteLine("reactive output removed: " + !outputRemains);
 
-    public readonly record struct CounterProps(string Label, int Initial);
+    public readonly record struct CounterProps(string Label, int Initial, Action<State<int>> Bind);
     public readonly record struct CounterValue(string Label, int Value);
 
     [ReactiveComponent]
@@ -128,6 +129,7 @@
         public static ReactiveNode Render(in CounterProps props, ref Hooks hooks)
         {
             var count = hooks.UseState(props.Initial);
+            props.Bind(count);
             return Reactive.Entity(HList.From(
                 new CounterValue(props.Label, count.Value)));
         }
