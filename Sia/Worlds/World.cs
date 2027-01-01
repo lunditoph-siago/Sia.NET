@@ -177,6 +177,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             OnAddonRemoved = null;
             OnEntityHostAdded = null;
             OnEntityHostRemoved = null;
+            OnClearingHosts = null;
         }
         catch (Exception error) {
             result = result.Combine(Outcome<Exception>.Failure(error));

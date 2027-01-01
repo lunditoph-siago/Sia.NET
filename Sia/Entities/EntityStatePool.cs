@@ -9,7 +9,7 @@ internal sealed class EntityState
     public enum PublicationStatus : byte { Published, Staged, Creating, Queued, Provisional, RollingBack }
 
     [Flags]
-    private enum Flags : byte { Migrating = 1, ListenerCleanup = 2 }
+    private enum Flags : byte { Migrating = 1, ListenerCleanup = 2, Claimed = 4 }
     public enum ReleaseStatus : byte { None, Authorizing, Pending, Notifying, Removing }
 
     public EntityOwner? Owner { get; private set; }
@@ -32,6 +32,11 @@ internal sealed class EntityState
     public bool HasPendingListenerCleanup {
         get => (_flags & Flags.ListenerCleanup) != 0;
         set => _flags = value ? _flags | Flags.ListenerCleanup : _flags & ~Flags.ListenerCleanup;
+    }
+
+    public bool IsClaimed {
+        get => (_flags & Flags.Claimed) != 0;
+        set => _flags = value ? _flags | Flags.Claimed : _flags & ~Flags.Claimed;
     }
 
     public bool IsUnpublished => Publication is PublicationStatus.Staged or PublicationStatus.Creating or PublicationStatus.Queued;
@@ -172,6 +177,7 @@ internal sealed class EntityStatePool
     {
         ReleaseVersion++;
         state.EventSink = null;
+        state.IsClaimed = false;
         state.Publication = EntityState.PublicationStatus.Published;
         state.Publish(null, -1);
         if (state.Generation == uint.MaxValue || _retired) {

@@ -85,13 +85,14 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
         Entity output;
         if (entity is { IsValid: true } target) {
             var leaf = ctx.Root == typeof(EntityTerm<TList, UnitTerm>);
-            TList.HandleTypes(new DiffHandler(prev.Components, next.Components, target, ctx.IsUpdating ? ctx.Reconciler : null, leaf));
+            TList.HandleTypes(new DiffHandler(prev.Components, next.Components, target, ctx.Reconciler, ctx.IsUpdating, leaf));
             ctx.Advance();
             output = target;
         }
         else {
+            var index = ctx.GetMountSlot();
             output = ctx.Reconciler.CreateOutput(next.Components);
-            ctx.AttachSlot(ctx.NextSlotIndex, output, isOutput: true);
+            ctx.AttachSlot(index, output, isOutput: true);
         }
         var previousOutput = ctx.Output;
         ctx.Output = output;
@@ -103,7 +104,8 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
         }
     }
 
-    private readonly struct DiffHandler(in TList prev, in TList next, Entity target, Reconciler? owner, bool leaf)
+    private readonly struct DiffHandler(in TList prev, in TList next, Entity target, Reconciler owner,
+        bool updating, bool leaf)
         : IGenericTypeHandler
     {
         private readonly TList _prev = prev;
@@ -115,26 +117,27 @@ public readonly record struct EntityTerm<TList, TChildren>(TList Components, TCh
             ComponentOffset<T> offset = EntityIndexer<TList, T>.Offset;
             ref var prevComp = ref offset.Get(ref Unsafe.AsRef(in _prev));
             ref var nextComp = ref offset.Get(ref Unsafe.AsRef(in _next));
-            if (EqualityComparer<T>.Default.Equals(prevComp, nextComp)) return;
-            if (owner == null) {
-                _target.Set(nextComp);
-                return;
-            }
+            var equal = EqualityComparer<T>.Default.Equals(prevComp, nextComp);
+            ObjectDisposedException.ThrowIf(owner.IsRetired, owner);
+            if (equal) return;
             if (leaf && typeof(TList) == typeof(HList<T, EmptyHList>)
                 && _target.Host is WorldEntityHost<TList, ArrayEntityHost<TList>> host
                 && host.TrySetUnobserved(_target, nextComp)) return;
-            ref var previous = ref _target.GetOrNullRef<T>();
-            if (Unsafe.IsNullRef(ref previous)) {
-                owner.Changes.Record(_target, static (_, entity) => {
-                    if (entity.IsValid) entity.Remove<T>();
-                });
-            }
-            else {
-                owner.Changes.Record((Target: _target, Previous: previous), static (_, saved) => {
-                    if (saved.Target.IsValid) saved.Target.Set(saved.Previous);
-                });
+            if (updating) {
+                ref var previous = ref _target.GetOrNullRef<T>();
+                if (Unsafe.IsNullRef(ref previous)) {
+                    owner.Changes.Record(_target, static (_, entity) => {
+                        if (entity.IsValid) entity.Remove<T>();
+                    });
+                }
+                else {
+                    owner.Changes.Record((Target: _target, Previous: previous), static (_, saved) => {
+                        if (saved.Target.IsValid) saved.Target.Set(saved.Previous);
+                    });
+                }
             }
             _target.Set(nextComp);
+            ObjectDisposedException.ThrowIf(owner.IsRetired, owner);
         }
     }
 }

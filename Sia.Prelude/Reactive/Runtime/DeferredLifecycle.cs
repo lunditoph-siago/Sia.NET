@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace Sia.Reactive;
 
-internal interface IDeferredEffect : IEffectCleanup
+internal interface IDeferredEffect : IGraphEffect
 {
     long? Commit(Entity cell);
     void Rollback();

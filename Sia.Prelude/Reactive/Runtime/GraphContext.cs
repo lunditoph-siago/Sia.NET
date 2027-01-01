@@ -76,6 +76,7 @@ public ref struct GraphContext
             else {
                 MountRoot(next);
             }
+            ObjectDisposedException.ThrowIf(Reconciler.IsRetired, Reconciler);
         }
         catch (Exception error) {
             var mounting = !IsUpdating;
@@ -90,24 +91,25 @@ public ref struct GraphContext
     public void SetSlot(Entity entity)
     {
         var index = GetMountSlot();
+        CellSlot slot = default;
         if (entity.IsValid) {
-            for (var i = 0; i < _slots.Length; ++i) {
-                if (i != index && _slots[i].Entity == entity) {
-                    throw new InvalidOperationException("The entity already belongs to another slot.");
-                }
+            if (_slots[index].Entity == entity) {
+                _cursor++;
+                return;
             }
-            if (Changes?.IsRetiring(entity) == true) {
-                throw new InvalidOperationException("The entity is already scheduled for release.");
+            if (!Reconciler.TryClaimSlot(entity, out slot)) {
+                throw new InvalidOperationException("The entity is already owned or being released.");
             }
         }
-        WriteSlot(index, new CellSlot(entity));
+        WriteSlot(index, slot);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal readonly int GetMountSlot()
     {
+        ObjectDisposedException.ThrowIf(Reconciler.IsRetired, Reconciler);
         ref var slot = ref _slots[_cursor];
-        if (!IsUpdating && slot.Entity != default) {
+        if (!IsUpdating && slot.Occupied) {
             throw new InvalidOperationException("The reactive slot is already occupied.");
         }
         return _cursor;
@@ -116,8 +118,8 @@ public ref struct GraphContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void AttachSlot(int index, Entity entity, bool isOutput = false)
     {
-        var slot = new CellSlot(entity) { IsOutput = isOutput };
-        if (!IsUpdating && _slots[index].Entity != default) ThrowSlotClaimed(slot);
+        var slot = new CellSlot(entity) { CleanupIndex = isOutput ? CellSlot.Output : 0 };
+        if (!IsUpdating && _slots[index].Occupied) ThrowSlotClaimed(slot);
         WriteSlot(index, slot);
     }
 

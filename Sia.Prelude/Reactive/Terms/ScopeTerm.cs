@@ -47,7 +47,9 @@ public readonly record struct ScopeTerm<TCtx, TChildren>(TCtx Value, TChildren C
         {
             ref var node = ref provider.GetUnchecked<ContextNode<TCtx>>();
             scope = node.Scope;
-            if (!EqualityComparer<TCtx>.Default.Equals(node.Value, next.Value)) {
+            var equal = EqualityComparer<TCtx>.Default.Equals(node.Value, next.Value);
+            ObjectDisposedException.ThrowIf(ctx.Reconciler.IsRetired, ctx.Reconciler);
+            if (!equal) {
                 ctx.Changes?.Record((scope, node.Value),
                     static (_, saved) => saved.scope.ProviderSlot.GetUnchecked<ContextNode<TCtx>>().Value = saved.Value,
                     commit: static (owner, saved) => saved.scope.InvalidateConsumers(owner));

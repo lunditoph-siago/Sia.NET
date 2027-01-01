@@ -207,7 +207,9 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
                 if (entry.Stamp == stamp) ThrowDuplicateKey(key);
                 if (context.TryReuseCell(cell)) {
                     entry.Stamp = stamp;
-                    if (!cell.GetUnchecked<TSpec>().Equals(item.Props)) {
+                    var equal = cell.GetUnchecked<TSpec>().Equals(item.Props);
+                    ObjectDisposedException.ThrowIf(context.Reconciler.IsRetired, context.Reconciler);
+                    if (!equal) {
                         if (changes == null) context.Reconciler.UpdateMount(cell, item.Props);
                         else {
                             pending ??= BeginUpdates<TSpec>(changes);

@@ -188,11 +188,15 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     public Entity Create(in TEntity initial, out Entity acquired)
         => Create(initial, out acquired, fromStorage: false);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Entity CreateClaimed(in TEntity initial, out Entity acquired)
+        => Create(initial, out acquired, fromStorage: false, claim: true);
+
     Entity IWorldEntityHost<TEntity>.CreateFromStorage(in TEntity initial)
         => Create(initial, out _, fromStorage: true);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity Create(in TEntity initial, out Entity acquired, bool fromStorage, bool notify = true)
+    private Entity Create(in TEntity initial, out Entity acquired, bool fromStorage, bool notify = true, bool claim = false)
     {
         if (!World.IsOwnerThread) World.ThrowNotOwner();
         var value = initial;
@@ -201,12 +205,13 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         if (ManagedHost is { } managed && TEntity.IsStandard && managed.TryReserveRowWithinCapacity(out var slot)) {
             var entity = managed.AddRowWithinCapacity(World.EntityStates.Rent(), value, slot, Owner);
             acquired = entity;
+            if (claim) entity.GetStateUnchecked().IsClaimed = true;
             World.Count++;
             if (!notify) entity.GetStateUnchecked().Publication = EntityState.PublicationStatus.Staged;
             else if (HasCreationObservers) NotifyRow(entity);
             return entity;
         }
-        return CreateAndNotify(value, out acquired, fromStorage, notify);
+        return CreateAndNotify(value, out acquired, fromStorage, notify, claim);
 
         void NotifyRow(Entity entity)
         {
@@ -224,7 +229,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             }
         }
 
-        Entity CreateAndNotify(in TEntity value, out Entity acquired, bool fromStorage, bool notify)
+        Entity CreateAndNotify(in TEntity value, out Entity acquired, bool fromStorage, bool notify, bool claim)
         {
             World.BeginHostOperation();
             Exception? failure = null;
@@ -235,6 +240,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                     ? ((IEntityRows<TEntity>)InnerHost).CreateRow(value)
                     : CreateThroughOverride(value, out pending, out admissionFailure);
                 acquired = entity;
+                if (claim) entity.GetStateUnchecked().IsClaimed = true;
                 try {
                     if (pending == default) PublishCreated(entity, notify);
                     else if (ReferenceEquals(pending.Host, InnerHost)) PublishCreated(pending, notify);

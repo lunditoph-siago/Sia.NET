@@ -29,14 +29,6 @@ internal sealed class ExpansionChanges(Reconciler owner)
 
     public int Count { get; private set; }
 
-    public bool IsRetiring(Entity entity)
-    {
-        for (var i = 0; i < Count; ++i) {
-            if (_entries[i] is Change<Replacement> change && change.State.Previous.Entity == entity) return true;
-        }
-        return false;
-    }
-
     public void ReplaceSlot(CellSlot[] slots, int index, CellSlot next)
     {
         var previous = slots[index];

@@ -6,7 +6,17 @@ public struct CellSlot
 {
     private readonly EntityState? _state;
     private readonly uint _generation;
-    internal bool IsOutput { readonly get; init; }
+    internal const int Output = -1;
+    internal int CleanupIndex { readonly get; init; }
+    internal readonly bool IsOutput => CleanupIndex == Output;
+    internal readonly bool Occupied => _state != null;
+
+    internal CellSlot(EntityState state, int cleanupIndex)
+    {
+        _state = state;
+        _generation = state.Generation;
+        CleanupIndex = cleanupIndex;
+    }
 
     public CellSlot(Entity entity = default)
     {
@@ -19,7 +29,13 @@ public struct CellSlot
 
     public Entity Entity {
         readonly get => _state is { Owner: not null } state && state.Generation == _generation ? new(state) : default;
-        set => this = new(value) { IsOutput = IsOutput };
+        set {
+            if (value == Entity) return;
+            if (CleanupIndex != 0 || (_state is { IsClaimed: true } state && state.Generation == _generation)) {
+                throw new InvalidOperationException("Use GraphContext.SetSlot to replace an owned entity.");
+            }
+            this = new(value);
+        }
     }
 }
 

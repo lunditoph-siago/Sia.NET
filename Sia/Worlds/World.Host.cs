@@ -73,6 +73,7 @@ public partial class World
 
     public event Action<IReactiveEntityHost>? OnEntityHostAdded;
     public event Action<IReactiveEntityHost>? OnEntityHostRemoved;
+    internal event Action<World>? OnClearingHosts;
 
     public IReadOnlyList<IReactiveEntityHost> Hosts => _hosts;
     IReadOnlyList<IEntityHost> IEntityQuery.Hosts => _hosts;
@@ -416,12 +417,12 @@ public partial class World
         var hosts = _hosts.ToArray();
         _clearingHosts = true;
         try {
+            var result = NotifyObservers(OnClearingHosts, this, Outcome<Exception>.Success);
             _hostPages = [];
             _hostKeys.Clear();
             _hosts.Clear();
             Version++;
             InvalidateBatchObservers();
-            var result = Outcome<Exception>.Success;
             foreach (var host in hosts) {
                 if (host is IWorldEntityHost wrapper) wrapper.RegistrationIndex = -1;
                 result = NotifyObservers(OnEntityHostRemoved, host, result);

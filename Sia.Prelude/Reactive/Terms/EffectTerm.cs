@@ -15,7 +15,9 @@ public interface IEffectCleanup
 
 public readonly record struct EffectNode(IEffectCleanup Cleanup);
 
-public sealed class EffectState<TEffect>(TEffect effect) : IEffectCleanup
+internal interface IGraphEffect : IEffectCleanup;
+
+public sealed class EffectState<TEffect>(TEffect effect) : IGraphEffect
     where TEffect : struct, IEffect<TEffect>
 {
     private TEffect _current = effect;
