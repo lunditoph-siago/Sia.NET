@@ -55,7 +55,9 @@ public ref struct GraphContext(
             }
         }
         catch (Exception error) {
-            Rollback(error);
+            var result = Reconciler.Changes.Finish(Outcome<Exception>.Failure(error));
+            if (Root == null) result = ReleaseSlots(Reconciler, _slots, 0, _slots.Length, result);
+            result.ThrowFailure();
         }
     }
 
@@ -93,13 +95,6 @@ public ref struct GraphContext(
                 .Attempt((owner: Reconciler, node), static (in item) => item.owner.DestroySlot(item.node))
                 .ThrowFailure();
         }
-    }
-
-    private readonly void Rollback(Exception error)
-    {
-        var result = Reconciler.Changes.Finish(Outcome<Exception>.Failure(error));
-        if (Root == null) result = ReleaseSlots(Reconciler, _slots, 0, _slots.Length, result);
-        result.ThrowFailure();
     }
 
     private static Outcome<Exception> ReleaseSlots(Reconciler owner, CellSlot[] slots, int start, int end,
