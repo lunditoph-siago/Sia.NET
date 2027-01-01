@@ -10,7 +10,7 @@ public sealed class ScheduleRegistry
         public int Version => registry.Version;
 
         public void TickSystem(int index, WorldContext context)
-            => registry.RuntimeOrder[index].Tick(context.Cancellation);
+            => registry.RuntimeOrder[index].Execute(context);
     }
 
     internal ScheduleRegistry(ScheduleLabel label)

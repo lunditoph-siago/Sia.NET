@@ -56,7 +56,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     public World World { get; }
     public TInnerHost InnerHost { get; }
     public Type EntityType => InnerHost.EntityType;
-    public EntityDescriptor Descriptor => InnerHost.Descriptor;
+    public EntityDescriptor Descriptor => ManagedHost is { } managed ? managed.Descriptor : InnerHost.Descriptor;
     public int Capacity => InnerHost.Capacity;
     public int Count => ManagedHost is { } managed ? managed.Storage.Count : InnerHost.Count;
     public int Version => InnerHost.Version;
@@ -898,7 +898,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
 
     public Span<Entity> UnsafeGetEntitySpan() => InnerHost.UnsafeGetEntitySpan();
     public bool TryGetSequentialBytes(out Span<byte> bytes)
-        => InnerHost.TryGetSequentialBytes(out bytes);
+        => ManagedHost is { } managed
+            ? managed.TryGetSequentialBytes(out bytes)
+            : InnerHost.TryGetSequentialBytes(out bytes);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TEntity GetOwnedRef(Entity entity)

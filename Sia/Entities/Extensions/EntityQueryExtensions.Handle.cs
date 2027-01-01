@@ -20,34 +20,37 @@ public static partial class EntityQueryExtensions
         if (count == 0) {
             return;
         }
-        runner.Run(count, new HandleData(query, handler),
-            static (in HandleData data, (int, int) range) => {
-                var hosts = data.Query.Hosts;
-                var handler = data.Handler;
-                var (from, to) = range;
-                var remaining = to - from;
-                for (var index = 0; ; index++) {
-                    var host = hosts[index];
-                    var count = host.Count;
-                    if (count < 0) ThrowNegativeHostCount();
-                    // A partition starting at the end of a host still visits its empty tail.
-                    if (from > count) {
-                        from -= count;
-                        continue;
-                    }
+        var data = new HandleData(query, handler);
+        if (runner is CurrentThreadRunner) Visit(data, (0, count));
+        else runner.Run(count, data, Visit, barrier);
 
-                    var take = Math.Min(remaining, count - from);
-                    HostVersionGuard version = default;
-                    version.Capture(host);
-                    handler(host, from, from + take);
-                    version.Check(host);
-
-                    remaining -= take;
-                    if (remaining == 0) return;
-                    from = 0;
+        static void Visit(in HandleData data, (int, int) range)
+        {
+            var hosts = data.Query.Hosts;
+            var handler = data.Handler;
+            var (from, to) = range;
+            var remaining = to - from;
+            for (var index = 0; ; index++) {
+                var host = hosts[index];
+                var count = host.Count;
+                if (count < 0) ThrowNegativeHostCount();
+                // A partition starting at the end of a host still visits its empty tail.
+                if (from > count) {
+                    from -= count;
+                    continue;
                 }
-            },
-            barrier);
+
+                var take = Math.Min(remaining, count - from);
+                HostVersionGuard version = default;
+                version.Capture(host);
+                handler(host, from, from + take);
+                version.Check(host);
+
+                remaining -= take;
+                if (remaining == 0) return;
+                from = 0;
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -60,34 +63,37 @@ public static partial class EntityQueryExtensions
         if (count == 0) {
             return;
         }
-        runner.Run(count, new HandleData<TData>(query, userData, handler),
-            static (in HandleData<TData> data, (int, int) range) => {
-                var hosts = data.Query.Hosts;
-                var handler = data.Handler;
-                var userData = data.UserData;
-                var (from, to) = range;
-                var remaining = to - from;
-                for (var index = 0; ; index++) {
-                    var host = hosts[index];
-                    var count = host.Count;
-                    if (count < 0) ThrowNegativeHostCount();
-                    if (from > count) {
-                        from -= count;
-                        continue;
-                    }
+        var data = new HandleData<TData>(query, userData, handler);
+        if (runner is CurrentThreadRunner) Visit(data, (0, count));
+        else runner.Run(count, data, Visit, barrier);
 
-                    var take = Math.Min(remaining, count - from);
-                    HostVersionGuard version = default;
-                    version.Capture(host);
-                    handler(host, userData, from, from + take);
-                    version.Check(host);
-
-                    remaining -= take;
-                    if (remaining == 0) return;
-                    from = 0;
+        static void Visit(in HandleData<TData> data, (int, int) range)
+        {
+            var hosts = data.Query.Hosts;
+            var handler = data.Handler;
+            var userData = data.UserData;
+            var (from, to) = range;
+            var remaining = to - from;
+            for (var index = 0; ; index++) {
+                var host = hosts[index];
+                var count = host.Count;
+                if (count < 0) ThrowNegativeHostCount();
+                if (from > count) {
+                    from -= count;
+                    continue;
                 }
-            },
-            barrier);
+
+                var take = Math.Min(remaining, count - from);
+                HostVersionGuard version = default;
+                version.Capture(host);
+                handler(host, userData, from, from + take);
+                version.Check(host);
+
+                remaining -= take;
+                if (remaining == 0) return;
+                from = 0;
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

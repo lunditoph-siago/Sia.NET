@@ -1088,20 +1088,19 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         slots.Sort(static (a, b) => CompareTreeOrder(
             a.OwnerCell, a.SlotIndex, b.OwnerCell, b.SlotIndex));
 
-        SystemChain.Entry?[] entries = slots.Count == 0 ? [] : new SystemChain.Entry?[slots.Count];
+        SystemChain.Entry[] entries = slots.Count == 0 ? [] : new SystemChain.Entry[slots.Count];
         var sortedSlots = CollectionsMarshal.AsSpan(slots);
         for (var i = 0; i < sortedSlots.Length; i++) {
             entries[i] = sortedSlots[i].Entry;
         }
-        var order = Planner.PlanOrder(entries);
-        SystemChain.Entry[] planEntries = order.IsEmpty ? [] : new SystemChain.Entry[order.Length];
-        SystemStage[] runtimes = order.IsEmpty ? [] : new SystemStage[order.Length];
+        var plan = Planner.Plan(ImmutableCollectionsMarshal.AsImmutableArray(entries), out var order);
+        int SlotIndex(int i) => order.IsDefault ? i : order[i];
+
+        SystemStage[] runtimes = entries.Length == 0 ? [] : new SystemStage[entries.Length];
         var built = 0;
         try {
-            while (built < order.Length) {
-                var index = order[built];
-                var slot = slots[index];
-                planEntries[built] = entries[index].GetValueOrDefault();
+            while (built < runtimes.Length) {
+                var slot = slots[SlotIndex(built)];
                 runtimes[built] = slot.Runtime ??
                     new SystemStage(World, new ExecutionPlan(ImmutableArray.Create(slot.Entry)));
                 built++;
@@ -1111,19 +1110,18 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         catch (Exception error) {
             var result = Outcome<Exception>.Failure(error);
             for (var i = built - 1; i >= 0; i--) {
-                if (registry.ScopeCount == 0 || slots[order[i]].Runtime == null) {
+                if (registry.ScopeCount == 0 || slots[SlotIndex(i)].Runtime == null) {
                     result = ReleaseRuntime(runtimes[i], result);
                 }
             }
             result.ThrowFailure();
         }
-        for (var i = 0; i < order.Length; i++) {
-            var index = order[i];
+        for (var i = 0; i < runtimes.Length; i++) {
+            var index = SlotIndex(i);
             var slot = slots[index];
             if (slot.Runtime == null) slots[index] = slot with { Runtime = runtimes[i] };
         }
-        registry.Publish(new ExecutionPlan(ImmutableCollectionsMarshal.AsImmutableArray(planEntries), order),
-            ImmutableCollectionsMarshal.AsImmutableArray(runtimes));
+        registry.Publish(plan, ImmutableCollectionsMarshal.AsImmutableArray(runtimes));
     }
 
     private Outcome<Exception> ReleaseRuntime(SystemStage runtime, Outcome<Exception> result)

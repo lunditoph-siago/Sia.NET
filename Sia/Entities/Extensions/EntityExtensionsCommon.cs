@@ -6,7 +6,7 @@ namespace Sia;
 
 internal static class EntityExtensionsCommon
 {
-    public const int MinimumManagedSliceLength = 12;
+    public const int MinimumManagedSliceLength = 8;
 
     public ref struct ManagedRows(IEntityHost host) : IGenericStructTypeHandler<IHList>
     {
