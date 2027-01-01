@@ -14,6 +14,8 @@ internal interface IWorldEntityHost : IReactiveEntityHost
     bool HasForeignStorage { get; }
     bool HasMigrationObservers { get; }
     void AfterRelease(Entity entity, Action callback);
+    bool HasCreationObserversExcept(IEntityIndex index);
+    void NotifyCreated(Entity entity);
 }
 
 internal interface IWorldEntityHost<TEntity> : IWorldEntityHost where TEntity : struct, IHList
@@ -355,10 +357,10 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     void IDeserializingEntityHost.Discard(Entity entity)
     {
         var state = GetEntityState(entity);
-        state.Move = EntityState.MoveStatus.None;
         state.Release = EntityState.ReleaseStatus.Removing;
         try {
             InnerHost.Release(entity);
+            if (entity.IsValid) throw new InvalidOperationException("The storage did not release its row.");
         }
         finally {
             if (entity.References(state)) state.Release = EntityState.ReleaseStatus.None;
@@ -368,6 +370,12 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             }
         }
     }
+
+    bool IWorldEntityHost.HasCreationObserversExcept(IEntityIndex index)
+        => Owner.Indexes is not [var attached] || attached != index || OnEntityCreated is not { HasSingleTarget: true }
+            || World.Dispatcher.MayHaveReferenceListeners || World.Actor is not null;
+
+    void IWorldEntityHost.NotifyCreated(Entity entity) => NotifyCreated(entity);
 
     private void NotifyCreated(Entity entity)
     {

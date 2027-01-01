@@ -12,11 +12,11 @@ public static class EntityWorldContextExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Execute<TCommand>(this Entity entity, in TCommand command)
         where TCommand : ICommand
-        => EntityWorldOwner.Require(entity).Execute(entity, command);
+        => EntityWorldOwner.Require(entity).Execute(entity, command, owned: true);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Execute<TComponent, TCommand>(
         this Entity entity, ref TComponent component, in TCommand command)
         where TCommand : ICommand<TComponent>
-        => EntityWorldOwner.Require(entity).Execute(entity, ref component, command);
+        => EntityWorldOwner.Require(entity).Execute(entity, ref component, command, owned: true);
 }

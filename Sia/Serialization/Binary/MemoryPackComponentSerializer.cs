@@ -8,7 +8,6 @@ namespace Sia.Serialization.Binary;
 
 public struct MemoryPackComponentSerializer() : IComponentSerializer
 {
-    internal Entity Source;
     private MemoryPackWriterOptionalState? _writerState;
     private MemoryPackReaderOptionalState? _readerState;
     private Dictionary<EntityId, Entity>? _entityMap;
@@ -96,6 +95,11 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
     public bool Serialize<TBufferWriter, TComponent>(
         ref TBufferWriter writer, in TComponent component)
         where TBufferWriter : IBufferWriter<byte>
+        => Serialize(ref writer, component, default);
+
+    internal bool Serialize<TBufferWriter, TComponent>(
+        ref TBufferWriter writer, in TComponent component, Entity source)
+        where TBufferWriter : IBufferWriter<byte>
     {
         try {
             if (FormatterType<TComponent>.Binary is { } binary) {
@@ -108,7 +112,7 @@ public struct MemoryPackComponentSerializer() : IComponentSerializer
                     if (component == null) return true;
                 }
                 var custom = (IBinaryComponent)(object)component!;
-                return custom.Write(ref this, ref writer, binary == typeof(TComponent) ? Source : default);
+                return custom.Write(ref this, ref writer, binary == typeof(TComponent) ? source : default);
             }
             if (UsesUnmanagedFormatter<TComponent>()) {
                 var size = Unsafe.SizeOf<TComponent>();

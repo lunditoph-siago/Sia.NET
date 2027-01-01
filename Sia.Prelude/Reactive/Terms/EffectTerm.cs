@@ -90,7 +90,11 @@ public readonly record struct EffectTerm<TEffect>(TEffect Effect)
             return;
         }
         var state = (EffectState<TEffect>)effectNode.GetUnchecked<EffectNode>().Cleanup;
-        state.Reconcile(next.Effect);
+        if (context.Changes is { } changes) {
+            changes.Record((state, next.Effect),
+                commit: static (_, update) => update.state.Reconcile(update.Effect));
+        }
+        else state.Reconcile(next.Effect);
         context.Advance();
     }
 }

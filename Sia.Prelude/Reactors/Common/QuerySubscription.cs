@@ -297,24 +297,23 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
         {
             _handler = handler;
             Attach(
-                entity => _handler.Add(entity, null).Publish(entity),
+                entity => _handler.Add(entity, null, defer: false).Publish(entity),
                 entity => _handler.Remove(entity, null, defer: false).Publish(entity));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IndexChange Add(Entity entity, IReactiveEntityHost? source)
+        public IndexChange Add(Entity entity, IReactiveEntityHost? source, bool defer)
         {
             if (_disposed || source is not null && IndexOfHost(source) >= 0) return default;
             GetPendingEntities()?.Remove(entity);
-            return _handler.Add(entity, source);
+            return _handler.Add(entity, source, defer);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public IndexChange Remove(Entity entity, IReactiveEntityHost? destination, bool defer)
         {
             if (_disposed || destination is not null && IndexOfHost(destination) >= 0) return default;
-            if (GetPendingEntities() is { } pending
-                && (destination is null ? pending.Remove(entity) : pending.Contains(entity))) return default;
+            if (destination is null) GetPendingEntities()?.Remove(entity);
             return _handler.Remove(entity, destination, defer);
         }
     }
@@ -328,7 +327,7 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
 
     private void HandleRemoved(Entity entity)
     {
-        if (_disposed || GetPendingEntities()?.Remove(entity) == true) return;
+        if (_disposed || GetPendingEntities()?.Remove(entity) == true && this is not IEntityIndex) return;
         if (!WorldEntityOwner.IsCreationPending(entity, this)) _handlers.Removed(entity);
     }
 
@@ -339,7 +338,7 @@ public class QuerySubscription : IDisposable, IEntityRemovalObserver
     }
 
     private bool LeavesQuery(Entity entity, IReactiveEntityHost destination)
-        => IndexOfHost(destination) < 0 && GetPendingEntities()?.Contains(entity) != true
+        => IndexOfHost(destination) < 0 && (this is IEntityIndex || GetPendingEntities()?.Contains(entity) != true)
             && !WorldEntityOwner.IsCreationPending(entity, this);
 
     private void HandleMovedIn(Entity entity, IReactiveEntityHost source)

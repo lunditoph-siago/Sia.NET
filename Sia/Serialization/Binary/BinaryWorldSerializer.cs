@@ -13,21 +13,25 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     where TComponentSerializer : IComponentSerializer, new()
 {
     private unsafe struct EntitySerializationHandler<TBufferWriter>(
-        TComponentSerializer* serializer, TBufferWriter* writer) : IRefGenericHandler<IHList>
+        TComponentSerializer* serializer, TBufferWriter* writer, Entity entity) : IRefGenericHandler<IHList>
         where TBufferWriter : IBufferWriter<byte>
     {
         private struct HeadHandler(
-            TComponentSerializer* serializer, TBufferWriter* writer) : IRefGenericHandler
+            TComponentSerializer* serializer, TBufferWriter* writer, Entity entity) : IRefGenericHandler
         {
             public void Handle<T>(ref T component)
             {
-                if (!(*serializer).Serialize(ref *writer, component)) {
+                var written = typeof(TComponentSerializer) == typeof(MemoryPackComponentSerializer)
+                    ? Unsafe.As<TComponentSerializer, MemoryPackComponentSerializer>(ref *serializer)
+                        .Serialize(ref *writer, component, entity)
+                    : (*serializer).Serialize(ref *writer, component);
+                if (!written) {
                     throw new InvalidDataException($"Could not serialize component {typeof(T)}.");
                 }
             }
         }
 
-        private HeadHandler _headHandler = new(serializer, writer);
+        private HeadHandler _headHandler = new(serializer, writer, entity);
 
         public void Handle<T>(ref T value)
             where T : IHList
@@ -97,14 +101,21 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
     public static unsafe void Serialize<TBufferWriter>(ref TBufferWriter writer, World world)
         where TBufferWriter : IBufferWriter<byte>
     {
+        if (world.HostCallbackDepth != 0 || world.HasUnfinishedDisposals) {
+            foreach (var host in world.Hosts) {
+                foreach (var entity in host) {
+                    if (entity.GetStateUnchecked().Move == EntityState.MoveStatus.Staged) {
+                        throw new InvalidOperationException(EntityState.UnpublishedMessage);
+                    }
+                }
+            }
+        }
         var serializer = new TComponentSerializer();
         Span<byte> intSpan = stackalloc byte[4];
         var result = Outcome<Exception>.Success;
 
         try {
             fixed (TBufferWriter* writerPtr = &writer) {
-                var entitySerializer = new EntitySerializationHandler<TBufferWriter>(&serializer, writerPtr);
-
                 foreach (var host in world.Hosts) {
                     if (host.Count == 0) {
                         continue;
@@ -121,10 +132,7 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
                         }
                     }
                     foreach (var entity in host) {
-                        if (typeof(TComponentSerializer) == typeof(MemoryPackComponentSerializer)) {
-                            Unsafe.As<TComponentSerializer, MemoryPackComponentSerializer>(ref serializer).Source = entity;
-                        }
-                        entity.GetHList(entitySerializer);
+                        entity.GetHList(new EntitySerializationHandler<TBufferWriter>(&serializer, writerPtr, entity));
                     }
                 }
             }
@@ -233,18 +241,14 @@ public class BinaryWorldSerializer<THostHeaderSerializer, TComponentSerializer> 
         for (var b = blocks.Count - 1; b >= 0; b--) {
             var batch = blocks[b];
             for (var i = batch.Notified - 1; i >= 0; i--) {
-                result = result.Attempt(staged[batch.Start + i],
-                    static (in entity) => entity.Host?.Release(entity));
+                result = world.RollbackImport(staged[batch.Start + i], registrations, result);
             }
         }
         for (var b = blocks.Count - 1; b >= 0; b--) {
             var batch = blocks[b];
             var count = Math.Min(batch.Count, staged.Count - batch.Start);
             for (var i = count - 1; i >= batch.Notified; i--) {
-                result = result.Attempt(staged[batch.Start + i], static (in entity) => {
-                    if (entity.Host is IDeserializingEntityHost host) host.Discard(entity);
-                    else entity.Host?.Release(entity);
-                });
+                result = world.RollbackImport(staged[batch.Start + i], registrations, result);
             }
         }
         while (registrations != null && registrations.TryPop(out var registration)) {

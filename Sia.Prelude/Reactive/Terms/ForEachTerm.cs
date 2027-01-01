@@ -162,9 +162,21 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             reconciler.DestroySlot(entry.Cell);
             return;
         }
-        changes.Record((ByKey, key, entry),
-            static (_, saved) => saved.ByKey[saved.key] = saved.entry,
+        changes.Record((Index: this, key, entry),
+            static (owner, saved) => saved.Index.Attach(owner, saved.key, saved.entry),
             commit: static (owner, saved) => owner.DestroySlot(saved.entry.Cell));
+    }
+
+    private void Attach(Reconciler owner, TKey key, Entry entry)
+    {
+        try {
+            ByKey[key] = entry;
+        }
+        catch (Exception error) {
+            Outcome<Exception>.Failure(error)
+                .Attempt((owner, entry.Cell), static (in item) => item.owner.DestroySlot(item.Cell))
+                .ThrowFailure();
+        }
     }
 
     void IRecyclableForEachCleanup.Reset()
@@ -238,22 +250,12 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             context.Schedule,
             context.Scope,
             context.Output);
-        try {
-            ByKey[item.Key] = new Entry { Cell = created, Stamp = stamp };
-        }
-        catch (Exception error) {
-            Outcome<Exception>.Failure(error)
-                .Attempt((context.Reconciler, created), static (in saved) => saved.Reconciler.DestroySlot(saved.created))
-                .ThrowFailure();
-        }
-        changes?.Record((ByKey, item.Key, created), static (owner, saved) => {
-            try {
-                saved.ByKey.Remove(saved.Key);
-            }
-            finally {
-                owner.DestroySlot(saved.created);
-            }
-        });
+        Attach(context.Reconciler, item.Key, new Entry { Cell = created, Stamp = stamp });
+        changes?.Record((ByKey, item.Key, created), static (owner, saved) =>
+            Outcome<Exception>.Success
+                .Attempt((saved.ByKey, saved.Key), static (in item) => item.ByKey.Remove(item.Key))
+                .Attempt((owner, saved.created), static (in item) => item.owner.DestroySlot(item.created))
+                .ThrowIfFailed());
     }
 }
 

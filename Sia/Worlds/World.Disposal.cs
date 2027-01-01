@@ -2,18 +2,41 @@ namespace Sia;
 
 public partial class World
 {
-    private sealed record PendingRelease(World World, Entity Entity) : IDisposable
+    private sealed record PendingRelease(World World, Entity Entity, HostRegistration? Registration = null) : IDisposable
     {
         public void Dispose()
         {
-            if (Entity.Host is not { } host) return;
-            var state = Entity.GetStateUnchecked();
-            if (state.IsTransitioning || state.Move != EntityState.MoveStatus.None) {
-                World.DeferDisposal(this);
-                return;
+            var result = Outcome<Exception>.Success;
+            if (Entity.Host is { } host) {
+                var state = Entity.GetStateUnchecked();
+                if (state.Releasing || state.NotifyingMigration
+                    || state.Move is EntityState.MoveStatus.Pending or EntityState.MoveStatus.MovedOut) {
+                    World.DeferDisposal(this);
+                    return;
+                }
+                World.BeginHostCallback();
+                result = Release(host, Entity, result)
+                    .Attempt(World, static (in world) => world.EndHostCallback(null));
             }
-            host.Release(Entity);
+            result.Attempt(this, static (in pending) => pending.Complete()).ThrowIfFailed();
         }
+
+        public void Complete()
+        {
+            if (Entity.Host is IWorldEntityHost pending && Entity.GetStateUnchecked().Releasing) {
+                pending.AfterRelease(Entity, Complete);
+            }
+            else if (Entity.IsValid) World.DeferDisposal(this);
+            else if (Registration is { } added) World.RollbackHost(added, Outcome<Exception>.Success).ThrowIfFailed();
+        }
+
+        public static Outcome<Exception> Release(IEntityHost host, Entity entity, Outcome<Exception> result)
+            => result.Attempt((host, entity), static (in item) => {
+                if (item.entity.GetStateUnchecked().Move == EntityState.MoveStatus.Staged) {
+                    ((IDeserializingEntityHost)item.host).Discard(item.entity);
+                }
+                else item.host.Release(item.entity);
+            });
     }
 
     private sealed record PendingAddon(World World, ISystem System, AddonOwner Owner, int Index, long Version) : IDisposable
@@ -36,6 +59,21 @@ public partial class World
     public bool HasUnfinishedDisposals => _pendingDisposals != null || _retryingDisposals;
 
     internal void DeferRelease(Entity entity) => DeferDisposal(new PendingRelease(this, entity));
+
+    internal Outcome<Exception> RollbackImport(Entity entity, Stack<HostRegistration>? registrations, Outcome<Exception> result)
+    {
+        if (entity.Host is not { } host) return result;
+        result = PendingRelease.Release(host, entity, result);
+        if (!entity.IsValid) return result;
+
+        HostRegistration? registration = null;
+        if (registrations != null && host is IWorldEntityHost owner) {
+            var added = new HostRegistration(owner.RegistrationIndex, owner);
+            if (registrations.Contains(added)) registration = added;
+        }
+        new PendingRelease(this, entity, registration).Complete();
+        return result;
+    }
 
     internal void DeferDisposal(IDisposable resource, Scheduler? scheduler = null)
     {

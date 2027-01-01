@@ -214,8 +214,12 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Execute<TCommand>(Entity target, in TCommand command)
         where TCommand : ICommand
+        => Execute(target, command, owned: false);
+
+    internal void Execute<TCommand>(Entity target, in TCommand command, bool owned)
+        where TCommand : ICommand
     {
-        using var operation = BeginCommand(target);
+        using var operation = BeginCommand(target, owned);
         command.Execute(this, target);
         Dispatcher.Publish(target, command);
     }
@@ -224,18 +228,23 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     public void Execute<TComponent, TCommand>(
         Entity target, ref TComponent component, in TCommand command)
         where TCommand : ICommand<TComponent>
+        => Execute(target, ref component, command, owned: false);
+
+    internal void Execute<TComponent, TCommand>(
+        Entity target, ref TComponent component, in TCommand command, bool owned)
+        where TCommand : ICommand<TComponent>
     {
-        using var operation = BeginCommand(target);
+        using var operation = BeginCommand(target, owned);
         command.Execute(this, target, ref component);
         Dispatcher.Publish(target, command);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private LifecycleScope BeginCommand(Entity target)
+    private LifecycleScope BeginCommand(Entity target, bool owned)
     {
         if (!IsOwnerThread) throw new InvalidOperationException(NotOwnerMessage);
         ObjectDisposedException.ThrowIf(IsDisposed, this);
-        if (EntityWorldOwner.TryGet(target) is { } owner) {
+        if ((owned ? this : EntityWorldOwner.TryGet(target)) is { } owner) {
             if (owner != this) {
                 throw new ArgumentException("The entity belongs to a different world.", nameof(target));
             }

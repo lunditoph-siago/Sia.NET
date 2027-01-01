@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Sia.Reactors;
 
@@ -16,14 +15,7 @@ public class Mapper<TId> : ReactorBase, IReadOnlyDictionary<TId, Entity>
 
     public Entity this[TId key] {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get {
-            var index = _index ?? throw new KeyNotFoundException();
-            if (typeof(TId).IsPrimitive) {
-                ref var member = ref CollectionsMarshal.GetValueRefOrNullRef(index.Singles, key);
-                if (!Unsafe.IsNullRef(ref member)) return member;
-            }
-            return index.FindGroup(key) is { Count: 1 } group ? group.First : throw new KeyNotFoundException();
-        }
+        get => TryGetValue(key, out var value) ? value : throw new KeyNotFoundException();
     }
 
     public override void OnInitialize(World world)
