@@ -60,8 +60,9 @@ public readonly record struct ComponentTerm<TProps>(
             Mount(next, ref context);
             return;
         }
-        if (!EqualityComparer<TProps>.Default.Equals(
-                current.Props, next.Props)) {
+        var equal = EqualityComparer<TProps>.Default.Equals(current.Props, next.Props);
+        ObjectDisposedException.ThrowIf(context.Reconciler.IsRetired, context.Reconciler);
+        if (!equal) {
             context.UpdateChild(
                 child,
                 new ComponentSpec<TProps>(next.Render, next.Props));

@@ -14,7 +14,7 @@ public interface IForEachCleanup
     public void CollectChildren(List<Entity> destination);
 }
 
-internal interface IRecyclableForEachCleanup : IForEachCleanup
+internal interface IRecyclableForEachCleanup : IForEachCleanup, ISlotResource
 {
     public void CopyChildren(List<Entity> destination);
     public CellSlot[] RentChildren(out int count);
@@ -34,6 +34,9 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
 
     public readonly Dictionary<TKey, Entry> ByKey = [];
     public int Stamp;
+
+    private int _claim;
+    ref int ISlotResource.Claim => ref _claim;
 
     private readonly List<TKey> _staleKeys = [];
     private readonly HashSet<TKey> _seenKeys = [];

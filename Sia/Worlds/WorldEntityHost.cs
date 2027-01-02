@@ -60,7 +60,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     public int Capacity => InnerHost.Capacity;
     public int Count => ManagedHost is { } managed ? managed.Storage.Count : InnerHost.Count;
     public int Version => InnerHost.Version;
-    public bool IsClosed => IsDisposed || InnerHost.IsClosed || World.IsClosingHost(this);
+    public bool IsClosed => IsDisposed
+        || (ManagedHost is { } managed ? managed.IsClosed : InnerHost.IsClosed)
+        || World.IsClosingHost(this);
 
     public event EntityHandler? OnEntityCreated;
     public event EntityHandler? OnEntityReleased;

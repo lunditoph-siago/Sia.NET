@@ -15,6 +15,7 @@ public ref struct GraphContext
     public Entity Output { readonly get; internal set; }
 
     private readonly CellSlot[] _slots;
+    private Reconciler.SlotLayout _layout;
     private int _cursor;
     internal Type? Root { readonly get; private set; }
     internal readonly bool IsUpdating => Reconciler.Applying == Reconciler.Expansion.Update;
@@ -88,16 +89,17 @@ public ref struct GraphContext
         Reconciler.Applying = Reconciler.Expansion.None;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetSlot(Entity entity)
     {
         var index = GetMountSlot();
         CellSlot slot = default;
         if (entity.IsValid) {
-            if (_slots[index].Entity == entity) {
+            if (IsUpdating && _slots[index].Entity == entity) {
                 _cursor++;
                 return;
             }
-            if (!Reconciler.TryClaimSlot(entity, out slot)) {
+            if (!Reconciler.TryClaimSlot(entity, ref _layout, out slot)) {
                 throw new InvalidOperationException("The entity is already owned or being released.");
             }
         }

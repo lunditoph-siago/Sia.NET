@@ -2,6 +2,11 @@ namespace Sia.Reactive;
 
 public readonly record struct NodeIdentity(long Value);
 
+internal interface ISlotResource
+{
+    ref int Claim { get; }
+}
+
 public struct CellSlot
 {
     private readonly EntityState? _state;

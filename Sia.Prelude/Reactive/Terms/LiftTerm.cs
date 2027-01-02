@@ -21,7 +21,9 @@ public readonly record struct LiftTerm<TSpec>(TSpec Props) : ITerm<LiftTerm<TSpe
             Mount(next, ref ctx);
             return;
         }
-        if (!prev.Props.Equals(next.Props)) {
+        var equal = prev.Props.Equals(next.Props);
+        ObjectDisposedException.ThrowIf(ctx.Reconciler.IsRetired, ctx.Reconciler);
+        if (!equal) {
             ctx.UpdateChild(cell, next.Props);
         }
         ctx.Advance();

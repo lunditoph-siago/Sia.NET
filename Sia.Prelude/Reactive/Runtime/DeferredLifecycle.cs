@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace Sia.Reactive;
 
-internal interface IDeferredEffect : IGraphEffect
+internal interface IDeferredEffect : IEffectCleanup, ISlotResource
 {
     long? Commit(Entity cell);
     void Rollback();
@@ -17,6 +17,8 @@ internal abstract class DeferredEffect<T>(Reconciler owner) : IDeferredEffect
     private Change _change;
     private T _pending;
     private long _version;
+    private int _claim = 1;
+    ref int ISlotResource.Claim => ref _claim;
 
     public Reconciler Owner { get; } = owner;
     public T Current { get; private set; }

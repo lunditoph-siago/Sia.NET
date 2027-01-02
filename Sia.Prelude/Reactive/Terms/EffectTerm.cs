@@ -15,13 +15,13 @@ public interface IEffectCleanup
 
 public readonly record struct EffectNode(IEffectCleanup Cleanup);
 
-internal interface IGraphEffect : IEffectCleanup;
-
-public sealed class EffectState<TEffect>(TEffect effect) : IGraphEffect
+public sealed class EffectState<TEffect>(TEffect effect) : IEffectCleanup, ISlotResource
     where TEffect : struct, IEffect<TEffect>
 {
     private TEffect _current = effect;
     private bool _mounted;
+    private int _claim;
+    ref int ISlotResource.Claim => ref _claim;
 
     public void Mount()
     {
@@ -58,6 +58,7 @@ public readonly record struct EffectTerm<TEffect>(TEffect Effect)
     {
         var index = context.GetMountSlot();
         var state = new EffectState<TEffect>(self.Effect);
+        ((ISlotResource)state).Claim = 1;
         var reconciler = context.Reconciler;
         var node = reconciler.CreateNode(new EffectNode(state));
         if (context.Changes is { } changes) {

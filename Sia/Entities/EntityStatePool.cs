@@ -9,7 +9,7 @@ internal sealed class EntityState
     public enum PublicationStatus : byte { Published, Staged, Creating, Queued, Provisional, RollingBack }
 
     [Flags]
-    private enum Flags : byte { Migrating = 1, ListenerCleanup = 2, Claimed = 4 }
+    private enum Flags : byte { Migrating = 1, ListenerCleanup = 2, Claimed = 4, External = 8 }
     public enum ReleaseStatus : byte { None, Authorizing, Pending, Notifying, Removing }
 
     public EntityOwner? Owner { get; private set; }
@@ -36,8 +36,11 @@ internal sealed class EntityState
 
     public bool IsClaimed {
         get => (_flags & Flags.Claimed) != 0;
-        set => _flags = value ? _flags | Flags.Claimed : _flags & ~Flags.Claimed;
+        set => _flags = value ? _flags | Flags.Claimed : _flags & ~(Flags.Claimed | Flags.External);
     }
+
+    public bool IsClaimedExternally => (_flags & Flags.External) != 0;
+    public void ClaimExternally() => _flags |= Flags.Claimed | Flags.External;
 
     public bool IsUnpublished => Publication is PublicationStatus.Staged or PublicationStatus.Creating or PublicationStatus.Queued;
     public bool IsTransitioning => Releasing || NotifyingMigration || Publication is not (PublicationStatus.Published or PublicationStatus.Provisional);
@@ -145,6 +148,13 @@ internal sealed class EntityStatePool
     private int _remainingIds;
     private bool _retired;
     public long ReleaseVersion { get; private set; }
+    public int ExternalClaims { get; private set; }
+
+    public void ClaimExternally(EntityState state)
+    {
+        state.ClaimExternally();
+        ExternalClaims++;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity Rent()
@@ -177,6 +187,7 @@ internal sealed class EntityStatePool
     {
         ReleaseVersion++;
         state.EventSink = null;
+        if (state.IsClaimedExternally) ExternalClaims--;
         state.IsClaimed = false;
         state.Publication = EntityState.PublicationStatus.Published;
         state.Publish(null, -1);
