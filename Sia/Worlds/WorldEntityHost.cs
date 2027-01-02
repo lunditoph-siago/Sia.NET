@@ -34,6 +34,11 @@ internal interface IEntityRowSource
     public IEntityRows? BatchRows { get; }
 }
 
+internal interface IRowReceiver
+{
+    void Receive<TEntity>(Entity entity, scoped in TEntity row) where TEntity : struct, IHList;
+}
+
 internal interface IDeserializingEntityHost
 {
     public void Restore<TBlock>(scoped ref TBlock block) where TBlock : struct, IBlock, allows ref struct;
@@ -286,9 +291,26 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         }
     }
 
+    private readonly struct Unowned : IRowReceiver
+    {
+        public void Receive<T>(Entity entity, scoped in T row) where T : struct, IHList {}
+    }
+
     public void CreateMany(scoped ReadOnlySpan<TEntity> rows)
     {
         if (rows.IsEmpty) return;
+        var unowned = default(Unowned);
+        if (TryCreateMany(rows, ref unowned)) return;
+        if (InnerHost is BufferEntityHost<TEntity, UnmanagedArrayBuffer<TEntity>> native
+            && rows.Overlaps(native.Storage.AsSpan())) {
+            rows = rows.ToArray();
+        }
+        foreach (ref readonly var row in rows) Create(row);
+    }
+
+    internal bool TryCreateMany<TReceiver>(scoped ReadOnlySpan<TEntity> rows, scoped ref TReceiver receiver)
+        where TReceiver : struct, IRowReceiver, allows ref struct
+    {
         if (!World.IsOwnerThread) World.ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsClosed, this);
         if (HasForeignStorage) ThrowForeignStorage();
@@ -299,10 +321,11 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                 managed.EnsureRowCapacity(checked(managed.Count + rows.Length));
                 if (!HasCreationObservers) {
                     foreach (ref readonly var row in rows) {
-                        managed.AddRowWithinCapacity(World.EntityStates.Rent(), row, managed.Count, Owner);
+                        var entity = managed.AddRowWithinCapacity(World.EntityStates.Rent(), row, managed.Count, Owner);
                         World.Count++;
+                        receiver.Receive(entity, row);
                     }
-                    return;
+                    return true;
                 }
             }
             catch (Exception error) {
@@ -313,11 +336,26 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                 World.EndHostOperation(failure);
             }
         }
-        else if (InnerHost is BufferEntityHost<TEntity, UnmanagedArrayBuffer<TEntity>> native
-            && rows.Overlaps(native.Storage.AsSpan())) {
-            rows = rows.ToArray();
+        return false;
+    }
+
+    internal void CreateOwned<TReceiver>(TEntity row, scoped ref TReceiver receiver)
+        where TReceiver : struct, IRowReceiver, allows ref struct
+    {
+        World.BeginHostOperation();
+        Exception? failure = null;
+        try {
+            StageRow(out var entity, row);
+            receiver.Receive(entity, row);
+            Publish(entity);
         }
-        foreach (ref readonly var row in rows) Create(row);
+        catch (Exception error) {
+            failure = error;
+            throw;
+        }
+        finally {
+            World.EndHostOperation(failure);
+        }
     }
 
     void IDeserializingEntityHost.Restore<TBlock>(scoped ref TBlock block)

@@ -43,8 +43,10 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private readonly Stack<List<Entity>> _destroyChildrenPool = [];
     private SlotCleanup[] _slotCleanups = [];
     private int _cleanupCount;
-    private int _freeCleanup;
-    private bool _watchingHosts;
+    private Stack<int>? _freeCleanups;
+    private IEffectCleanup? _sharedEffect;
+    private int _sharedUsers;
+    private Dictionary<int, EachCleanup>? _eachCleanups;
     private Dictionary<World, int>? _externalEach;
     private Scheduler? _scheduler;
     private ScheduleRegistration? _sourceRegistration;
@@ -117,7 +119,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         using var lifecycle = new World.LifecycleScope(world);
         _retirement = Retirement.Pending;
         world.OnAddonCreated -= OnAddonCreated;
-        if (_watchingHosts) world.OnClearingHosts -= OnClearingHosts;
+        if (_eachCleanups != null) world.OnClearingHosts -= OnClearingHosts;
         _scheduler = null;
         var source = _sourceRegistration;
         _sourceRegistration = null;
@@ -159,7 +161,10 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             _slotCleanups = [];
         }
         _cleanupCount = 0;
-        _freeCleanup = 0;
+        _freeCleanups = null;
+        _eachCleanups = null;
+        _sharedEffect = null;
+        _sharedUsers = 0;
         _expandingCell = default;
         return result;
     }
@@ -816,16 +821,9 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private static bool IsGraphCell(Entity entity)
         => entity.ContainsUnchecked<Cell>() && entity.GetUnchecked<Cell>().Matches(entity);
 
-    private enum CleanupKind : byte { Effect, Each, WorldEach }
-    private sealed record ExternalEach(World Source, IForEachCleanup Cleanup);
-
-    private struct SlotCleanup(object? target, CleanupKind kind, int next = 0)
-    {
-        public readonly object? Target = target;
-        public readonly int Next = next;
-        public readonly CleanupKind Kind = kind;
-        public ushort Users;
-    }
+    private const int SharedEffect = int.MaxValue;
+    private readonly record struct SlotCleanup(IEffectCleanup? Effect);
+    private readonly record struct EachCleanup(World? Source, IForEachCleanup Cleanup);
 
     internal readonly struct SlotLayout
     {
@@ -834,6 +832,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         public readonly ComponentOffset<EffectNode> Effect;
         public readonly World? Source;
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public SlotLayout(EntityOwner owner, World world)
         {
             Source = owner.Host.World;
@@ -846,7 +845,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryClaimSlot(Entity entity, ref SlotLayout layout, out CellSlot slot)
+    internal bool TryClaimSlot(scoped in Entity entity, ref SlotLayout layout, out CellSlot slot)
     {
         var state = entity.GetStateUnchecked();
         var owner = state.Owner!;
@@ -870,40 +869,50 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                 return false;
             }
         }
-        if (layout.Source is { } source && source != World) source.ClaimExternally(state, World);
+        if (layout.Owner == null && layout.Source is { } source && source != World) source.ClaimExternally(state, World);
         else state.IsClaimed = true;
 
-        var index = CellSlot.Output;
-        if (layout.Effect.Value >= 0) {
-            index = RegisterEffect(layout.Effect.Get(ref row).Cleanup);
-        }
-        else if (layout.Each.Value >= 0) {
-            index = RegisterEach(layout.Each.Get(ref row).Cleanup, layout.Source);
-        }
-        slot = new CellSlot(state, index);
+        slot = new CellSlot(state, RegisterRow(layout, in row));
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int RegisterRow<T>(in SlotLayout layout, scoped in T value)
+    {
+        ref var row = ref Unsafe.AsRef(in value);
+        if (layout.Effect.Value >= 0) return RegisterEffect(layout.Effect.Get(ref row).Cleanup);
+        if (layout.Each.Value >= 0) return RegisterEach(layout.Each.Get(ref row).Cleanup, layout.Source);
+        return CellSlot.Output;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int RegisterEffect(IEffectCleanup effect)
     {
-        if (_cleanupCount != 0) {
-            ref var last = ref _slotCleanups[_cleanupCount - 1];
-            if (ReferenceEquals(last.Target, effect) && last.Users is > 0 and < ushort.MaxValue) {
-                last.Users++;
-                return _cleanupCount;
-            }
+        if (effect == null) return CellSlot.Output;
+        if (ReferenceEquals(effect, _sharedEffect)) {
+            _sharedUsers++;
+            return SharedEffect;
         }
-        return RegisterCleanup(effect, CleanupKind.Effect);
+        if (effect is ISlotResource resource) {
+            if (Interlocked.CompareExchange(ref resource.Claim, 1, 0) != 0) return CellSlot.Output;
+        }
+        else if (_sharedEffect == null) {
+            _sharedEffect = effect;
+            _sharedUsers = 1;
+            return SharedEffect;
+        }
+        return RegisterCleanup(effect);
     }
 
     private int RegisterEach(IForEachCleanup each, World? source)
     {
-        var index = RegisterCleanup(each, source == World ? CleanupKind.WorldEach : CleanupKind.Each);
-        if (index == CellSlot.Output || IsRetired) return index;
-        if (!_watchingHosts) {
-            World.OnClearingHosts += OnClearingHosts;
-            _watchingHosts = true;
+        if (each == null) return CellSlot.Output;
+        if (each is ISlotResource resource && Interlocked.CompareExchange(ref resource.Claim, 1, 0) != 0) {
+            return CellSlot.Output;
+        }
+        if (_eachCleanups == null) {
+            _eachCleanups = [];
+            if (!IsRetired) World.OnClearingHosts += OnClearingHosts;
         }
         if (source != null && source != World) {
             ref var count = ref CollectionsMarshal.GetValueRefOrAddDefault(_externalEach ??= [], source, out _);
@@ -912,39 +921,33 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                 source.ExternalHostLinks++;
                 World.ExternalHostLinks++;
             }
-            _slotCleanups[index - 1] = new(new ExternalEach(source, each), CleanupKind.Each);
         }
+        var index = RegisterCleanup(null);
+        _eachCleanups.Add(index, new(source, each));
         return index;
     }
 
-    private IForEachCleanup DetachEach(object target)
+    private IForEachCleanup DetachEach(EachCleanup entry)
     {
-        if (target is not ExternalEach external) return (IForEachCleanup)target;
-        var source = external.Source;
-        if (--_externalEach![source] == 0) {
+        if (entry.Source is { } source && source != World && --_externalEach![source] == 0) {
             source.OnClearingHosts -= OnClearingHosts;
             source.ExternalHostLinks--;
             World.ExternalHostLinks--;
             _externalEach.Remove(source);
         }
-        return external.Cleanup;
+        return entry.Cleanup;
     }
 
-    private int RegisterCleanup(object target, CleanupKind kind)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int RegisterCleanup(IEffectCleanup? effect)
     {
-        var cleanup = new SlotCleanup(target, kind);
-        if (target is ISlotResource resource) {
-            if (Interlocked.CompareExchange(ref resource.Claim, 1, 0) != 0) return CellSlot.Output;
+        if (_freeCleanups != null && _freeCleanups.TryPop(out var free)) {
+            _slotCleanups[free] = new(effect);
+            return free + 1;
         }
-        else if (kind == CleanupKind.Effect) cleanup.Users = 1;
-        if (_freeCleanup != 0) {
-            var index = _freeCleanup;
-            _freeCleanup = _slotCleanups[index - 1].Next;
-            _slotCleanups[index - 1] = cleanup;
-            return index;
-        }
-        if (_cleanupCount == _slotCleanups.Length) GrowCleanups();
-        _slotCleanups[_cleanupCount] = cleanup;
+        var index = _cleanupCount;
+        if (index == _slotCleanups.Length) GrowCleanups();
+        _slotCleanups[index] = new(effect);
         return ++_cleanupCount;
     }
 
@@ -960,20 +963,16 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
 
     private void OnClearingHosts(World world)
     {
-        if (_cleanupCount == 0) return;
+        if (_eachCleanups is not { Count: > 0 } cleanups) return;
         var result = Outcome<Exception>.Success;
         var worklist = RentDestroyWorklist();
         _destroyDepth++;
         try {
-            for (var i = _cleanupCount - 1; i >= 0; i--) {
-                var entry = _slotCleanups[i];
-                if (entry.Kind == CleanupKind.Effect) continue;
-                if (world == World) {
-                    if (entry.Kind == CleanupKind.Each && !world.IsDisposed) continue;
-                }
-                else if (entry.Target is not ExternalEach external || external.Source != world) continue;
-                _slotCleanups[i] = default;
-                result = CollectChildren(default, DetachEach(entry.Target!), worklist, result);
+            for (var i = _cleanupCount - 1; i >= 0 && cleanups.Count != 0; i--) {
+                if (_slotCleanups[i].Effect != null || !cleanups.TryGetValue(i + 1, out var entry)) continue;
+                if (entry.Source != world && !(world == World && world.IsDisposed)) continue;
+                cleanups.Remove(i + 1);
+                result = CollectChildren(default, DetachEach(entry), worklist, result);
                 result = DrainDestroyWorklist(worklist, result);
             }
         }
@@ -987,21 +986,25 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     private Outcome<Exception> ReleaseCustomSlot(Entity entity, int index, List<DestroyFrame> worklist,
         Outcome<Exception> result)
     {
-        var cleanup = _slotCleanups[index - 1];
-        if (cleanup.Users > 1) {
-            _slotCleanups[index - 1].Users--;
-        }
-        else if (index == _cleanupCount) {
-            _slotCleanups[--_cleanupCount] = default;
+        if (index == SharedEffect) {
+            var effect = _sharedEffect!;
+            if (--_sharedUsers == 0) _sharedEffect = null;
+            result = result.Attempt(effect, static (in IEffectCleanup value) => value.Unmount());
         }
         else {
-            _slotCleanups[index - 1] = new(null, default, _freeCleanup);
-            _freeCleanup = index;
+            var effect = _slotCleanups[index - 1].Effect;
+            _slotCleanups[index - 1] = default;
+            if (index == _cleanupCount) _cleanupCount--;
+            else (_freeCleanups ??= []).Push(index - 1);
+            if (_freeCleanups is { Count: > 0 } free && free.Count == _cleanupCount) {
+                free.Clear();
+                _cleanupCount = 0;
+            }
+            if (effect != null) result = UnmountEffect(effect, result);
+            else if (_eachCleanups!.Remove(index, out var each)) {
+                return CollectChildren(entity, DetachEach(each), worklist, result);
+            }
         }
-        if (cleanup.Kind != CleanupKind.Effect) {
-            return CollectChildren(entity, DetachEach(cleanup.Target!), worklist, result);
-        }
-        if (cleanup.Target is IEffectCleanup effect) result = UnmountEffect(effect, result);
         return ReleaseSlot(entity, result);
     }
 

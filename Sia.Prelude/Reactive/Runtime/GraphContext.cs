@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace Sia.Reactive;
 
-public ref struct GraphContext
+public ref struct GraphContext : IRowReceiver
 {
     public readonly Reconciler Reconciler;
     public readonly World World => Reconciler.World;
@@ -87,6 +87,37 @@ public ref struct GraphContext
             result.ThrowFailure();
         }
         Reconciler.Applying = Reconciler.Expansion.None;
+    }
+
+    public void CreateSlots<TList>(scoped ReadOnlySpan<TList> rows) where TList : struct, IHList
+    {
+        if (rows.IsEmpty) return;
+        ObjectDisposedException.ThrowIf(Reconciler.IsRetired, Reconciler);
+        var slots = _slots.AsSpan(_cursor, rows.Length);
+        var host = World.GetArrayHost<TList>();
+        if (host.ManagedHost == null) {
+            throw new NotSupportedException("Use SetSlot for entities created by a custom host.");
+        }
+        ObjectDisposedException.ThrowIf(Reconciler.IsRetired, Reconciler);
+        if (!IsUpdating) {
+            foreach (ref readonly var slot in slots) {
+                if (slot.Occupied) throw new InvalidOperationException("The reactive slot is already occupied.");
+            }
+        }
+        _layout = new(host.Owner, World);
+        if (host.TryCreateMany(rows, ref this)) return;
+        foreach (ref readonly var row in rows) {
+            GetMountSlot();
+            host.CreateOwned(row, ref this);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void IRowReceiver.Receive<TEntity>(Entity entity, scoped in TEntity row)
+    {
+        var state = entity.GetStateUnchecked();
+        state.IsClaimed = true;
+        WriteSlot(_cursor, new CellSlot(state, Reconciler.RegisterRow(_layout, row)));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
