@@ -411,7 +411,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             else WorldEntityOwner.NotifyCreated(entity, observers);
         }
         if (!entity.IsValid || (TEntity.IsStandard && !HasEntityEvents(state))) return;
-        World.Dispatcher.Send<WorldEvents.Add>(entity);
+        World.Dispatcher.Dispatch<WorldEvents.Add>(entity);
         if (entity.IsValid) {
             TEntity.HandleTypes(new AddEventSender(entity, World.Dispatcher));
         }
@@ -761,7 +761,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         else {
             InnerHost.Add(entity, initial);
         }
-        if (HasEntityEvents(state)) World.Dispatcher.SendAddAndSet<TComponent>(entity);
+        if (HasEntityEvents(state)) World.Dispatcher.DispatchAddAndSet<TComponent>(entity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -824,7 +824,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             }
         }
 
-        if (HasEntityEvents(state) && entity.IsValid) World.Dispatcher.Send<WorldEvents.Set<TComponent>>(entity);
+        if (HasEntityEvents(state) && entity.IsValid) World.Dispatcher.Dispatch<WorldEvents.Set<TComponent>>(entity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -843,7 +843,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             else NativeHost!.RemoveAt<TComponent>(entity, state.Slot);
         }
         if (success && HasEntityEvents(state)) {
-            World.Dispatcher.Send<WorldEvents.Remove<TComponent>>(entity);
+            World.Dispatcher.Dispatch<WorldEvents.Remove<TComponent>>(entity);
         }
     }
 
@@ -912,7 +912,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     {
         if (!World.IsOwnerThread) World.ThrowNotOwner();
         if (!ReferenceEquals(entity.Host, this)) ThrowOwnedHostChanged();
-        World.Dispatcher.Send<WorldEvents.Set<T>>(entity);
+        World.Dispatcher.Dispatch<WorldEvents.Set<T>>(entity);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

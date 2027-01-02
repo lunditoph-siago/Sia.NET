@@ -61,7 +61,7 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void Send<TEvent>(Entity target)
+    internal void Dispatch<TEvent>(Entity target)
         where TEvent : SingletonEvent<TEvent>, new()
     {
         var sink = GetEventSink<TEvent>(target);
@@ -94,12 +94,12 @@ public sealed class WorldDispatcher : Dispatcher<IEvent>
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal void SendAddAndSet<TComponent>(Entity target)
+    internal void DispatchAddAndSet<TComponent>(Entity target)
     {
         if (!target.IsValid) return;
-        Send<WorldEvents.Add<TComponent>>(target);
+        Dispatch<WorldEvents.Add<TComponent>>(target);
         if (target.IsValid) {
-            Send<WorldEvents.Set<TComponent>>(target);
+            Dispatch<WorldEvents.Set<TComponent>>(target);
         }
     }
 

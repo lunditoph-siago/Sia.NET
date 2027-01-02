@@ -81,7 +81,7 @@ public sealed partial class AssemblyLoader
         }
 
         if (!_loads.TryGetValue(name, out var load)) {
-            load = LoadCoreAsync(name, url);
+            load = FetchAndCacheAsync(name, url);
             _loads.Add(name, load);
             if (load.IsCompleted) {
                 _loads.Remove(name);
@@ -90,7 +90,7 @@ public sealed partial class AssemblyLoader
         return await load.WaitAsync(cancellationToken);
     }
 
-    private async Task<MetadataReference> LoadCoreAsync(string name, string url)
+    private async Task<MetadataReference> FetchAndCacheAsync(string name, string url)
     {
         try {
             var image = await _resources.FetchBytesAsync(url);

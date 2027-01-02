@@ -4,10 +4,9 @@ namespace Sia.Examples.Notebook;
 
 public static class CSharpHighlighter
 {
-    public static IReadOnlyList<HighlightRun> Classify(string source)
-        => Classify(source, default);
-
-    internal static IReadOnlyList<HighlightRun> Classify(string source, CancellationToken cancellationToken)
+    public static IReadOnlyList<HighlightRun> Classify(
+        string source,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var root = CSharpSyntaxTree.ParseText(source, cancellationToken: cancellationToken).GetRoot(cancellationToken);
