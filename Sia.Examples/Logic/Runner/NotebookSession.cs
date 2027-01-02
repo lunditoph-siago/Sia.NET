@@ -347,9 +347,7 @@ public sealed class NotebookSession : IDisposable
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _operationCancellation = operation;
         try {
-            SetPhases(scope.Cells, targetIndex, CellPhase.Compiling);
-            Publish();
-            await CompileCoreAsync(scope, targetIndex, operation.Token);
+            await TryCompileCellsAsync(scope, targetIndex, operation.Token);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) {
             SetPhases(scope.Cells, targetIndex, CellPhase.Interrupted);
@@ -373,12 +371,9 @@ public sealed class NotebookSession : IDisposable
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _operationCancellation = operation;
         try {
-            if (!scope.HasCompilation(targetIndex)) {
-                SetPhases(scope.Cells, targetIndex, CellPhase.Compiling);
-                Publish();
-                if (!await CompileCoreAsync(scope, targetIndex, operation.Token)) {
-                    return;
-                }
+            if (!scope.HasCompilation(targetIndex)
+                && !await TryCompileCellsAsync(scope, targetIndex, operation.Token)) {
+                return;
             }
 
             var compilation = scope.GetCompilation(targetIndex);
@@ -431,12 +426,16 @@ public sealed class NotebookSession : IDisposable
         Changed = null;
     }
 
-    private async Task<bool> CompileCoreAsync(
+    private async Task<bool> TryCompileCellsAsync(
         ScopeState scope,
         int targetIndex,
         CancellationToken cancellationToken)
     {
-        var program = BuildProgram(scope.Cells, targetIndex);
+        SetPhases(scope.Cells, targetIndex, CellPhase.Compiling);
+        Publish();
+
+        var cells = GetProgramCells(scope.Cells, targetIndex, id => _states[id].Source);
+        var program = NotebookProgramBuilder.Build(cells);
         scope.SetProgram(program, _references);
         var result = await scope.Compiler!.CompileAsync(cancellationToken);
         VerifyAccess();
@@ -678,18 +677,19 @@ public sealed class NotebookSession : IDisposable
         return false;
     }
 
-    private NotebookProgram BuildProgram(
-        IReadOnlyList<CodeCellBlock> scopeCells,
-        int targetIndex)
-        => NotebookProgramBuilder.Build(ProgramCells(scopeCells, targetIndex, id => _states[id].Source));
-
-    internal IReadOnlyList<NotebookProgramCell> GetProgramCells(string scriptId, Func<string, string> source, bool includeFollowing = false)
+    internal IReadOnlyList<NotebookProgramCell> GetProgramCells(
+        string scriptId,
+        Func<string, string> source,
+        bool includeFollowing = false)
     {
         if (!TryGetTarget(scriptId, out var scope, out var targetIndex)) throw new ArgumentException("Unknown notebook script.", nameof(scriptId));
-        return ProgramCells(scope.Cells, includeFollowing ? scope.Cells.Count - 1 : targetIndex, source);
+        return GetProgramCells(scope.Cells, includeFollowing ? scope.Cells.Count - 1 : targetIndex, source);
     }
 
-    private static NotebookProgramCell[] ProgramCells(IReadOnlyList<CodeCellBlock> scopeCells, int targetIndex, Func<string, string> source)
+    private static NotebookProgramCell[] GetProgramCells(
+        IReadOnlyList<CodeCellBlock> scopeCells,
+        int targetIndex,
+        Func<string, string> source)
         => scopeCells
             .Take(targetIndex + 1)
             .Select(cell => new NotebookProgramCell(

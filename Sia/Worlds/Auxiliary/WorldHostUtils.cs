@@ -46,7 +46,7 @@ internal static class WorldHostUtils
     public readonly struct AddEventSender(Entity entity, WorldDispatcher dispatcher) : IGenericTypeHandler
     {
         public void Handle<T>()
-            => dispatcher.SendAddAndSet<T>(entity);
+            => dispatcher.DispatchAddAndSet<T>(entity);
     }
 
     public readonly struct RemoveEventSender(Entity entity, WorldDispatcher dispatcher, EntityDescriptor descriptor)
@@ -55,7 +55,7 @@ internal static class WorldHostUtils
         public void Handle<T>()
         {
             if (descriptor.Contains<T>()) {
-                dispatcher.Send<WorldEvents.Remove<T>>(entity);
+                dispatcher.Dispatch<WorldEvents.Remove<T>>(entity);
             }
         }
     }

@@ -172,14 +172,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     {
         EnsureActive();
         using var lifecycle = new World.LifecycleScope(World);
-        var cell = MountSub(
-            props,
-            parent: default,
-            depth: 0,
-            slotInParent: -1,
-            schedule: null,
-            scope: null,
-            output: default);
+        var cell = MountSub(props);
         var identity = cell.GetUnchecked<Cell>().Identity;
         var reference = new EntityReference(cell);
         _roots.Add(identity.Value, (reference, World.EntityStates.ReleaseVersion));
@@ -188,7 +181,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             return new(this, reference, identity);
         }
         try {
-            FlushCore();
+            DrainPendingWork();
             return new(this, reference, identity);
         }
         catch (Exception error) {
@@ -523,8 +516,13 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     }
 
     internal Entity MountSub<TSpec>(
-        in TSpec props, Entity parent, int depth, int slotInParent,
-        ScheduleRegistry? schedule, ContextScope? scope, Entity output)
+        in TSpec props,
+        Entity parent = default,
+        int depth = 0,
+        int slotInParent = -1,
+        ScheduleRegistry? schedule = null,
+        ContextScope? scope = null,
+        Entity output = default)
         where TSpec : struct, ISpec
     {
         var value = props;
@@ -601,7 +599,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     {
         EnsureActive();
         using var lifecycle = new World.LifecycleScope(World);
-        FlushCore();
+        DrainPendingWork();
     }
 
     private bool HasPendingWork => _pendingWork.Count != 0
@@ -610,7 +608,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
         || _effects.Count != 0
         || _effectCleanups.Count != 0;
 
-    private void FlushCore()
+    private void DrainPendingWork()
     {
         if (_flushing) return;
         var retry = World.HasPendingDisposals && _scheduler?.DisposalErrorMessage == null;
@@ -843,8 +841,10 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
     }
 
     private struct DestroyFrame(
-        Entity owner, CellSlot[] slots, int slotCount, IRecyclableForEachCleanup? recyclable,
-        bool isEachNode, List<Entity>? children = null)
+        Entity owner, CellSlot[] slots, int slotCount,
+        IRecyclableForEachCleanup? recyclable = null,
+        bool isEachNode = false,
+        List<Entity>? children = null)
     {
         public readonly Entity Owner = owner;
         public readonly CellSlot[] Slots = slots;
@@ -893,7 +893,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
             }
             dependencies.Clear();
         }
-        worklist.Add(new DestroyFrame(cell, data.Slots, data.Slots.Length, recyclable: null, isEachNode: false));
+        worklist.Add(new DestroyFrame(cell, data.Slots, data.Slots.Length));
     }
 
     private Outcome<Exception> ProcessNonCellSlot(
@@ -940,8 +940,7 @@ public sealed partial class Reconciler : ReactorBase, IScheduleSource
                     _destroyChildrenPool.Push(children);
                     throw;
                 }
-                frame = new DestroyFrame(entity, [], children.Count, recyclable: null,
-                    isEachNode: true, children);
+                frame = new DestroyFrame(entity, [], children.Count, isEachNode: true, children: children);
             }
 
             try {

@@ -81,14 +81,8 @@ public static partial class NotebookCellLayout
     public static NotebookCellState ResizeSplit(
         NotebookCellState state,
         string splitId,
-        double ratio)
-        => ResizeSplit(state, splitId, ratio, allowTabsOnly: false);
-
-    internal static NotebookCellState ResizeSplit(
-        NotebookCellState state,
-        string splitId,
         double ratio,
-        bool allowTabsOnly)
+        bool allowTabsOnly = false)
     {
         var split = EnumerateSplits(state).FirstOrDefault(split => split.Id == splitId);
         if (!double.IsFinite(ratio) || split is null) {

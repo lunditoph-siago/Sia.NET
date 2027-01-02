@@ -21,7 +21,7 @@ public sealed partial class BrowserResourceLoader : IResourceLoader
         cancellationToken.ThrowIfCancellationRequested();
 
         // Promise<byte[]> is unsupported by the interop generator; own the carrier until the copy completes.
-        using var resource = await FetchBytesCoreAsync(url);
+        using var resource = await FetchBytesFromJsAsync(url);
 
         _mainThread.VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
@@ -35,7 +35,7 @@ public sealed partial class BrowserResourceLoader : IResourceLoader
         _mainThread.VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
 
-        var text = await FetchTextCoreAsync(url);
+        var text = await FetchTextFromJsAsync(url);
 
         _mainThread.VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
@@ -44,10 +44,10 @@ public sealed partial class BrowserResourceLoader : IResourceLoader
 
     [JSImport("fetchBytes", "main.js")]
     [return: JSMarshalAs<JSType.Promise<JSType.Object>>]
-    private static partial Task<JSObject> FetchBytesCoreAsync(string url);
+    private static partial Task<JSObject> FetchBytesFromJsAsync(string url);
 
     [JSImport("fetchText", "main.js")]
     [return: JSMarshalAs<JSType.Promise<JSType.String>>]
-    private static partial Task<string> FetchTextCoreAsync(string url);
+    private static partial Task<string> FetchTextFromJsAsync(string url);
 }
 #endif
