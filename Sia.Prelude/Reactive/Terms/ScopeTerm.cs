@@ -15,19 +15,11 @@ public readonly record struct ScopeTerm<TCtx, TChildren>(TCtx Value, TChildren C
 
     public static void Mount(in ScopeTerm<TCtx, TChildren> self, ref GraphContext ctx)
     {
-        var reconciler = ctx.Reconciler;
-        var slot = reconciler.CreateNode(new ContextNode<TCtx>(self.Value));
-        ContextScope scope;
-        try {
-            scope = new ContextScope(typeof(TCtx), slot, ctx.Scope);
-            slot.GetUnchecked<ContextNode<TCtx>>().Scope = scope;
-            ctx.SetSlot(slot);
-        }
-        catch (Exception error) {
-            scope = Outcome<Exception>.Failure(error)
-                .Attempt(() => reconciler.DestroySlot(slot))
-                .ThrowFailure<ContextScope>();
-        }
+        var index = ctx.GetMountSlot();
+        var slot = ctx.Reconciler.CreateNode(new ContextNode<TCtx>(self.Value));
+        ctx.AttachSlot(index, slot);
+        var scope = new ContextScope(typeof(TCtx), slot, ctx.Scope);
+        slot.GetUnchecked<ContextNode<TCtx>>().Scope = scope;
 
         var saved = ctx.Scope;
         ctx.Scope = scope;
@@ -55,12 +47,14 @@ public readonly record struct ScopeTerm<TCtx, TChildren>(TCtx Value, TChildren C
         {
             ref var node = ref provider.GetUnchecked<ContextNode<TCtx>>();
             scope = node.Scope;
-            if (!EqualityComparer<TCtx>.Default.Equals(node.Value, next.Value)) {
+            var equal = EqualityComparer<TCtx>.Default.Equals(node.Value, next.Value);
+            ObjectDisposedException.ThrowIf(ctx.Reconciler.IsRetired, ctx.Reconciler);
+            if (!equal) {
                 ctx.Changes?.Record((scope, node.Value),
                     static (_, saved) => saved.scope.ProviderSlot.GetUnchecked<ContextNode<TCtx>>().Value = saved.Value,
                     commit: static (owner, saved) => saved.scope.InvalidateConsumers(owner));
                 node.Value = next.Value;
-                if (ctx.Root == null) scope.InvalidateConsumers(ctx.Reconciler);
+                if (!ctx.IsUpdating) scope.InvalidateConsumers(ctx.Reconciler);
             }
         }
 

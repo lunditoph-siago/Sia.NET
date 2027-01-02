@@ -6,14 +6,7 @@ public readonly record struct LiftTerm<TSpec>(TSpec Props) : ITerm<LiftTerm<TSpe
     public static int SlotCount => 1;
 
     public static void Mount(in LiftTerm<TSpec> self, ref GraphContext ctx)
-        => ctx.SetSlot(ctx.Reconciler.MountSub(
-            self.Props,
-            ctx.Cell,
-            ctx.Depth + 1,
-            ctx.NextSlotIndex,
-            ctx.Schedule,
-            ctx.Scope,
-            ctx.Output));
+        => ctx.MountChild(self.Props);
 
     public static void Reconcile(
         in LiftTerm<TSpec> prev, in LiftTerm<TSpec> next, ref GraphContext ctx)
@@ -28,7 +21,9 @@ public readonly record struct LiftTerm<TSpec>(TSpec Props) : ITerm<LiftTerm<TSpe
             Mount(next, ref ctx);
             return;
         }
-        if (!prev.Props.Equals(next.Props)) {
+        var equal = prev.Props.Equals(next.Props);
+        ObjectDisposedException.ThrowIf(ctx.Reconciler.IsRetired, ctx.Reconciler);
+        if (!equal) {
             ctx.UpdateChild(cell, next.Props);
         }
         ctx.Advance();

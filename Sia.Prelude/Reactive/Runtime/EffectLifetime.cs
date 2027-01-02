@@ -12,6 +12,7 @@ internal sealed class EffectLifetime<TDependencies, TResource>(Reconciler owner)
     {
         if (Disposed) throw new InvalidOperationException("Cannot reconcile an unmounted reactive effect.");
         var changed = !Mounted || !EqualityComparer<TDependencies>.Default.Equals(Current.Dependencies, next.Dependencies);
+        ObjectDisposedException.ThrowIf(Owner.IsRetired, Owner);
         Update(next, changed ? Change.Replace : Change.Cancel);
     }
 

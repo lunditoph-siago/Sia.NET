@@ -177,6 +177,7 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
             OnAddonRemoved = null;
             OnEntityHostAdded = null;
             OnEntityHostRemoved = null;
+            OnClearingHosts = null;
         }
         catch (Exception error) {
             result = result.Combine(Outcome<Exception>.Failure(error));
@@ -285,6 +286,9 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
         lock (_actorLifecycleLock) {
             ObjectDisposedException.ThrowIf(IsDisposed, this);
             if (_actor is not null) throw new InvalidOperationException("The world is already bound to an actor.");
+            if (EntityStates.ExternalClaims != 0 || ExternalHostLinks != 0) {
+                throw new InvalidOperationException("Cannot bind an actor while entity ownership spans multiple worlds.");
+            }
             using var tick = new Tick(this);
             if (tick.Owner == null) throw new InvalidOperationException("The world is ticking.");
             EnsureLifecycleIdle();
@@ -293,6 +297,18 @@ public sealed partial class World : IReactiveEntityQuery, IEventSender
     }
 
     public WorldActor? Actor => Volatile.Read(ref _actor);
+
+    internal int ExternalHostLinks { get; set; }
+
+    internal void ClaimExternally(EntityState state, World destination)
+    {
+        lock (_actorLifecycleLock) {
+            if (_actor != null || destination.Actor != null) {
+                throw new InvalidOperationException("An actor-bound world cannot share entity ownership with another world.");
+            }
+            EntityStates.ClaimExternally(state);
+        }
+    }
 
     private WorldActor BoundActor => Actor ?? throw new InvalidOperationException("The world is not bound to an actor.");
 

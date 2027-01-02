@@ -2,6 +2,8 @@ namespace Sia.Reactive;
 
 internal sealed class ExpansionChanges(Reconciler owner)
 {
+    private readonly record struct Replacement(CellSlot[] Slots, int Index, CellSlot Previous, CellSlot Next);
+
     private interface IChange
     {
         void Finish(Reconciler owner, bool commit);
@@ -26,6 +28,19 @@ internal sealed class ExpansionChanges(Reconciler owner)
     private readonly Dictionary<Type, Stack<IChange>> _spares = [];
 
     public int Count { get; private set; }
+
+    public void ReplaceSlot(CellSlot[] slots, int index, CellSlot next)
+    {
+        var previous = slots[index];
+        if (previous.Entity == next.Entity && !previous.Expired) return;
+        Record(new Replacement(slots, index, previous, next),
+            static (owner, saved) => {
+                saved.Slots[saved.Index] = saved.Previous;
+                owner.DestroySlot(saved.Next);
+            },
+            static (owner, saved) => owner.DestroySlot(saved.Previous));
+        slots[index] = next;
+    }
 
     public void Record<T>(in T state, Action<Reconciler, T>? rollback = null, Action<Reconciler, T>? commit = null)
     {

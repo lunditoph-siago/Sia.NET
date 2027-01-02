@@ -34,6 +34,11 @@ internal interface IEntityRowSource
     public IEntityRows? BatchRows { get; }
 }
 
+internal interface IRowReceiver
+{
+    void Receive<TEntity>(Entity entity, scoped in TEntity row) where TEntity : struct, IHList;
+}
+
 internal interface IDeserializingEntityHost
 {
     public void Restore<TBlock>(scoped ref TBlock block) where TBlock : struct, IBlock, allows ref struct;
@@ -60,7 +65,9 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     public int Capacity => InnerHost.Capacity;
     public int Count => ManagedHost is { } managed ? managed.Storage.Count : InnerHost.Count;
     public int Version => InnerHost.Version;
-    public bool IsClosed => IsDisposed || InnerHost.IsClosed || World.IsClosingHost(this);
+    public bool IsClosed => IsDisposed
+        || (ManagedHost is { } managed ? managed.IsClosed : InnerHost.IsClosed)
+        || World.IsClosingHost(this);
 
     public event EntityHandler? OnEntityCreated;
     public event EntityHandler? OnEntityReleased;
@@ -188,11 +195,15 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
     public Entity Create(in TEntity initial, out Entity acquired)
         => Create(initial, out acquired, fromStorage: false);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Entity CreateClaimed(in TEntity initial, out Entity acquired)
+        => Create(initial, out acquired, fromStorage: false, claim: true);
+
     Entity IWorldEntityHost<TEntity>.CreateFromStorage(in TEntity initial)
         => Create(initial, out _, fromStorage: true);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity Create(in TEntity initial, out Entity acquired, bool fromStorage, bool notify = true)
+    private Entity Create(in TEntity initial, out Entity acquired, bool fromStorage, bool notify = true, bool claim = false)
     {
         if (!World.IsOwnerThread) World.ThrowNotOwner();
         var value = initial;
@@ -201,12 +212,13 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         if (ManagedHost is { } managed && TEntity.IsStandard && managed.TryReserveRowWithinCapacity(out var slot)) {
             var entity = managed.AddRowWithinCapacity(World.EntityStates.Rent(), value, slot, Owner);
             acquired = entity;
+            if (claim) entity.GetStateUnchecked().IsClaimed = true;
             World.Count++;
             if (!notify) entity.GetStateUnchecked().Publication = EntityState.PublicationStatus.Staged;
             else if (HasCreationObservers) NotifyRow(entity);
             return entity;
         }
-        return CreateAndNotify(value, out acquired, fromStorage, notify);
+        return CreateAndNotify(value, out acquired, fromStorage, notify, claim);
 
         void NotifyRow(Entity entity)
         {
@@ -224,7 +236,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
             }
         }
 
-        Entity CreateAndNotify(in TEntity value, out Entity acquired, bool fromStorage, bool notify)
+        Entity CreateAndNotify(in TEntity value, out Entity acquired, bool fromStorage, bool notify, bool claim)
         {
             World.BeginHostOperation();
             Exception? failure = null;
@@ -235,6 +247,7 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                     ? ((IEntityRows<TEntity>)InnerHost).CreateRow(value)
                     : CreateThroughOverride(value, out pending, out admissionFailure);
                 acquired = entity;
+                if (claim) entity.GetStateUnchecked().IsClaimed = true;
                 try {
                     if (pending == default) PublishCreated(entity, notify);
                     else if (ReferenceEquals(pending.Host, InnerHost)) PublishCreated(pending, notify);
@@ -278,9 +291,26 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
         }
     }
 
+    private readonly struct Unowned : IRowReceiver
+    {
+        public void Receive<T>(Entity entity, scoped in T row) where T : struct, IHList {}
+    }
+
     public void CreateMany(scoped ReadOnlySpan<TEntity> rows)
     {
         if (rows.IsEmpty) return;
+        var unowned = default(Unowned);
+        if (TryCreateMany(rows, ref unowned)) return;
+        if (InnerHost is BufferEntityHost<TEntity, UnmanagedArrayBuffer<TEntity>> native
+            && rows.Overlaps(native.Storage.AsSpan())) {
+            rows = rows.ToArray();
+        }
+        foreach (ref readonly var row in rows) Create(row);
+    }
+
+    internal bool TryCreateMany<TReceiver>(scoped ReadOnlySpan<TEntity> rows, scoped ref TReceiver receiver)
+        where TReceiver : struct, IRowReceiver, allows ref struct
+    {
         if (!World.IsOwnerThread) World.ThrowNotOwner();
         ObjectDisposedException.ThrowIf(IsClosed, this);
         if (HasForeignStorage) ThrowForeignStorage();
@@ -291,10 +321,11 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                 managed.EnsureRowCapacity(checked(managed.Count + rows.Length));
                 if (!HasCreationObservers) {
                     foreach (ref readonly var row in rows) {
-                        managed.AddRowWithinCapacity(World.EntityStates.Rent(), row, managed.Count, Owner);
+                        var entity = managed.AddRowWithinCapacity(World.EntityStates.Rent(), row, managed.Count, Owner);
                         World.Count++;
+                        receiver.Receive(entity, row);
                     }
-                    return;
+                    return true;
                 }
             }
             catch (Exception error) {
@@ -305,11 +336,26 @@ public sealed partial class WorldEntityHost<TEntity, TInnerHost>
                 World.EndHostOperation(failure);
             }
         }
-        else if (InnerHost is BufferEntityHost<TEntity, UnmanagedArrayBuffer<TEntity>> native
-            && rows.Overlaps(native.Storage.AsSpan())) {
-            rows = rows.ToArray();
+        return false;
+    }
+
+    internal void CreateOwned<TReceiver>(TEntity row, scoped ref TReceiver receiver)
+        where TReceiver : struct, IRowReceiver, allows ref struct
+    {
+        World.BeginHostOperation();
+        Exception? failure = null;
+        try {
+            StageRow(out var entity, row);
+            receiver.Receive(entity, row);
+            Publish(entity);
         }
-        foreach (ref readonly var row in rows) Create(row);
+        catch (Exception error) {
+            failure = error;
+            throw;
+        }
+        finally {
+            World.EndHostOperation(failure);
+        }
     }
 
     void IDeserializingEntityHost.Restore<TBlock>(scoped ref TBlock block)

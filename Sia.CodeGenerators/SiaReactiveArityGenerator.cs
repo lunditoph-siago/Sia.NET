@@ -82,6 +82,9 @@ public sealed class SiaReactiveArityGenerator : IIncrementalGenerator
             .AppendLine("> self, ref GraphContext context)")
             .AppendLine("    {");
         for (var index = 1; index <= arity; index++) {
+            if (index > 1) {
+                source.AppendLine("        ObjectDisposedException.ThrowIf(context.Reconciler.IsRetired, context.Reconciler);");
+            }
             source.Append("        T").Append(index)
                 .Append(".Mount(self.Item").Append(index)
                 .AppendLine(", ref context);");
@@ -96,6 +99,9 @@ public sealed class SiaReactiveArityGenerator : IIncrementalGenerator
             .AppendLine("> next, ref GraphContext context)")
             .AppendLine("    {");
         for (var index = 1; index <= arity; index++) {
+            if (index > 1) {
+                source.AppendLine("        ObjectDisposedException.ThrowIf(context.Reconciler.IsRetired, context.Reconciler);");
+            }
             source.Append("        T").Append(index)
                 .Append(".Reconcile(previous.Item").Append(index)
                 .Append(", next.Item").Append(index)

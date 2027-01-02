@@ -2,15 +2,45 @@ namespace Sia.Reactive;
 
 public readonly record struct NodeIdentity(long Value);
 
-public struct CellSlot(Entity entity = default)
+internal interface ISlotResource
 {
-    private Entity _entity = entity.IsValid ? entity : default;
+    ref int Claim { get; }
+}
 
-    public readonly bool Expired => _entity != default && !_entity.IsValid;
+public struct CellSlot
+{
+    private readonly EntityState? _state;
+    private readonly uint _generation;
+    internal const int Output = -1;
+    internal int CleanupIndex { readonly get; init; }
+    internal readonly bool IsOutput => CleanupIndex == Output;
+    internal readonly bool Occupied => _state != null;
+
+    internal CellSlot(EntityState state, int cleanupIndex)
+    {
+        _state = state;
+        _generation = state.Generation;
+        CleanupIndex = cleanupIndex;
+    }
+
+    public CellSlot(Entity entity = default)
+    {
+        if (!entity.IsValid) return;
+        _state = entity.GetStateUnchecked();
+        _generation = _state.Generation;
+    }
+
+    public readonly bool Expired => _state != null && (_state.Owner == null || _state.Generation != _generation);
 
     public Entity Entity {
-        readonly get => _entity.IsValid ? _entity : default;
-        set => _entity = value.IsValid ? value : default;
+        readonly get => _state is { Owner: not null } state && state.Generation == _generation ? new(state) : default;
+        set {
+            if (value == Entity) return;
+            if (CleanupIndex != 0 || (_state is { IsClaimed: true } state && state.Generation == _generation)) {
+                throw new InvalidOperationException("Use GraphContext.SetSlot to replace an owned entity.");
+            }
+            this = new(value);
+        }
     }
 }
 

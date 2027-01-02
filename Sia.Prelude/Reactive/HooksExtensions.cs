@@ -27,10 +27,12 @@ public static class HooksExtensions
         public override void Setup()
             => _subscription = new(Owner.World.Query<TTypeUnion>(),
                 entity => {
+                    if (Owner.IsRetired) return;
                     var binding = Current;
                     binding.Added?.Invoke(entity, binding.Capture);
                 },
                 entity => {
+                    if (Owner.IsRetired) return;
                     var binding = Current;
                     binding.Removed?.Invoke(entity, binding.Capture);
                 });
@@ -65,6 +67,7 @@ public static class HooksExtensions
         {
             _dispatcher = Owner.World.Dispatcher;
             _listener = (Entity target, in TEvent e) => {
+                if (Owner.IsRetired) return false;
                 var binding = Current;
                 binding.Action?.Invoke(target, e, binding.Capture);
                 return false;

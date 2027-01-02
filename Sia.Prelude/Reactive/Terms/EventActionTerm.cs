@@ -64,7 +64,7 @@ public readonly record struct EventActionTerm<TEvent, TCapture>(
         public bool OnEvent<TActual>(Entity target, in TActual @event)
             where TActual : IEvent
         {
-            if (!Mounted || target != Current.Target || typeof(TActual) != typeof(TEvent)) return false;
+            if (!Mounted || target != Current.Target || typeof(TActual) != typeof(TEvent) || Owner.IsRetired) return false;
             ref var actual = ref Unsafe.AsRef(in @event);
             var term = Current.Term;
             term.Action(Unsafe.As<TActual, TEvent>(ref actual), term.Capture);

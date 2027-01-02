@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -13,7 +14,7 @@ public interface IForEachCleanup
     public void CollectChildren(List<Entity> destination);
 }
 
-internal interface IRecyclableForEachCleanup : IForEachCleanup
+internal interface IRecyclableForEachCleanup : IForEachCleanup, ISlotResource
 {
     public void CopyChildren(List<Entity> destination);
     public CellSlot[] RentChildren(out int count);
@@ -34,6 +35,9 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
     public readonly Dictionary<TKey, Entry> ByKey = [];
     public int Stamp;
 
+    private int _claim;
+    ref int ISlotResource.Claim => ref _claim;
+
     private readonly List<TKey> _staleKeys = [];
     private readonly HashSet<TKey> _seenKeys = [];
     private object? _updates;
@@ -44,16 +48,18 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
     {
         try {
             foreach (ref readonly var item in items) {
-                if (!_seenKeys.Add(item.Key)) {
-                    throw new InvalidOperationException(
-                        $"Duplicate key '{item.Key}' in Term.ForEach.");
-                }
+                if (!_seenKeys.Add(item.Key)) ThrowDuplicateKey(item.Key);
             }
         }
         finally {
             _seenKeys.Clear();
         }
     }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowDuplicateKey(TKey key)
+        => throw new InvalidOperationException($"Duplicate key '{key}' in Term.ForEach.");
 
     internal int Upsert<TSpec>(
         ReadOnlySpan<Keyed<TKey, TSpec>> items,
@@ -88,7 +94,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
             }
             _patchOutput = context.Output;
         }
-        UpsertItems(upserts, Stamp, slotIndex, ref context, changes);
+        UpsertItems(upserts, ++Stamp, slotIndex, ref context, changes);
     }
 
     public void CollectChildren(List<Entity> destination)
@@ -198,11 +204,15 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
     {
         List<(Entity Cell, TSpec Props)>? pending = null;
         foreach (ref readonly var item in items) {
-            ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(ByKey, item.Key);
+            var key = item.Key;
+            ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(ByKey, key);
             if (!Unsafe.IsNullRef(ref entry) && entry.Cell is { IsValid: true } cell) {
+                if (entry.Stamp == stamp) ThrowDuplicateKey(key);
                 if (context.TryReuseCell(cell)) {
                     entry.Stamp = stamp;
-                    if (!cell.GetUnchecked<TSpec>().Equals(item.Props)) {
+                    var equal = cell.GetUnchecked<TSpec>().Equals(item.Props);
+                    ObjectDisposedException.ThrowIf(context.Reconciler.IsRetired, context.Reconciler);
+                    if (!equal) {
                         if (changes == null) context.Reconciler.UpdateMount(cell, item.Props);
                         else {
                             pending ??= BeginUpdates<TSpec>(changes);
@@ -211,9 +221,9 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
                     }
                     continue;
                 }
-                Remove(context.Reconciler, item.Key, changes);
+                Remove(context.Reconciler, key, changes);
             }
-            MountItem(item, stamp, slotIndex, ref context, changes);
+            MountItem(key, item.Props, stamp, slotIndex, ref context, changes);
         }
     }
 
@@ -235,7 +245,7 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
     }
 
     private void MountItem<TSpec>(
-        in Keyed<TKey, TSpec> item,
+        TKey key, in TSpec props,
         int stamp,
         int slotIndex,
         ref GraphContext context,
@@ -243,17 +253,17 @@ public sealed class EachIndex<TKey> : IRecyclableForEachCleanup
         where TSpec : struct, ISpec, IEquatable<TSpec>
     {
         var created = context.Reconciler.MountSub(
-            item.Props,
+            props,
             context.Cell,
             context.Depth + 1,
             slotIndex,
             context.Schedule,
             context.Scope,
             context.Output);
-        Attach(context.Reconciler, item.Key, new Entry { Cell = created, Stamp = stamp });
-        changes?.Record((ByKey, item.Key, created), static (owner, saved) =>
+        Attach(context.Reconciler, key, new Entry { Cell = created, Stamp = stamp });
+        changes?.Record((ByKey, key, created), static (owner, saved) =>
             Outcome<Exception>.Success
-                .Attempt((saved.ByKey, saved.Key), static (in item) => item.ByKey.Remove(item.Key))
+                .Attempt((saved.ByKey, saved.key), static (in item) => item.ByKey.Remove(item.key))
                 .Attempt((owner, saved.created), static (in item) => item.owner.DestroySlot(item.created))
                 .ThrowIfFailed());
     }
@@ -268,9 +278,9 @@ public readonly record struct ForEachTerm<TKey, TSpec>(ReadOnlyMemory<Keyed<TKey
 
     public static void Mount(in ForEachTerm<TKey, TSpec> self, ref GraphContext ctx)
     {
-        var slotIndex = ctx.NextSlotIndex;
+        var slotIndex = ctx.GetMountSlot();
         var index = ctx.Reconciler.RentEachIndex<TKey>();
-        ctx.SetSlot(ctx.Reconciler.CreateNode(new EachNode(index)));
+        ctx.AttachSlot(slotIndex, ctx.Reconciler.CreateNode(new EachNode(index)));
         index.Upsert(self.Items.Span, slotIndex, ref ctx);
     }
 

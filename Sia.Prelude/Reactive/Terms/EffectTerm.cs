@@ -15,11 +15,13 @@ public interface IEffectCleanup
 
 public readonly record struct EffectNode(IEffectCleanup Cleanup);
 
-public sealed class EffectState<TEffect>(TEffect effect) : IEffectCleanup
+public sealed class EffectState<TEffect>(TEffect effect) : IEffectCleanup, ISlotResource
     where TEffect : struct, IEffect<TEffect>
 {
     private TEffect _current = effect;
     private bool _mounted;
+    private int _claim;
+    ref int ISlotResource.Claim => ref _claim;
 
     public void Mount()
     {
@@ -54,22 +56,26 @@ public readonly record struct EffectTerm<TEffect>(TEffect Effect)
 
     public static void Mount(in EffectTerm<TEffect> self, ref GraphContext context)
     {
+        var index = context.GetMountSlot();
         var state = new EffectState<TEffect>(self.Effect);
+        ((ISlotResource)state).Claim = 1;
         var reconciler = context.Reconciler;
         var node = reconciler.CreateNode(new EffectNode(state));
         if (context.Changes is { } changes) {
-            context.SetSlot(node);
+            context.AttachSlot(index, node);
             changes.Record((state, node), commit: Start);
         }
         else {
             Start(reconciler, (state, node));
-            context.SetSlot(node);
+            context.AttachSlot(index, node);
         }
 
         static void Start(Reconciler owner, (EffectState<TEffect> state, Entity node) item)
         {
+            if (owner.IsRetired) return;
             try {
                 item.state.Mount();
+                ObjectDisposedException.ThrowIf(owner.IsRetired, owner);
             }
             catch (Exception error) {
                 Outcome<Exception>.Failure(error)
@@ -91,8 +97,9 @@ public readonly record struct EffectTerm<TEffect>(TEffect Effect)
         }
         var state = (EffectState<TEffect>)effectNode.GetUnchecked<EffectNode>().Cleanup;
         if (context.Changes is { } changes) {
-            changes.Record((state, next.Effect),
-                commit: static (_, update) => update.state.Reconcile(update.Effect));
+            changes.Record((state, next.Effect), commit: static (owner, update) => {
+                if (!owner.IsRetired) update.state.Reconcile(update.Effect);
+            });
         }
         else state.Reconcile(next.Effect);
         context.Advance();

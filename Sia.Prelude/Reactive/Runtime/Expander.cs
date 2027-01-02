@@ -25,6 +25,7 @@ public sealed partial class Reconciler
             int depth, int slotInParent, ScheduleRegistry? schedule, ContextScope? scope, Entity output)
         {
             var state = TSpec.InitialState(props);
+            ObjectDisposedException.ThrowIf(owner.IsRetired, owner);
             var identity = new NodeIdentity(++owner._nextIdentity);
             var cell = owner.CreateGraphEntity(HList.From(
                 props,
@@ -58,17 +59,22 @@ public sealed partial class Reconciler
 
             reconciler.BeginExpansion(cell, in layout.GetOffsetUnchecked<Cell>().Get(ref row));
             GraphContext ctx;
+            bool hasDependencies;
             TTree next;
             try {
                 next = TSpec.Expand(props, state, new ExpandContext(reconciler, cell));
-                ctx = reconciler.CompleteExpansion(cell);
+                ObjectDisposedException.ThrowIf(reconciler.IsRetired, reconciler);
+                ref var data = ref cell.GetUnchecked<Cell>();
+                data.States?.CompleteExpansion();
+                hasDependencies = data.ContextDependencies != null || data.PendingContextDependencies != null;
+                ctx = new GraphContext(reconciler, cell, data);
             }
-            catch {
+            finally {
                 reconciler._expandingCell = default;
-                throw;
             }
 
             ctx.Apply(prevTree, next);
+            if (hasDependencies) CommitDependencies(cell);
             cell.GetUnchecked<PrevTree<TTree>>() = new() {
                 Value = next,
                 Mounted = true,
